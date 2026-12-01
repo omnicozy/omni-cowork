@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useQuery } from "convex/react";
-import { Navigate, useParams } from "react-router-dom";
-import { Construction, Crown, FlaskConical } from "lucide-react";
+import { Link, Navigate, useParams } from "react-router-dom";
+import { ArrowLeft, Construction, Crown, FlaskConical, MessageSquare, Rocket } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import { Badge } from "@/components/ui/badge.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
@@ -29,38 +30,10 @@ import OnboardingAssistantPanel from "../_components/onboarding-assistant-panel.
 import ResizableRightPane from "../_components/resizable-right-pane.tsx";
 import { useRightPane, type AgentPaneTab } from "../_lib/use-right-pane.ts";
 import { AgentDraftProvider } from "./_lib/agent-draft.tsx";
+import { SECTION_VIEWS } from "./_lib/section-registry.ts";
 import DraftActions from "./_components/draft-actions.tsx";
-import MoreSection from "./_sections/more.tsx";
-import InstructionsSection from "./_sections/instructions.tsx";
-import PersonalitySection from "./_sections/personality.tsx";
-import ChannelsSection from "./_sections/channels.tsx";
-import SkillsSection from "./_sections/skills.tsx";
-import IntegrationsSection from "./_sections/integrations.tsx";
-import TriggersSection from "./_sections/triggers.tsx";
-import FilesSection from "./_sections/files.tsx";
-import GuardrailsSection from "./_sections/guardrails.tsx";
-import HistorySection from "./_sections/history.tsx";
-import AnalyticsSection from "./_sections/analytics.tsx";
-import IssuesSection from "./_sections/issues.tsx";
-import EvaluateSection from "./_sections/evaluate.tsx";
-import AutoImproveSection from "./_sections/auto-improve.tsx";
-
-const SECTION_VIEWS: Record<string, () => React.ReactElement> = {
-  history: HistorySection,
-  analytics: AnalyticsSection,
-  issues: IssuesSection,
-  evaluate: EvaluateSection,
-  "auto-improve": AutoImproveSection,
-  guardrails: GuardrailsSection,
-  files: FilesSection,
-  triggers: TriggersSection,
-  integrations: IntegrationsSection,
-  more: MoreSection,
-  instructions: InstructionsSection,
-  personality: PersonalitySection,
-  channels: ChannelsSection,
-  skills: SkillsSection,
-};
+import PushToClientDialog from "./_components/push-to-client-dialog.tsx";
+import ProjectChatPanel from "../rooms/_components/project-chat-panel.tsx";
 
 function ComingSoon() {
   return (
@@ -77,11 +50,16 @@ function ComingSoon() {
 }
 
 export default function AgentPage() {
-  const { workspaceId, agentId, section: sectionSlug } = useParams();
+  const { workspaceId, roomId, agentId, section: sectionSlug } = useParams();
+  const isProjectBuild = Boolean(roomId);
+  const wsId = workspaceId as Id<"workspaces">;
+  const rId = roomId as Id<"rooms"> | undefined;
   const agent = useQuery(api.agents.get, { agentId: agentId as Id<"agents"> });
+  const projectRoom = useQuery(api.rooms.get, rId ? { roomId: rId } : "skip");
+  const projectThreads = useQuery(api.projects.listThreads, rId ? { roomId: rId } : "skip");
   const workspaceAgents = useQuery(
     api.agents.list,
-    workspaceId ? { workspaceId: workspaceId as Id<"workspaces"> } : "skip",
+    workspaceId && !isProjectBuild ? { workspaceId: workspaceId as Id<"workspaces"> } : "skip",
   );
   const cosName =
     workspaceAgents?.find((a) => a.systemRole === "chief_of_staff")?.name ?? "Chief of Staff";
@@ -93,14 +71,29 @@ export default function AgentPage() {
     agentId: "",
     sessionId: null,
   });
+  const [threadId, setThreadId] = useState<Id<"projectThreads"> | undefined>(undefined);
+  const [pushOpen, setPushOpen] = useState(false);
   const rightPane = useRightPane();
   const [localTab, setLocalTab] = useState<AgentPaneTab>("test");
   const activeTab = rightPane?.agentTab ?? localTab;
   const setActiveTab = rightPane?.setAgentTab ?? setLocalTab;
 
+  const activeThreads = (projectThreads ?? []).filter((t) => t.status === "active");
+  const effectiveThreadId =
+    threadId && activeThreads.some((t) => t._id === threadId)
+      ? threadId
+      : (activeThreads.find((t) => !t.pinned)?._id ?? activeThreads[0]?._id);
+
   if (!section) {
     return (
-      <Navigate replace to={`/w/${workspaceId}/agents/${agentId}/${DEFAULT_SECTION}`} />
+      <Navigate
+        replace
+        to={
+          rId
+            ? `/w/${workspaceId}/rooms/${rId}/agents/${agentId}/${DEFAULT_SECTION}`
+            : `/w/${workspaceId}/agents/${agentId}/${DEFAULT_SECTION}`
+        }
+      />
     );
   }
 
@@ -141,7 +134,15 @@ export default function AgentPage() {
               : "flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
           }
         >
-          <Crown className="size-3.5" /> {cosName}
+          {isProjectBuild ? (
+            <>
+              <MessageSquare className="size-3.5" /> Project Chat
+            </>
+          ) : (
+            <>
+              <Crown className="size-3.5" /> {cosName}
+            </>
+          )}
         </button>
       </div>
       <div className="min-h-0 flex-1">
@@ -149,6 +150,20 @@ export default function AgentPage() {
           <TestChatPanel
             sessionId={chat.agentId === agent._id ? chat.sessionId : null}
             onSessionChange={(sessionId) => setChat({ agentId: agent._id, sessionId })}
+          />
+        ) : isProjectBuild && rId ? (
+          <ProjectChatPanel
+            workspaceId={wsId}
+            roomId={rId}
+            roomName={projectRoom?.name ?? "Project"}
+            activeThreadId={effectiveThreadId}
+            onSelectThread={setThreadId}
+            participants={projectRoom?.participants ?? []}
+            participantUserIds={projectRoom?.participantUserIds}
+            currentPresenter={projectRoom?.currentPresenter}
+            isArchived={projectRoom?.status === "archived"}
+            archiving={false}
+            onToggleArchive={() => {}}
           />
         ) : (
           <OnboardingAssistantPanel agentId={agent._id} agentName={agent.name} compactHeader />
@@ -163,12 +178,39 @@ export default function AgentPage() {
       <div className="flex h-full flex-col">
         <TopBar
           title={
-            <span className="flex items-center gap-2">
+            <span className="flex min-w-0 items-center gap-2">
+              {rId && (
+                <Link
+                  to={`/w/${wsId}/rooms/${rId}?view=factory`}
+                  title="Back to Project Factory"
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md border bg-secondary/70 text-foreground transition-colors hover:bg-secondary"
+                >
+                  <ArrowLeft className="size-3.5" />
+                </Link>
+              )}
               <AgentAvatar name={agent.name} color={agent.color} size="sm" />
               <span className="truncate">{agent.name}</span>
+              {isProjectBuild && (
+                <Badge
+                  variant="outline"
+                  className="shrink-0 border-amber-500/40 bg-amber-500/15 font-semibold text-amber-600 dark:text-amber-400"
+                >
+                  PROJECT BUILD
+                </Badge>
+              )}
             </span>
           }
         >
+          {isProjectBuild && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="cursor-pointer gap-1.5"
+              onClick={() => setPushOpen(true)}
+            >
+              <Rocket className="size-3.5 text-primary" /> Push to Client
+            </Button>
+          )}
           <DraftActions />
           {isMobileOrTablet && (
             <Sheet>
@@ -207,6 +249,15 @@ export default function AgentPage() {
           )}
         </div>
       </div>
+      {isProjectBuild && (
+        <PushToClientDialog
+          open={pushOpen}
+          onOpenChange={setPushOpen}
+          agentId={agent._id}
+          agentName={agent.name}
+          sourceWorkspaceId={agent.workspaceId}
+        />
+      )}
     </AgentDraftProvider>
   );
 }

@@ -26,7 +26,8 @@ function WorkspaceShell() {
   const heartbeat = useMutation(api.meeting.heartbeat);
   const ensuredWsRef = useRef<string | null>(null);
   const isMeetingRoom = location.pathname.endsWith("/meeting");
-  const hasOwnRightPane = Boolean(agentId || roomId || isMeetingRoom);
+  const isLoungeRoom = location.pathname.endsWith("/lounge");
+  const hasOwnRightPane = Boolean(agentId || roomId || isMeetingRoom || isLoungeRoom);
   const showGlobalAssistant = !hasOwnRightPane && Boolean(rightPane?.open);
 
   useEffect(() => {

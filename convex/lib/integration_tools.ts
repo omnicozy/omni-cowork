@@ -306,6 +306,7 @@ export async function buildIntegrationToolset(
   const definitions = slugs.map((s) => TOOL_DEFS[s]);
   const connections = (await ctx.runQuery(internal.connections.getAllForWorkspaceInternal, {
     workspaceId,
+    agentId,
   })) as WorkspaceConn[];
   const byProvider = new Map<string, WorkspaceConn>();
   for (const c of connections) {

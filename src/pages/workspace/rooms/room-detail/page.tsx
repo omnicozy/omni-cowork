@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Folder, MessageSquare, Settings } from "lucide-react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ArrowLeft, Bot, Folder, MessageSquare, Settings } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
@@ -21,11 +21,13 @@ import TopBar from "../../_components/top-bar.tsx";
 import ResizableRightPane from "../../_components/resizable-right-pane.tsx";
 import RoomViewSwitcher from "@/components/room-view-switcher.tsx";
 import ProjectCanvas from "../_components/project-canvas.tsx";
+import ProjectAgentFactory from "../_components/project-agent-factory.tsx";
 import ProjectChatPanel from "../_components/project-chat-panel.tsx";
 import ProjectSettingsView from "../_components/project-settings-view.tsx";
 
 export default function RoomPage() {
   const { workspaceId, roomId } = useParams();
+  const [searchParams] = useSearchParams();
   const wsId = workspaceId as Id<"workspaces">;
   const id = roomId as Id<"rooms">;
   const navigate = useNavigate();
@@ -33,6 +35,7 @@ export default function RoomPage() {
   const room = useQuery(api.rooms.get, { roomId: id });
   const canvasItems = useQuery(api.projects.listCanvasItems, { roomId: id });
   const threads = useQuery(api.projects.listThreads, { roomId: id });
+  const projectAgents = useQuery(api.agents.listByProjectRoom, { roomId: id });
   const setArchived = useMutation(api.rooms.setArchived);
   const updateRoom = useMutation(api.rooms.update);
   const startOrRevisitBrief = useMutation(api.projects.startOrRevisitBrief);
@@ -45,6 +48,9 @@ export default function RoomPage() {
     id: Id<"projectThreads"> | undefined;
   }>({ picked: false, id: undefined });
   const [selectedCanvasId, setSelectedCanvasId] = useState<Id<"projectCanvasItems"> | null>(null);
+  const [roomMode, setRoomMode] = useState<"canvas" | "factory">(() =>
+    searchParams.get("view") === "factory" ? "factory" : "canvas",
+  );
   const [showSettings, setShowSettings] = useState(false);
   const [openingBrief, setOpeningBrief] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -211,7 +217,7 @@ export default function RoomPage() {
                   Archived
                 </Badge>
               )}
-              {room && !showSettings && (
+              {room && !showSettings && roomMode === "canvas" && (
                 <RoomViewSwitcher
                   disabled={isArchived}
                   views={(canvasItems ?? []).map((i) => ({
@@ -236,6 +242,25 @@ export default function RoomPage() {
             </div>
           }
         >
+          {room && (
+            <Button
+              size="sm"
+              variant={roomMode === "factory" && !showSettings ? "secondary" : "outline"}
+              className="h-8 cursor-pointer gap-1.5 text-xs"
+              onClick={() => {
+                setShowSettings(false);
+                setRoomMode((m) => (m === "factory" ? "canvas" : "factory"));
+              }}
+            >
+              <Bot className="size-3.5 text-primary" />
+              <span>Agent Factory</span>
+              {(projectAgents?.length ?? 0) > 0 && (
+                <Badge variant="secondary" className="ml-0.5 h-4 px-1 text-[10px]">
+                  {projectAgents!.length}
+                </Badge>
+              )}
+            </Button>
+          )}
           <Button
             size="icon"
             variant={showSettings ? "secondary" : "ghost"}
@@ -292,6 +317,14 @@ export default function RoomPage() {
               }}
               onDeleted={() => navigate(`/w/${wsId}/rooms`)}
               onClose={() => setShowSettings(false)}
+            />
+          ) : roomMode === "factory" ? (
+            <ProjectAgentFactory
+              workspaceId={wsId}
+              roomId={id}
+              roomName={room.name}
+              clientName={room.clientName}
+              archived={isArchived}
             />
           ) : (
             <ProjectCanvas

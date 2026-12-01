@@ -28,7 +28,8 @@ export default function IntegrationsSection() {
   const [searchParams, setSearchParams] = useSearchParams();
   const wsId = workspaceId as Id<"workspaces"> | undefined;
   const agId = agentId as Id<"agents"> | undefined;
-  const { draft, setField } = useAgentDraft();
+  const { agent, draft, setField } = useAgentDraft();
+  const isProjectAgent = agent.scope === "project";
   const added = draft.integrations ?? [];
   const [open, setOpen] = useState(false);
 
@@ -68,7 +69,9 @@ export default function IntegrationsSection() {
   }, [searchParams, setSearchParams]);
 
   const workspaceByProvider = new Map(
-    (connections ?? []).filter((c) => !c.agentId).map((c) => [c.provider, c]),
+    isProjectAgent
+      ? []
+      : (connections ?? []).filter((c) => !c.agentId).map((c) => [c.provider, c]),
   );
   const agentByProvider = new Map(
     (connections ?? []).filter((c) => agId && c.agentId === agId).map((c) => [c.provider, c]),
@@ -176,6 +179,10 @@ export default function IntegrationsSection() {
                             <CheckCircle2 className="size-2.5" />
                             Company: {companyConn.accountLabel}
                           </span>
+                        ) : isProjectAgent ? (
+                          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            Not connected (Sandbox)
+                          </span>
                         ) : wsId ? (
                           <Link
                             to={`/w/${wsId}/settings`}
@@ -198,7 +205,7 @@ export default function IntegrationsSection() {
                         onClick={() => void handleResetToCompany(provider, def?.name ?? slug)}
                       >
                         <RotateCcw className="size-3" />
-                        Reset to Company
+                        {isProjectAgent ? "Disconnect" : "Reset to Company"}
                       </Button>
                     ) : (
                       <Button
@@ -210,7 +217,11 @@ export default function IntegrationsSection() {
                         onClick={() => void handleOverride(provider, def?.name ?? slug)}
                       >
                         <SlidersHorizontal className="size-3" />
-                        {connectingGoogle && provider === "google" ? "Connecting..." : "Override"}
+                        {connectingGoogle && provider === "google"
+                          ? "Connecting..."
+                          : isProjectAgent
+                            ? "Connect"
+                            : "Override"}
                       </Button>
                     )
                   )}

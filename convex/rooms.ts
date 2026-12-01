@@ -60,7 +60,7 @@ export const list = query({
       .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
       .order("desc")
       .take(ROOM_LIMITS.roomsListed);
-    const rooms = allRooms.filter((r) => r.roomKind !== "meeting");
+    const rooms = allRooms.filter((r) => r.roomKind !== "meeting" && r.roomKind !== "lounge");
     return await Promise.all(
       rooms.map(async (r) => {
         const [docs, memories] = await Promise.all([
@@ -775,6 +775,79 @@ export const ensureMeetingRoom = mutation({
     });
     await ctx.db.patch("rooms", roomId, { lastActiveCanvasItemId: boardId });
     return roomId;
+  },
+});
+
+export const ensureLoungeRoom = mutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
+    const rooms = await ctx.db
+      .query("rooms")
+      .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
+      .collect();
+    const existing = rooms.find((r) => r.roomKind === "lounge");
+    if (existing) {
+      const currentUsers = existing.participantUserIds ?? [];
+      if (!currentUsers.includes(user._id)) {
+        await ctx.db.patch("rooms", existing._id, {
+          participantUserIds: [...currentUsers, user._id],
+        });
+      }
+      return existing._id;
+    }
+
+    const agents = await ctx.db
+      .query("agents")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .collect();
+    const workforceAgents = agents
+      .filter((a) => a.scope !== "project")
+      .slice(0, ROOM_LIMITS.maxParticipants);
+    const nowIso = new Date().toISOString();
+
+    const roomId = await ctx.db.insert("rooms", {
+      workspaceId: args.workspaceId,
+      roomKind: "lounge",
+      name: "The Lounge",
+      description: "Casual coffee corner for teammates and AI agents to unwind and chat.",
+      ownerType: "internal",
+      facilitatorMode: false,
+      participantAgentIds: workforceAgents.map((a) => a._id),
+      participantUserIds: [user._id],
+      createdBy: user._id,
+      lastMessageAt: nowIso,
+    });
+
+    await ctx.db.insert("projectThreads", {
+      roomId,
+      workspaceId: args.workspaceId,
+      title: "Coffee Break",
+      titleSource: "manual",
+      status: "active",
+      pinned: true,
+      createdBy: user._id,
+      lastMessageAt: nowIso,
+    });
+
+    return roomId;
+  },
+});
+
+export const resetLoungeRoom = mutation({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args) => {
+    const room = await ctx.db.get("rooms", args.roomId);
+    if (!room || room.roomKind !== "lounge") {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Lounge room not found" });
+    }
+    await requireEditorRole(ctx, room.workspaceId);
+    const messages = await ctx.db
+      .query("roomMessages")
+      .withIndex("by_room", (q) => q.eq("roomId", room._id))
+      .collect();
+    await Promise.all(messages.map((m) => ctx.db.delete("roomMessages", m._id)));
+    return null;
   },
 });
 

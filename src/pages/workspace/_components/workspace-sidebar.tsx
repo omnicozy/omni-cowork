@@ -1,8 +1,11 @@
 import { useState } from "react";
+import { useQuery } from "convex/react";
 import { Link, NavLink, useParams } from "react-router-dom";
+import { api } from "@/convex/_generated/api.js";
 import {
   Bot,
   Brain,
+  Coffee,
   CreditCard,
   FileText,
   FolderKanban,
@@ -45,6 +48,7 @@ const NAV_GROUPS = [
       { to: "", label: "Agents Roster", icon: Bot },
       { to: "/rooms", label: "Project Suites", icon: FolderKanban },
       { to: "/meeting", label: "Meeting Room", icon: Presentation },
+      { to: "/lounge", label: "The Lounge", icon: Coffee },
     ],
   },
   {
@@ -67,11 +71,13 @@ const NAV_GROUPS = [
 ];
 
 export default function WorkspaceSidebar() {
-  const { workspaceId, agentId } = useParams();
+  const { workspaceId, agentId, roomId } = useParams();
   const { user } = useAuth();
   const { setOpenMobile } = useSidebar();
   const [creating, setCreating] = useState(false);
   const wsId = workspaceId as Id<"workspaces">;
+  const rId = roomId as Id<"rooms"> | undefined;
+  const projectRoom = useQuery(api.rooms.get, rId && agentId ? { roomId: rId } : "skip");
   const closeMobile = () => setOpenMobile(false);
 
   return (
@@ -90,19 +96,34 @@ export default function WorkspaceSidebar() {
               <AgentSwitcher
                 workspaceId={wsId}
                 agentId={agentId as Id<"agents">}
+                roomId={rId}
               />
             </div>
-            {AGENT_NAV.map((group) => (
+            {AGENT_NAV.map((group) => {
+              const isProjectBuildGroup = Boolean(rId) && group.label === "Build";
+              return (
               <SidebarGroup key={group.label} className="py-1">
-                <SidebarGroupLabel className="text-[11px] uppercase tracking-wider">
-                  {group.label}
+                <SidebarGroupLabel
+                  className={
+                    isProjectBuildGroup
+                      ? "text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400"
+                      : "text-[11px] uppercase tracking-wider"
+                  }
+                >
+                  {isProjectBuildGroup
+                    ? `${projectRoom?.name ?? "Project"} Build`
+                    : group.label}
                 </SidebarGroupLabel>
                 <SidebarGroupContent>
                   <SidebarMenu>
                     {group.items.map((item) => (
                       <SidebarMenuItem key={item.slug}>
                         <NavLink
-                          to={`/w/${wsId}/agents/${agentId}/${item.slug}`}
+                          to={
+                            rId
+                              ? `/w/${wsId}/rooms/${rId}/agents/${agentId}/${item.slug}`
+                              : `/w/${wsId}/agents/${agentId}/${item.slug}`
+                          }
                           onClick={closeMobile}
                         >
                           {({ isActive }) => (
@@ -128,7 +149,8 @@ export default function WorkspaceSidebar() {
                   </SidebarMenu>
                 </SidebarGroupContent>
               </SidebarGroup>
-            ))}
+              );
+            })}
           </>
         ) : null}
         {NAV_GROUPS.map((group) => (

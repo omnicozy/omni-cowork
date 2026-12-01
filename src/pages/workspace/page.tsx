@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { Link, useParams } from "react-router-dom";
-import { Plus, Sparkles } from "lucide-react";
+import { FileUp, Plus, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import AgentAvatar from "@/components/agent-avatar.tsx";
 import CreateAgentDialog from "@/components/create-agent-dialog.tsx";
+import ImportBundleDialog from "./agent/_components/import-bundle-dialog.tsx";
 import { DEFAULT_SECTION } from "@/lib/agent-nav.ts";
 import { getErrorMessage } from "@/lib/errors.ts";
 import TopBar from "./_components/top-bar.tsx";
@@ -25,6 +26,7 @@ export default function WorkspaceHome() {
   const applyTemplate = useMutation(api.workspaces.applyTemplate);
   const rightPane = useRightPane();
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const customAgents = (agents ?? []).filter((a) => a.systemRole !== "chief_of_staff");
   const cos = (agents ?? []).find((a) => a.systemRole === "chief_of_staff");
@@ -57,9 +59,14 @@ export default function WorkspaceHome() {
                 Each agent is a teammate with its own brief, personality and limits.
               </p>
             </div>
-            <Button size="sm" className="cursor-pointer" onClick={() => setCreating(true)}>
-              <Plus className="size-4" /> Hire New Agent
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" className="cursor-pointer gap-1.5" onClick={() => setImporting(true)}>
+                <FileUp className="size-4" /> Import Bundle
+              </Button>
+              <Button size="sm" className="cursor-pointer" onClick={() => setCreating(true)}>
+                <Plus className="size-4" /> Hire New Agent
+              </Button>
+            </div>
           </div>
 
           <div className="pt-6">
@@ -195,6 +202,7 @@ export default function WorkspaceHome() {
         </div>
       </div>
       <CreateAgentDialog workspaceId={wsId} open={creating} onOpenChange={setCreating} />
+      <ImportBundleDialog workspaceId={wsId} open={importing} onOpenChange={setImporting} />
     </div>
   );
 }

@@ -26,7 +26,11 @@ import GuardrailDialog from "../_components/guardrails/guardrail-dialog.tsx";
 
 export default function GuardrailsSection() {
   const { agent, draft, setField } = useAgentDraft();
-  const companyRules = useQuery(api.rules.list, { workspaceId: agent.workspaceId });
+  const isProjectAgent = agent.scope === "project";
+  const companyRules = useQuery(
+    api.rules.list,
+    isProjectAgent ? "skip" : { workspaceId: agent.workspaceId },
+  );
   const items = draft.guardrails ?? [];
   const [dialogOpen, setDialogOpen] = useState(false);
   const [template, setTemplate] = useState<GuardrailTemplate | null>(null);
@@ -72,6 +76,7 @@ export default function GuardrailsSection() {
 
   return (
     <div className="space-y-4">
+      {!isProjectAgent && (
       <SectionCard
         title="Company Guardrails"
         hint="Enabled company rules apply automatically across all agents."
@@ -104,6 +109,7 @@ export default function GuardrailsSection() {
           </ul>
         )}
       </SectionCard>
+      )}
 
       <SectionCard
         title="Role-Specific Guardrails"

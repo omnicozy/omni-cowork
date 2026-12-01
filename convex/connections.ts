@@ -44,12 +44,18 @@ export const list = query({
   },
   handler: async (ctx, args) => {
     await requireMember(ctx, args.workspaceId);
+    const agent = args.agentId ? await ctx.db.get("agents", args.agentId) : null;
+    const isProjectAgent = agent?.scope === "project";
     const rows = await ctx.db
       .query("workspaceConnections")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .collect();
     return rows
-      .filter((r) => !r.agentId || (args.agentId && r.agentId === args.agentId))
+      .filter((r) =>
+        isProjectAgent
+          ? r.agentId === args.agentId
+          : !r.agentId || (args.agentId && r.agentId === args.agentId),
+      )
       .map((r) => ({
         _id: r._id,
         provider: r.provider,
@@ -213,12 +219,15 @@ export const createGoogleAuthUrl = mutation({
 
 /** Internal lookup for agent tool execution (server-side only). */
 export const getAllForWorkspaceInternal = internalQuery({
-  args: { workspaceId: v.id("workspaces") },
+  args: { workspaceId: v.id("workspaces"), agentId: v.optional(v.id("agents")) },
   handler: async (ctx, args) => {
-    return await ctx.db
+    const agent = args.agentId ? await ctx.db.get("agents", args.agentId) : null;
+    const isProjectAgent = agent?.scope === "project";
+    const rows = await ctx.db
       .query("workspaceConnections")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .collect();
+    return isProjectAgent ? rows.filter((r) => r.agentId === args.agentId) : rows;
   },
 });
 

@@ -34,7 +34,7 @@ export const roomSender = v.union(
 export const roomTables = {
   rooms: defineTable({
     workspaceId: v.id("workspaces"),
-    roomKind: v.optional(v.union(v.literal("project"), v.literal("meeting"))),
+    roomKind: v.optional(v.union(v.literal("project"), v.literal("meeting"), v.literal("lounge"))),
     name: v.string(),
     description: v.optional(v.string()),
     agenda: v.optional(v.string()),

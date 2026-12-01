@@ -31,12 +31,15 @@ import DocumentUploadDialog from "@/components/document-upload-dialog.tsx";
 import { VisibilityToggle } from "@/components/visibility-toggle.tsx";
 import { formatFileSize } from "@/lib/document-parser.ts";
 import { getErrorMessage } from "@/lib/errors.ts";
+import { useAgentDraft } from "../_lib/use-agent-draft.ts";
 import SectionCard from "../_components/section-card.tsx";
 
 export default function FilesSection() {
   const { workspaceId, agentId } = useParams();
   const wsId = workspaceId as Id<"workspaces">;
   const id = agentId as Id<"agents">;
+  const { agent } = useAgentDraft();
+  const isProjectAgent = agent.scope === "project";
 
   const data = useQuery(api.agent_files.listFiles, { agentId: id });
   const addAgentDoc = useMutation(api.agent_files.addAgentDoc);
@@ -82,7 +85,8 @@ export default function FilesSection() {
         </TabsList>
 
         <TabsContent value="reference" className="space-y-4 pt-2">
-          {/* Inherited Company Documents */}
+          {/* Inherited Company Documents (hidden for isolated Project-Built Agents) */}
+          {!isProjectAgent && (
           <SectionCard
             title="Company Documents"
             hint="Inherited automatically from Company Knowledge & Memory."
@@ -143,6 +147,7 @@ export default function FilesSection() {
               </ul>
             )}
           </SectionCard>
+          )}
 
           {/* Agent-Specific Reference Files */}
           <SectionCard

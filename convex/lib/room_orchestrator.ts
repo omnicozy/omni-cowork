@@ -217,7 +217,7 @@ export async function dispatchRuns(
           .map((m) => `[Company Memory${m.kind ? ` - ${m.kind}` : ""}] ${m.text}`),
       };
     }
-    if (!canEditShared && knowledge.prompt && knowledge.trace) {
+    if ((!canEditShared || room.roomKind === "lounge") && knowledge.prompt && knowledge.trace) {
       knowledge.prompt = { ...knowledge.prompt, memory: false };
       knowledge.trace = { ...knowledge.trace, memory: false };
     }
@@ -236,6 +236,7 @@ export async function dispatchRuns(
         roomName: room.name,
         selfName: agent.name,
         agents: participants.map((p) => ({ name: p.name, description: p.description })),
+        roomKind: room.roomKind,
       }),
       ...(projectBlock ? [projectBlock] : []),
       ...(appSkillsBlock ? [appSkillsBlock] : []),

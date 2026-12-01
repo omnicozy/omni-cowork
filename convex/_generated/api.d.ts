@@ -22,6 +22,7 @@ import type * as crons from "../crons.js";
 import type * as discovery from "../discovery.js";
 import type * as generate from "../generate.js";
 import type * as governance from "../governance.js";
+import type * as handoffs from "../handoffs.js";
 import type * as http from "../http.js";
 import type * as knowledge from "../knowledge.js";
 import type * as lib_agent_config from "../lib/agent_config.js";
@@ -118,6 +119,7 @@ declare const fullApi: ApiFromModules<{
   discovery: typeof discovery;
   generate: typeof generate;
   governance: typeof governance;
+  handoffs: typeof handoffs;
   http: typeof http;
   knowledge: typeof knowledge;
   "lib/agent_config": typeof lib_agent_config;

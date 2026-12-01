@@ -68,6 +68,12 @@ export const ensureWhatsAppChannel = mutation({
   },
   handler: async (ctx, args) => {
     const agent = await requireAgentAccess(ctx, args.agentId);
+    if (agent.scope === "project") {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Project-built agents run in sandbox mode. Push to a client workspace before connecting live channels.",
+      });
+    }
     const existing = await ctx.db
       .query("whatsappChannels")
       .withIndex("by_agent", (q) => q.eq("agentId", args.agentId))

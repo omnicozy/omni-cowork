@@ -14,26 +14,35 @@ export const listFiles = query({
   handler: async (ctx, args) => {
     const agent = await requireAgentAccess(ctx, args.agentId);
     const { membership } = await requireMember(ctx, agent.workspaceId);
+    const isProjectAgent = agent.scope === "project";
 
     const [companyDocs, agentDocs, rooms] = await Promise.all([
-      ctx.db
-        .query("knowledgeDocs")
-        .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
-        .order("desc")
-        .take(KNOWLEDGE_LIMITS.maxDocs),
+      isProjectAgent
+        ? Promise.resolve([])
+        : ctx.db
+            .query("knowledgeDocs")
+            .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
+            .order("desc")
+            .take(KNOWLEDGE_LIMITS.maxDocs),
       ctx.db
         .query("agentDocs")
         .withIndex("by_agent", (q) => q.eq("agentId", args.agentId))
         .order("desc")
         .take(MAX_AGENT_FILES),
-      ctx.db
-        .query("rooms")
-        .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", agent.workspaceId))
-        .order("desc")
-        .take(30),
+      isProjectAgent
+        ? agent.projectRoomId
+          ? ctx.db.get("rooms", agent.projectRoomId).then((r) => (r ? [r] : []))
+          : Promise.resolve([])
+        : ctx.db
+            .query("rooms")
+            .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", agent.workspaceId))
+            .order("desc")
+            .take(30),
     ]);
 
-    const agentRooms = rooms.filter((r) => r.participantAgentIds.includes(args.agentId));
+    const agentRooms = isProjectAgent
+      ? rooms
+      : rooms.filter((r) => r.participantAgentIds.includes(args.agentId));
     const canvasGroups = await Promise.all(
       agentRooms.map(async (room) => {
         const items = await ctx.db

@@ -88,7 +88,8 @@ export const list = query({
       .query("agents")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .take(MAX_AGENTS_LISTED);
-    const sorted = [...agents].sort((a, b) => {
+    const workforceAgents = agents.filter((a) => a.scope !== "project");
+    const sorted = [...workforceAgents].sort((a, b) => {
       const aCos = isChiefOfStaff(a) ? 0 : 1;
       const bCos = isChiefOfStaff(b) ? 0 : 1;
       return aCos - bCos;
@@ -108,6 +109,57 @@ export const list = query({
   },
 });
 
+export const listByProjectRoom = query({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args) => {
+    const room = await ctx.db.get("rooms", args.roomId);
+    if (!room) throw new ConvexError({ code: "NOT_FOUND", message: "Project room not found" });
+    await requireMember(ctx, room.workspaceId);
+    const agents = await ctx.db
+      .query("agents")
+      .withIndex("by_project_room", (q) => q.eq("projectRoomId", args.roomId))
+      .take(MAX_AGENTS_LISTED);
+    return agents.map((a) => ({
+      _id: a._id,
+      _creationTime: a._creationTime,
+      name: a.name,
+      description: a.description,
+      model: a.model,
+      tags: a.tags,
+      enabled: a.enabled,
+      color: a.color,
+      scope: a.scope ?? "project",
+      projectRoomId: a.projectRoomId ?? args.roomId,
+      latestVersion: a.latestVersion ?? null,
+    }));
+  },
+});
+
+export const listProjectAgentsInWorkspace = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const agents = await ctx.db
+      .query("agents")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(MAX_AGENTS_LISTED);
+    const projectAgents = agents.filter((a) => a.scope === "project");
+    return await Promise.all(
+      projectAgents.map(async (a) => {
+        const room = a.projectRoomId ? await ctx.db.get("rooms", a.projectRoomId) : null;
+        return {
+          _id: a._id,
+          name: a.name,
+          color: a.color,
+          projectRoomId: a.projectRoomId ?? null,
+          roomName: room?.name ?? "Project",
+          clientName: room?.clientName ?? null,
+        };
+      }),
+    );
+  },
+});
+
 export const get = query({
   args: { agentId: v.id("agents") },
   handler: async (ctx, args) => {
@@ -123,7 +175,12 @@ export const get = query({
             .unique();
     const hasUnpublishedChanges =
       latest === null || !sameConfig(latest.config, pickConfig(agent));
-    return { ...agent, hasUnpublishedChanges };
+    return {
+      ...agent,
+      scope: agent.scope ?? "workspace",
+      projectRoomId: agent.projectRoomId,
+      hasUnpublishedChanges,
+    };
   },
 });
 
@@ -144,7 +201,7 @@ export const create = mutation({
       .query("agents")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .take(MAX_AGENTS_LISTED);
-    const customCount = existing.filter((a) => !isChiefOfStaff(a)).length;
+    const customCount = existing.filter((a) => !isChiefOfStaff(a) && a.scope !== "project").length;
     await assertWithinLimit(ctx, args.workspaceId, "agents", customCount);
     const settings = await loadWorkspaceSettings(ctx, args.workspaceId);
     const config = cleanConfig({
@@ -166,6 +223,47 @@ export const create = mutation({
       workspaceId: args.workspaceId,
       name,
       color,
+      scope: "workspace",
+      ...config,
+    });
+  },
+});
+
+export const createInProjectRoom = mutation({
+  args: {
+    roomId: v.id("rooms"),
+    name: v.string(),
+    description: v.string(),
+    instructions: v.optional(v.string()),
+    color: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const room = await ctx.db.get("rooms", args.roomId);
+    if (!room) throw new ConvexError({ code: "NOT_FOUND", message: "Project room not found" });
+    await requireEditorRole(ctx, room.workspaceId);
+    const name = cleanText(args.name, "Agent name", { min: 1, max: 60 });
+    const settings = await loadWorkspaceSettings(ctx, room.workspaceId);
+    const config = cleanConfig({
+      ...DEFAULT_CONFIG,
+      useWorkspaceDefaults: false,
+      model: settings.defaultModel,
+      maxRunsPerDay: settings.defaultMaxRunsPerDay,
+      maxStepsPerRun: settings.defaultMaxStepsPerRun,
+      description: args.description,
+      instructions: args.instructions ?? "",
+      starterPrompts: [],
+      tags: room.clientName ? [room.clientName.toLowerCase().replace(/\s+/g, "-")] : [],
+    });
+    const color =
+      args.color && AGENT_COLORS.includes(args.color)
+        ? args.color
+        : AGENT_COLORS[Math.floor(Math.random() * AGENT_COLORS.length)];
+    return await ctx.db.insert("agents", {
+      workspaceId: room.workspaceId,
+      name,
+      color,
+      scope: "project",
+      projectRoomId: room._id,
       ...config,
     });
   },

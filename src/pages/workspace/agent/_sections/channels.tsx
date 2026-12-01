@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useQuery } from "convex/react";
-import { ChevronRight, Plus } from "lucide-react";
+import { ChevronRight, Plus, ShieldAlert } from "lucide-react";
 import { useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty.tsx";
+import { useAgentDraft } from "../_lib/use-agent-draft.ts";
 import { CHANNELS, type ChannelDef } from "../_lib/channel-catalog.ts";
 import ChannelDialog from "../_components/channels/channel-dialog.tsx";
 import WhatsAppChannelDialog from "../_components/channels/whatsapp-channel-dialog.tsx";
@@ -14,10 +16,29 @@ import WhatsAppChannelDialog from "../_components/channels/whatsapp-channel-dial
 export default function ChannelsSection() {
   const { agentId } = useParams();
   const id = agentId as Id<"agents">;
-  const whatsapp = useQuery(api.channels.getWhatsApp, { agentId: id });
+  const { agent } = useAgentDraft();
+  const isProjectAgent = agent.scope === "project";
+  const whatsapp = useQuery(api.channels.getWhatsApp, isProjectAgent ? "skip" : { agentId: id });
   const [connected, setConnected] = useState<string[]>([]);
   const [selected, setSelected] = useState<ChannelDef | null>(null);
   const [whatsappOpen, setWhatsappOpen] = useState(false);
+
+  if (isProjectAgent) {
+    return (
+      <Empty className="border border-amber-500/30 bg-amber-500/5">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <ShieldAlert className="text-amber-600 dark:text-amber-400" />
+          </EmptyMedia>
+          <EmptyTitle>Sandbox Mode — Channels Disabled</EmptyTitle>
+          <EmptyDescription>
+            Project-built agents do not inherit or connect live company channels. Push this agent
+            to a client workspace to connect WhatsApp, Slack, or other live channels.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  }
 
   const toggle = (slug: string) =>
     setConnected((prev) => (prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]));

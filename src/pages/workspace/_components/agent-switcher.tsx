@@ -17,11 +17,15 @@ import { DEFAULT_SECTION } from "@/lib/agent-nav.ts";
 export default function AgentSwitcher({
   workspaceId,
   agentId,
+  roomId,
 }: {
   workspaceId: Id<"workspaces">;
   agentId: Id<"agents">;
+  roomId?: Id<"rooms">;
 }) {
-  const agents = useQuery(api.agents.list, { workspaceId });
+  const workspaceAgents = useQuery(api.agents.list, roomId ? "skip" : { workspaceId });
+  const projectAgents = useQuery(api.agents.listByProjectRoom, roomId ? { roomId } : "skip");
+  const agents = roomId ? projectAgents : workspaceAgents;
   const navigate = useNavigate();
   const { section } = useParams();
 
@@ -46,7 +50,9 @@ export default function AgentSwitcher({
             className="cursor-pointer"
             onSelect={() =>
               navigate(
-                `/w/${workspaceId}/agents/${a._id}/${section ?? DEFAULT_SECTION}`,
+                roomId
+                  ? `/w/${workspaceId}/rooms/${roomId}/agents/${a._id}/${section ?? DEFAULT_SECTION}`
+                  : `/w/${workspaceId}/agents/${a._id}/${section ?? DEFAULT_SECTION}`,
               )
             }
           >
@@ -58,9 +64,11 @@ export default function AgentSwitcher({
         <DropdownMenuSeparator />
         <DropdownMenuItem
           className="cursor-pointer"
-          onSelect={() => navigate(`/w/${workspaceId}`)}
+          onSelect={() =>
+            navigate(roomId ? `/w/${workspaceId}/rooms/${roomId}?view=factory` : `/w/${workspaceId}`)
+          }
         >
-          <LayoutGrid className="size-4" /> All agents
+          <LayoutGrid className="size-4" /> {roomId ? "All project agents" : "All agents"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

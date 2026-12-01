@@ -76,7 +76,7 @@ type TeamSummary = {
 
 type RoomSettingsTarget = {
   _id: Id<"rooms">;
-  roomKind?: "project" | "meeting";
+  roomKind?: "project" | "meeting" | "lounge";
   name: string;
   description?: string;
   agenda?: string;

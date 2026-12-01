@@ -44,15 +44,19 @@ export async function loadKnowledgeForRun(
   audience: Audience = "internal",
 ): Promise<KnowledgeRun> {
   const settings = await loadKnowledgeSettings(ctx, workspaceId);
+  const agent = await ctx.db.get("agents", agentId);
+  const isProjectAgent = agent?.scope === "project";
   let search = false;
   if (settings.ragEnabled) {
     if (audience === "external") {
       // External contacts may only search documents explicitly marked "external" (Client-Safe).
       const [companyDocs, agentDocs] = await Promise.all([
-        ctx.db
-          .query("knowledgeDocs")
-          .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
-          .take(100),
+        isProjectAgent
+          ? Promise.resolve([])
+          : ctx.db
+              .query("knowledgeDocs")
+              .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+              .take(100),
         ctx.db
           .query("agentDocs")
           .withIndex("by_agent", (q) => q.eq("agentId", agentId))
@@ -62,11 +66,13 @@ export async function loadKnowledgeForRun(
         companyDocs.some((d) => d.visibility === "external") ||
         agentDocs.some((d) => d.visibility === "external");
     } else {
-      // Offer search when there is company knowledge OR agent-specific reference files.
-      const anyCompanyDoc = await ctx.db
-        .query("knowledgeDocs")
-        .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
-        .first();
+      // Offer search when there is company knowledge (for workspace agents) OR agent-specific reference files.
+      const anyCompanyDoc = isProjectAgent
+        ? null
+        : await ctx.db
+            .query("knowledgeDocs")
+            .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+            .first();
       if (anyCompanyDoc !== null) {
         search = true;
       } else {
@@ -105,12 +111,16 @@ export async function searchPassages(
   const text = query.trim().slice(0, 300);
   if (!text) return "Provide a search query.";
   const settings = await loadKnowledgeSettings(ctx, workspaceId);
+  const agent = agentId ? await ctx.db.get("agents", agentId) : null;
+  const isProjectAgent = agent?.scope === "project";
   const takeCount = audience === "external" ? settings.topK * 4 : settings.topK;
 
-  const companyHits: Doc<"knowledgeChunks">[] = await ctx.db
-    .query("knowledgeChunks")
-    .withSearchIndex("search_text", (q) => q.search("text", text).eq("workspaceId", workspaceId))
-    .take(takeCount);
+  const companyHits: Doc<"knowledgeChunks">[] = isProjectAgent
+    ? []
+    : await ctx.db
+        .query("knowledgeChunks")
+        .withSearchIndex("search_text", (q) => q.search("text", text).eq("workspaceId", workspaceId))
+        .take(takeCount);
   const agentHits: Doc<"agentChunks">[] = agentId
     ? await ctx.db
         .query("agentChunks")

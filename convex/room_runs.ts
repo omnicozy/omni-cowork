@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { MODEL_IDS, streamChat, type ChatMessage } from "./lib/gateway";
+import { MODEL_IDS, streamChat, type ChatMessage, type ToolDefinition } from "./lib/gateway";
 import { dispatchRuns } from "./lib/room_orchestrator";
 import { ROOM_LIMITS } from "./lib/room_limits";
 import { extractFirstCanvasImage } from "./lib/project_context";
@@ -77,10 +77,18 @@ export const getRunContext = internalQuery({
       }
     }
     const selfAgent = await ctx.db.get("agents", selfId);
+    const room = await ctx.db.get("rooms", message.roomId);
     const integrationConfig = selfAgent
       ? { workspaceId: selfAgent.workspaceId, agentId: selfAgent._id, slugs: selfAgent.integrations }
       : undefined;
-    return { trace: message.trace, context, canvasImageDataUrl, integrationConfig };
+    const boardContext = {
+      roomId: message.roomId,
+      activeCanvasItemId: activeId,
+      agentId: selfId,
+      agentName: selfAgent?.name ?? "Agent",
+      isLounge: room?.roomKind === "lounge",
+    };
+    return { trace: message.trace, context, canvasImageDataUrl, integrationConfig, boardContext };
   },
 });
 
@@ -196,6 +204,34 @@ export const finish = internalMutation({
   },
 });
 
+const PRESENT_ON_BOARD_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "present_on_board",
+    description:
+      "Append a new block directly onto the shared Interactive Screen so everyone in the room can see and interact with it immediately. Use kind='html' for self-contained HTML/CSS/JS prototypes or demos, and kind='markdown' for structured notes or tables.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Short, punchy title for this block on the Interactive Screen (3-8 words).",
+        },
+        kind: {
+          type: "string",
+          enum: ["html", "markdown"],
+          description: "Block format: 'html' for interactive HTML/CSS/JS, or 'markdown' for formatted text.",
+        },
+        content: {
+          type: "string",
+          description: "Full self-contained HTML document/snippet or Markdown content to render on the Interactive Screen.",
+        },
+      },
+      required: ["title", "kind", "content"],
+    },
+  },
+};
+
 export const run = internalAction({
   args: {
     messageId: v.id("roomMessages"),
@@ -206,8 +242,8 @@ export const run = internalAction({
       messageId: args.messageId,
     });
     if (!runContext) return null;
-    const { trace, context, canvasImageDataUrl, integrationConfig } = runContext;
-    const integrations = integrationConfig
+    const { trace, context, canvasImageDataUrl, integrationConfig, boardContext } = runContext;
+    const baseIntegrations = integrationConfig
       ? await buildIntegrationToolset(
           ctx,
           integrationConfig.workspaceId,
@@ -215,6 +251,39 @@ export const run = internalAction({
           integrationConfig.agentId,
         )
       : undefined;
+    const integrations = boardContext.isLounge
+      ? baseIntegrations
+      : {
+          definitions: [PRESENT_ON_BOARD_TOOL, ...(baseIntegrations?.definitions ?? [])],
+          run: async (name: string, rawArguments: string) => {
+            if (name === "present_on_board") {
+              let parsed: { title?: string; kind?: string; content?: string } = {};
+              try {
+                parsed = JSON.parse(rawArguments) as { title?: string; kind?: string; content?: string };
+              } catch {
+                return "Invalid JSON arguments for present_on_board.";
+              }
+              const content = (parsed.content ?? "").trim();
+              if (!content) return "Error: content cannot be empty.";
+              const kind = parsed.kind === "html" ? "html" : "markdown";
+              const title = (parsed.title ?? "").trim() || "Presented Idea";
+              const res = await ctx.runMutation(internal.project_board.addBlockFromAgent, {
+                roomId: boardContext.roomId,
+                activeCanvasItemId: boardContext.activeCanvasItemId,
+                agentId: boardContext.agentId,
+                agentName: boardContext.agentName,
+                title,
+                kind,
+                content,
+              });
+              return `Presented "${title}" (${kind}) directly on the "${res.canvasTitle}" Interactive Screen.`;
+            }
+            if (baseIntegrations) {
+              return await baseIntegrations.run(name, rawArguments);
+            }
+            return `Unknown tool: ${name}`;
+          },
+        };
     const visualImage = args.imageDataUrl ?? canvasImageDataUrl;
     const enrichedContext: ChatMessage[] = context.map((msg, idx) =>
       visualImage && msg.role === "user" && idx === context.length - 1

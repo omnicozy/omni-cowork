@@ -56,15 +56,23 @@ export const agentConfigFields = {
 export const agentConfig = v.object(agentConfigFields);
 export type AgentConfig = Infer<typeof agentConfig>;
 
+export const agentScope = v.union(v.literal("workspace"), v.literal("project"));
+
 export const agentTables = {
   agents: defineTable({
     workspaceId: v.id("workspaces"),
     name: v.string(),
     color: v.string(),
     systemRole: v.optional(v.union(v.literal("chief_of_staff"))),
+    scope: v.optional(agentScope),
+    projectRoomId: v.optional(v.id("rooms")),
+    pushedFromAgentId: v.optional(v.id("agents")),
+    pushedVersion: v.optional(v.number()),
     latestVersion: v.optional(v.number()),
     ...agentConfigFields,
-  }).index("by_workspace", ["workspaceId"]),
+  })
+    .index("by_workspace", ["workspaceId"])
+    .index("by_project_room", ["projectRoomId"]),
   agentVersions: defineTable({
     agentId: v.id("agents"),
     version: v.number(),
@@ -78,4 +86,37 @@ export const agentTables = {
     day: v.string(),
     count: v.number(),
   }).index("by_agent_and_day", ["agentId", "day"]),
+  // Portable Push-to-Client handoff bundles with one-time claim tokens.
+  agentHandoffs: defineTable({
+    sourceWorkspaceId: v.id("workspaces"),
+    sourceRoomId: v.optional(v.id("rooms")),
+    sourceAgentId: v.id("agents"),
+    token: v.string(),
+    agentName: v.string(),
+    color: v.string(),
+    config: agentConfig,
+    agentDocs: v.array(
+      v.object({
+        title: v.string(),
+        summary: v.optional(v.string()),
+        visibility: v.optional(v.union(v.literal("internal"), v.literal("external"))),
+        text: v.string(),
+      }),
+    ),
+    evalCases: v.array(
+      v.object({
+        question: v.string(),
+        expectedKeywords: v.array(v.string()),
+        shouldAbstain: v.boolean(),
+      }),
+    ),
+    version: v.number(),
+    createdBy: v.id("users"),
+    createdAt: v.string(),
+    claimedAt: v.optional(v.string()),
+    claimedWorkspaceId: v.optional(v.id("workspaces")),
+    claimedAgentId: v.optional(v.id("agents")),
+  })
+    .index("by_token", ["token"])
+    .index("by_source_agent", ["sourceAgentId"]),
 };

@@ -140,11 +140,14 @@ export const send = mutation({
       imageDataUrl: safeImageDataUrl,
       status: "done",
     });
-    const companyRules = await loadCompanyRules(ctx, agent.workspaceId);
-    const companyValues = await loadCompanyValues(ctx, agent.workspaceId);
-    const companyCtx = await loadCompanyContextForRun(ctx, agent.workspaceId, session.userId);
+    const isProjectAgent = agent.scope === "project";
+    const companyRules = isProjectAgent ? [] : await loadCompanyRules(ctx, agent.workspaceId);
+    const companyValues = isProjectAgent ? [] : await loadCompanyValues(ctx, agent.workspaceId);
+    const companyCtx = isProjectAgent
+      ? { promptBlock: undefined, trace: undefined }
+      : await loadCompanyContextForRun(ctx, agent.workspaceId, session.userId);
     const knowledge = await loadKnowledgeForRun(ctx, agent.workspaceId, agent._id);
-    if (!companyCtx.trace.canEditSharedMemory && knowledge.prompt && knowledge.trace) {
+    if (!isProjectAgent && !companyCtx.trace?.canEditSharedMemory && knowledge.prompt && knowledge.trace) {
       knowledge.prompt = { ...knowledge.prompt, memory: false };
       knowledge.trace = { ...knowledge.trace, memory: false };
     }
