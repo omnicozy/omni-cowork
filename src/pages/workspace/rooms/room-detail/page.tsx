@@ -281,9 +281,9 @@ export default function RoomPage() {
                 </Button>
               </SheetTrigger>
               <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-md">
-                <SheetTitle className="sr-only">Project chat and setup helper</SheetTitle>
+                <SheetTitle className="sr-only">Project Suite chat</SheetTitle>
                 <SheetDescription className="sr-only">
-                  Chat with your project agents or ask the Setup Assistant.
+                  Chat with your project agents or your Chief of Staff.
                 </SheetDescription>
                 {rightPanel}
               </SheetContent>

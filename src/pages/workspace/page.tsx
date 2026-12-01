@@ -37,7 +37,7 @@ export default function WorkspaceHome() {
     try {
       const res = await applyTemplate({ workspaceId: wsId, templateId });
       toast.success(
-        `Added ${res.addedAgents} agents, ${res.addedSops} draft SOPs, ${res.addedRules} rules, and ${res.addedValues} values from ${res.templateName}.`,
+        `Added ${res.addedAgents} agents, ${res.addedSops} draft SOPs, and ${res.addedRules} rules from ${res.templateName}.`,
       );
     } catch (error) {
       toast.error(getErrorMessage(error, "Could not apply starter pack"));
@@ -161,7 +161,7 @@ export default function WorkspaceHome() {
                                   ))}
                                 </div>
                                 <p className="text-[11px] text-muted-foreground">
-                                  Includes {tpl.sops.length} draft SOPs, {tpl.rules.length} rules &amp; {tpl.values.length} values
+                                  Includes {tpl.sops.length} draft SOPs &amp; {tpl.rules.length} rules
                                 </p>
                               </div>
                               <Button

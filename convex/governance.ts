@@ -9,7 +9,6 @@ import { loadWorkspaceSettings } from "./lib/workspace_settings";
 import { requireMember } from "./lib/auth";
 import { loadCompanyContextForRun } from "./lib/company_context";
 import { loadCompanyRules } from "./lib/company_rules";
-import { loadCompanyValues } from "./lib/company_values";
 import { evaluateCompetencyAnswer } from "./lib/competency";
 import { MODEL_IDS } from "./lib/gateway";
 import { hasWeb } from "./lib/integrations";
@@ -194,9 +193,8 @@ export const getCheckRunData = internalQuery({
     if (!agent || agent.workspaceId !== check.workspaceId) return null;
 
     const config = pickConfig(agent);
-    const [companyRules, companyValues, companyCtx, knowledge, workspaceDefaults] = await Promise.all([
+    const [companyRules, companyCtx, knowledge, workspaceDefaults] = await Promise.all([
       loadCompanyRules(ctx, check.workspaceId),
-      loadCompanyValues(ctx, check.workspaceId),
       loadCompanyContextForRun(ctx, check.workspaceId, args.userId),
       loadKnowledgeForRun(ctx, check.workspaceId, agent._id),
       loadWorkspaceSettings(ctx, check.workspaceId),
@@ -210,7 +208,6 @@ export const getCheckRunData = internalQuery({
       agentName: agent.name,
       config,
       companyRules,
-      companyValues,
       companyContext: companyCtx.promptBlock,
       knowledge: knowledge.prompt,
     });

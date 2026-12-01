@@ -181,7 +181,7 @@ export default function RoomDialog({ workspaceId, open, onOpenChange, room, onSa
                 <Input
                   id="room-client"
                   maxLength={PROJECT_LIMITS.clientName}
-                  placeholder="e.g. PT Trimegah Bangun Persada"
+                  placeholder="e.g. Acme Advisory"
                   value={clientName}
                   onChange={(e) => setClientName(e.target.value)}
                 />
@@ -191,7 +191,7 @@ export default function RoomDialog({ workspaceId, open, onOpenChange, room, onSa
                 <Input
                   id="room-contact"
                   maxLength={PROJECT_LIMITS.primaryContact}
-                  placeholder="e.g. Rosiana Handojo"
+                  placeholder="e.g. Alex Rivera"
                   value={primaryContact}
                   onChange={(e) => setPrimaryContact(e.target.value)}
                 />
@@ -295,7 +295,7 @@ export default function RoomDialog({ workspaceId, open, onOpenChange, room, onSa
             </Button>
             <Button type="submit" disabled={!name.trim() || effectiveSelected.length === 0 || saving}>
               {saving && <Spinner />}
-              {room ? "Save" : "Create project"}
+              {room ? "Save" : "Create Project Suite"}
             </Button>
           </DialogFooter>
         </form>

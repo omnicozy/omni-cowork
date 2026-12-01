@@ -13,7 +13,6 @@ import { pickConfig, resolveEffectiveSettings } from "./lib/agent_config";
 import { consumeMessage } from "./lib/billing";
 import { loadCompanyContextForRun } from "./lib/company_context";
 import { loadCompanyRules } from "./lib/company_rules";
-import { loadCompanyValues } from "./lib/company_values";
 import { createResponse, MODEL_IDS, type ChatMessage } from "./lib/gateway";
 import { hasWeb } from "./lib/integrations";
 import { knowledgeTools } from "./lib/knowledge_runner";
@@ -321,9 +320,8 @@ function phoneMatches(senderDigits: string, allowedRaw: string): boolean {
     const audience = isVerifiedTeammate ? ("internal" as const) : ("external" as const);
     const actingUserId = matchedTeammate?.userId ?? workspace.ownerId;
 
-    const [companyRules, companyValues, companyCtx, knowledge, contactProfile] = await Promise.all([
+    const [companyRules, companyCtx, knowledge, contactProfile] = await Promise.all([
       loadCompanyRules(ctx, agent.workspaceId),
-      loadCompanyValues(ctx, agent.workspaceId),
       loadCompanyContextForRun(ctx, agent.workspaceId, actingUserId, audience),
       loadKnowledgeForRun(ctx, agent.workspaceId, agent._id, audience),
       ctx.db
@@ -352,7 +350,6 @@ function phoneMatches(senderDigits: string, allowedRaw: string): boolean {
         agentName: agent.name,
         config,
         companyRules,
-        companyValues,
         companyContext: companyCtx.promptBlock,
         knowledge: knowledge.prompt,
       }),

@@ -6,7 +6,6 @@ export const SOP_LOOKUP_TOOL = "lookup_sop";
 export const USER_REMEMBER_TOOL = "remember_user_preference";
 
 export const COMPANY_CONTEXT_LIMITS = {
-  maxTeamShown: 30,
   maxSopsShown: 30,
   maxUserMemories: 40,
   memoryText: 300,
@@ -16,7 +15,6 @@ export const COMPANY_CONTEXT_LIMITS = {
 export type ActingUserProfile = {
   name: string;
   companyRole: string;
-  orgPermission?: string;
   title?: string;
   department?: string;
   language?: string;
@@ -28,7 +26,6 @@ export function buildActingUserBlock(profile: ActingUserProfile): string {
   const lines = [
     `- Name: ${profile.name}`,
     `- Company Role: ${profile.companyRole}`,
-    profile.orgPermission && `- Org Permission: ${profile.orgPermission}`,
     profile.title && `- Job Title: ${profile.title}`,
     profile.department && `- Department: ${profile.department}`,
     profile.language && `- Preferred Language: ${profile.language}`,
@@ -36,61 +33,6 @@ export function buildActingUserBlock(profile: ActingUserProfile): string {
   ].filter((line): line is string => Boolean(line));
 
   return `## Acting User\nYou are assisting this team member inside the company:\n${lines.join("\n")}`;
-}
-
-/** Formats a compact overview of Human Team members and Org Chart reporting lines. */
-export function buildOrgContextBlock({
-  team,
-  placements,
-  agents,
-}: {
-  team: { _id: Id<"teamMembers">; name: string; title: string; department?: string }[];
-  placements: {
-    _id: Id<"orgPlacements">;
-    teamMemberId?: Id<"teamMembers">;
-    agentId?: Id<"agents">;
-    parentId?: Id<"orgPlacements">;
-    permission: string;
-  }[];
-  agents: { _id: Id<"agents">; name: string }[];
-}): string {
-  if (team.length === 0 && placements.length === 0) return "";
-
-  const memberById = new Map(team.map((m) => [m._id, m]));
-  const agentById = new Map(agents.map((a) => [a._id, a]));
-  const placementName = (p: (typeof placements)[number]) => {
-    if (p.teamMemberId) return memberById.get(p.teamMemberId)?.name ?? "Team Member";
-    if (p.agentId) return agentById.get(p.agentId)?.name ?? "AI Agent";
-    return "Unknown";
-  };
-  const placementById = new Map(placements.map((p) => [p._id, p]));
-
-  const sections: string[] = [];
-  if (team.length > 0) {
-    const shown = team.slice(0, COMPANY_CONTEXT_LIMITS.maxTeamShown);
-    const lines = shown.map((m) => {
-      const dept = m.department ? ` [${m.department}]` : "";
-      return `- ${m.name} — ${m.title}${dept}`;
-    });
-    if (team.length > shown.length) {
-      lines.push(`- (...and ${team.length - shown.length} more team members)`);
-    }
-    sections.push(`Human Team Directory:\n${lines.join("\n")}`);
-  }
-
-  const reportingLines = placements
-    .filter((p) => p.parentId && placementById.has(p.parentId))
-    .slice(0, COMPANY_CONTEXT_LIMITS.maxTeamShown)
-    .map((p) => {
-      const parent = placementById.get(p.parentId!);
-      return `- ${placementName(p)} -> reports to ${parent ? placementName(parent) : "Manager"}`;
-    });
-
-  if (reportingLines.length > 0) {
-    sections.push(`Reporting Lines:\n${reportingLines.join("\n")}`);
-  }
-
-  return `## Company Team & Org Structure\n${sections.join("\n\n")}`;
 }
 
 /** Lists active SOP titles and instructs the agent how to retrieve full procedures safely. */
@@ -186,7 +128,7 @@ export type CompanyRunContext = {
   };
 };
 
-/** Loads acting user identity, team/org structure, active SOPs, and private user memory for an agent run. */
+/** Loads acting user identity, active SOPs, and private user memory for an agent run. */
 export async function loadCompanyContextForRun(
   ctx: QueryCtx,
   workspaceId: Id<"workspaces">,
@@ -213,7 +155,7 @@ export async function loadCompanyContextForRun(
     };
   }
 
-  const [user, membership, settings, team, placements, agents, allSops, userMemories] = await Promise.all([
+  const [user, membership, settings, allSops, userMemories] = await Promise.all([
     ctx.db.get("users", userId),
     ctx.db
       .query("workspaceMembers")
@@ -225,18 +167,6 @@ export async function loadCompanyContextForRun(
       .query("userSettings")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .unique(),
-    ctx.db
-      .query("teamMembers")
-      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
-      .take(100),
-    ctx.db
-      .query("orgPlacements")
-      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
-      .take(200),
-    ctx.db
-      .query("agents")
-      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
-      .take(100),
     ctx.db
       .query("sops")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
@@ -250,38 +180,20 @@ export async function loadCompanyContextForRun(
       .take(COMPANY_CONTEXT_LIMITS.maxUserMemories),
   ]);
 
-  const userEmail = user?.email?.trim().toLowerCase();
   const displayName =
     settings?.displayName?.trim() || user?.name?.trim() || user?.email?.trim() || "Team Member";
-  const matchedMember =
-    (userEmail
-      ? team.find((m) => m.email?.trim().toLowerCase() === userEmail)
-      : undefined) ??
-    team.find((m) => m.name.trim().toLowerCase() === displayName.toLowerCase());
 
-  const placement = matchedMember
-    ? placements.find((p) => p.teamMemberId === matchedMember._id)
-    : undefined;
-
-  const orgPermission = placement?.permission;
-  const canEditSharedMemory =
-    membership?.role === "owner" ||
-    membership?.role === "admin" ||
-    orgPermission !== "viewer";
+  const canEditSharedMemory = membership?.role !== "viewer";
 
   const activeSops: Doc<"sops">[] = allSops.filter((s) => s.status === "active");
 
   const blocks = [
     buildActingUserBlock({
-      name: matchedMember?.name ?? displayName,
+      name: displayName,
       companyRole: membership?.role ?? "member",
-      orgPermission,
-      title: matchedMember?.title,
-      department: matchedMember?.department,
       language: settings?.language,
       timezone: settings?.timezone,
     }),
-    buildOrgContextBlock({ team, placements, agents }),
     buildActiveSopsBlock(activeSops),
     settings?.adaptToPersonalStyle !== false
       ? buildUserMemoryBlock([...userMemories].filter((m) => !m.supersededAt).reverse().map((m) => m.text))

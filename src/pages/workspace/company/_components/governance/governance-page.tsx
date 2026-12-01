@@ -300,10 +300,7 @@ export default function GovernancePage() {
       <TopBar title="Governance & Checks" />
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
-          <p className="text-xs font-medium uppercase tracking-widest text-primary">
-            Company configuration
-          </p>
-          <h1 className="pt-1 font-serif text-3xl font-semibold tracking-tight">
+          <h1 className="font-serif text-3xl font-semibold tracking-tight">
             Governance & Checks
           </h1>
           <p className="pt-1 pb-6 text-sm text-muted-foreground">

@@ -4,7 +4,6 @@ import { v, type Infer } from "convex/values";
 export const assistantProposalKind = v.union(
   v.literal("create_sop"),
   v.literal("create_rule"),
-  v.literal("create_value"),
   v.literal("create_agent"),
   v.literal("update_agent"),
 );

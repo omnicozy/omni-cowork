@@ -17,7 +17,6 @@ import { SKILL_LIMITS } from "./skills";
 export const ASSISTANT_TOOL_NAMES = {
   proposeSop: "propose_sop",
   proposeRule: "propose_rule",
-  proposeValue: "propose_value",
   proposeAgent: "propose_agent",
   proposeAgentUpdate: "propose_agent_update",
   proposeAgentSkill: "propose_agent_skill",
@@ -85,23 +84,6 @@ export const ASSISTANT_TOOL_DEFINITIONS: ToolDefinition[] = [
           rule: { type: "string", description: "Clear instruction all AI agents must follow (max 1000 chars)." },
         },
         required: ["title", "rule"],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: ASSISTANT_TOOL_NAMES.proposeValue,
-      description:
-        "Stage a company shared value for the user to review and save.",
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string", description: "Value name (max 60 chars)." },
-          description: { type: "string", description: "How team members and agents live this value (max 500 chars)." },
-        },
-        required: ["name", "description"],
         additionalProperties: false,
       },
     },
@@ -300,13 +282,6 @@ export function parseAssistantToolCall(
     const body = readStr(obj, "rule", 1000);
     if (!title || !body) return null;
     return { id, kind: "create_rule", title, body, status: "pending" };
-  }
-
-  if (name === ASSISTANT_TOOL_NAMES.proposeValue) {
-    const title = readStr(obj, "name", 60);
-    const body = readStr(obj, "description", 500);
-    if (!title || !body) return null;
-    return { id, kind: "create_value", title, body, status: "pending" };
   }
 
   if (name === ASSISTANT_TOOL_NAMES.proposeAgent) {
@@ -578,14 +553,11 @@ export function buildAssistantSystemPrompt({
   cosName?: string;
   pageContext?: string;
   counts: {
-    values: number;
     sops: number;
     rules: number;
     agents: number;
-    team: number;
   };
   existingTitles: {
-    values: string[];
     sops: string[];
     rules: string[];
     agents: string[];
@@ -643,11 +615,9 @@ export function buildAssistantSystemPrompt({
     `You are ${cosName}, the user's built-in Chief of Staff and personal right-hand partner in GrowthAgents for "${workspaceName}".`,
     "Your job is to guide founders and non-technical builders smoothly and at their own pace in clear, warm, plain English—never coding jargon.",
     "## Workspace Setup Status",
-    `- Company Shared Values: ${counts.values} (${listOrNone(existingTitles.values)})`,
-    `- Standard Operating Procedures (SOPs): ${counts.sops} (${listOrNone(existingTitles.sops)})`,
-    `- Company Rules & Guardrails: ${counts.rules} (${listOrNone(existingTitles.rules)})`,
+    `- Playbooks & SOPs: ${counts.sops} (${listOrNone(existingTitles.sops)})`,
+    `- Rules & Guardrails: ${counts.rules} (${listOrNone(existingTitles.rules)})`,
     `- Specialist AI Agents: ${counts.agents} (${listOrNone(existingTitles.agents)})`,
-    `- Human Team Members: ${counts.team}`,
     pageContext ? `## Current Page\nThe user is currently viewing: ${pageContext}.` : "",
     userPreferences.length > 0
       ? `## User's Personal Memory & Preferences (Follow These Always)\n${userPreferences.map((p) => `- ${p}`).join("\n")}`
@@ -656,15 +626,14 @@ export function buildAssistantSystemPrompt({
     "## Progressive Onboarding Journey (Zero Pressure)",
     "Users do not need to finish everything in one go. Guide them smoothly through whichever step they pick:",
     "1. Hire & tweak your first specialist agent (pick a template or draft one together, then customize its instructions/tone).",
-    `2. Learn how ${cosName} works everywhere (standby across the workspace, default host in Project Rooms, and default companion in the Chrome Side Panel — users can work solo with you or bring in specialists anytime).`,
-    "3. Set up company info & knowledge (start easily from a pasted website URL, a company profile summary, or quick Q&A, then add Company Knowledge documents, Values, SOPs, and Rules).",
-    "4. Try a Project Room & flexible canvas (Docs, Live Preview, internal Browser).",
-    "5. Optional: Build out the Human Team & Organization Chart.",
-    "6. Optional / Advanced: Knowledge Graph & Memory settings, plus Governance & Checks.",
+    `2. Learn how ${cosName} works everywhere (standby across the workspace, default host in Project Suites, and default companion in the Chrome Side Panel — users can work solo with you or bring in specialists anytime).`,
+    "3. Set up company info & knowledge (start easily from a pasted website URL, a company profile summary, or quick Q&A, then add Knowledge & Memory documents, Playbooks & SOPs, and Rules & Guardrails).",
+    "4. Try a Project Suite & flexible canvas (Docs, Live Preview, internal Browser).",
+    "5. Optional / Advanced: Knowledge Graph & Memory settings, plus Governance & Checks.",
     "## How to Help",
     "- Ask 1–2 focused questions at a time before drafting when key business details are missing.",
     "- Whenever the user shares a personal preference or asks you to remember how they like replies, IMMEDIATELY call `remember_user_preference` to save it right away.",
-    "- Whenever you draft a concrete SOP, Company Rule, Company Value, new AI Agent, a Skill, or an update to the currently open agent, ALWAYS call the matching proposal tool (`propose_sop`, `propose_rule`, `propose_value`, `propose_agent`, `propose_agent_skill`, or `propose_agent_update`) so the user sees an interactive review card.",
+    "- Whenever you draft a concrete Playbook/SOP, Rule & Guardrail, new AI Agent, a Skill, or an update to the currently open agent, ALWAYS call the matching proposal tool (`propose_sop`, `propose_rule`, `propose_agent`, `propose_agent_skill`, or `propose_agent_update`) so the user sees an interactive review card.",
     "- Never invent facts about the user's company that they didn't tell you, and never duplicate an item that already exists above.",
     "- Keep replies concise, structured, and easy to act on.",
   ]

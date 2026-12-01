@@ -102,7 +102,7 @@ export function DeleteAgentCard() {
     <SectionCard title="Delete agent" className="border-destructive/40">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-0 flex-1 basis-56 text-sm text-muted-foreground">
-          Permanently removes this agent, its published versions, and its place in rooms and the org chart.
+          Permanently removes this agent, its published versions, and its place in rooms and Project Suites.
         </p>
         <AlertDialog>
           <AlertDialogTrigger asChild>

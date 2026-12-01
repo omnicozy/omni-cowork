@@ -68,7 +68,7 @@ export default function AgentSwitcher({
             navigate(roomId ? `/w/${workspaceId}/rooms/${roomId}?view=factory` : `/w/${workspaceId}`)
           }
         >
-          <LayoutGrid className="size-4" /> {roomId ? "All project agents" : "All agents"}
+          <LayoutGrid className="size-4" /> {roomId ? "All project agents" : "Agents Roster"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

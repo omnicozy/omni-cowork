@@ -13,6 +13,7 @@ import RoomPage from "./pages/workspace/rooms/room-detail/page.tsx";
 import MeetingPage from "./pages/workspace/meeting/page.tsx";
 import LoungePage from "./pages/workspace/lounge/page.tsx";
 import CompanySectionPage from "./pages/workspace/company/page.tsx";
+import { PersonalSettingsPage } from "./pages/workspace/company/_components/workspace-settings-page.tsx";
 import PricingPage from "./pages/pricing/page.tsx";
 import { ALL_SECTIONS } from "./lib/company-nav.ts";
 
@@ -34,6 +35,7 @@ export default function App() {
             <Route path="rooms/:roomId/agents/:agentId/:section" element={<AgentPage />} />
             <Route path="meeting" element={<MeetingPage />} />
             <Route path="lounge" element={<LoungePage />} />
+            <Route path="account" element={<PersonalSettingsPage />} />
             {ALL_SECTIONS.map((s) => (
               <Route key={s.slug} path={s.slug} element={<CompanySectionPage slug={s.slug} />} />
             ))}

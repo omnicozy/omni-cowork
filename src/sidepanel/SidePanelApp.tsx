@@ -1217,10 +1217,9 @@ function SidePanelWorkspace() {
         </div>
       )}
 
-      {/* Optional Project Team & Human Team Drawer */}
+      {/* Optional Project Agents Drawer */}
       {showTeamDrawer && mode === "project" && workspaceId && activeProject && (
         <ProjectTeamDrawer
-          workspaceId={workspaceId}
           project={activeProject}
           workspaceAgents={agents ?? []}
           onClose={() => setShowTeamDrawer(false)}

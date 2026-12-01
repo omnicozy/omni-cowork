@@ -9,7 +9,6 @@ import { buildProjectContextBlock, CANVAS_LIMITS, PROJECT_LIMITS } from "./proje
 import { buildSystemPrompt } from "./prompt";
 import { loadCompanyContextForRun } from "./company_context";
 import { loadCompanyRules } from "./company_rules";
-import { loadCompanyValues } from "./company_values";
 import { loadKnowledgeForRun } from "./knowledge_store";
 import { ROOM_LIMITS } from "./room_limits";
 import { buildRoomBlock } from "./room_prompt";
@@ -51,6 +50,7 @@ export async function dispatchRuns(
     activeCanvasItemId,
     userEditedCanvas,
     imageDataUrl,
+    ambientLounge,
   }: {
     room: Doc<"rooms">;
     parent: Doc<"roomMessages">;
@@ -59,6 +59,7 @@ export async function dispatchRuns(
     activeCanvasItemId?: Id<"projectCanvasItems">;
     userEditedCanvas?: boolean;
     imageDataUrl?: string;
+    ambientLounge?: boolean;
   },
 ): Promise<void> {
   const selfId = parent.sender.type === "agent" ? parent.sender.agentId : null;
@@ -88,7 +89,6 @@ export async function dispatchRuns(
     .take(ROOM_LIMITS.runsPerMinute);
   let used = recent.length;
   const companyRules = await loadCompanyRules(ctx, room.workspaceId);
-  const companyValues = await loadCompanyValues(ctx, room.workspaceId);
   const workspaceDefaults = await loadWorkspaceSettings(ctx, room.workspaceId);
   const actingUserId =
     parent.sender.type === "user" ? parent.sender.userId : parent.trace?.company?.userId;
@@ -97,7 +97,7 @@ export async function dispatchRuns(
     : undefined;
   const canEditShared = companyCtx?.trace.canEditSharedMemory ?? true;
   const isInternal = room.ownerType === "internal";
-  const [projectDocs, projectMemories, teamRows, sopRows, canvasItems, companyMemories] = await Promise.all([
+  const [projectDocs, projectMemories, sopRows, canvasItems, companyMemories] = await Promise.all([
     ctx.db
       .query("projectDocs")
       .withIndex("by_room", (q) => q.eq("roomId", room._id))
@@ -107,7 +107,6 @@ export async function dispatchRuns(
       .withIndex("by_room", (q) => q.eq("roomId", room._id))
       .order("desc")
       .take(PROJECT_LIMITS.maxMemories),
-    Promise.all((room.participantTeamIds ?? []).map((id) => ctx.db.get("teamMembers", id))),
     Promise.all((room.linkedSopIds ?? []).map((id) => ctx.db.get("sops", id))),
     ctx.db
       .query("projectCanvasItems")
@@ -121,9 +120,6 @@ export async function dispatchRuns(
           .take(30)
       : Promise.resolve([]),
   ]);
-  const validTeam = teamRows
-    .filter((t): t is Doc<"teamMembers"> => t !== null)
-    .map((t) => ({ name: t.name, title: t.title }));
   const activeLinkedSops = sopRows
     .filter((s): s is Doc<"sops"> => s !== null && s.status === "active")
     .map((s) => ({ title: s.title, department: s.department, body: s.body }));
@@ -145,7 +141,6 @@ export async function dispatchRuns(
       clientName: room.clientName,
       primaryContact: room.primaryContact,
       stage: room.stage,
-      teamMembers: validTeam,
       linkedSops: activeLinkedSops,
     },
     docTitles: projectDocs.map((d) => d.title),
@@ -228,7 +223,6 @@ export async function dispatchRuns(
         agentName: agent.name,
         config,
         companyRules,
-        companyValues,
         companyContext: companyCtx?.promptBlock,
         knowledge: knowledge.prompt,
       }),
@@ -237,6 +231,7 @@ export async function dispatchRuns(
         selfName: agent.name,
         agents: participants.map((p) => ({ name: p.name, description: p.description })),
         roomKind: room.roomKind,
+        ambientLounge,
       }),
       ...(projectBlock ? [projectBlock] : []),
       ...(appSkillsBlock ? [appSkillsBlock] : []),

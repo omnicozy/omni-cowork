@@ -7,13 +7,20 @@ import {
   ChevronDown,
   ChevronUp,
   Circle,
-  Crown,
+  GraduationCap,
+  HelpCircle,
   ListChecks,
   PanelRightClose,
   RotateCcw,
   Sparkles,
   X,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import ChatComposer, { type ChatComposerSubmitPayload } from "@/components/chat-composer.tsx";
 import { captureWorkspaceSnapshot } from "@/pages/workspace/meeting/_lib/capture-board.ts";
@@ -30,6 +37,8 @@ import { Button } from "@/components/ui/button.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
+import AgentAvatar from "@/components/agent-avatar.tsx";
+import { CHIEF_OF_STAFF_BADGE_CLASSES } from "@/lib/badge-styles.ts";
 import MarkdownContent from "@/components/markdown-content.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
 
@@ -37,10 +46,9 @@ const PROPOSAL_META: Record<
   AssistantProposalKind,
   { label: string; routeSegment: string; linkLabel: string }
 > = {
-  create_sop: { label: "SOP Draft", routeSegment: "/sops", linkLabel: "View SOPs" },
-  create_rule: { label: "Company Rule", routeSegment: "/rules", linkLabel: "View Rules" },
-  create_value: { label: "Company Value", routeSegment: "/values", linkLabel: "View Values" },
-  create_agent: { label: "New Agent", routeSegment: "", linkLabel: "View Agents" },
+  create_sop: { label: "SOP Draft", routeSegment: "/sops", linkLabel: "View Playbooks & SOPs" },
+  create_rule: { label: "Company Rule", routeSegment: "/rules", linkLabel: "View Rules & Guardrails" },
+  create_agent: { label: "New Agent", routeSegment: "", linkLabel: "View Agents Roster" },
   update_agent: { label: "Agent Update", routeSegment: "", linkLabel: "Updated live in builder" },
 };
 
@@ -109,7 +117,7 @@ function describePageContext(pathname: string, agentName?: string): {
   }
   if (pathname.endsWith("/sops")) {
     return {
-      label: "Company SOPs",
+      label: "Playbooks & SOPs",
       prompts: [
         "Draft an SOP for handling customer support escalations.",
         "Help me write an onboarding SOP for new clients.",
@@ -119,20 +127,11 @@ function describePageContext(pathname: string, agentName?: string): {
   }
   if (pathname.endsWith("/rules")) {
     return {
-      label: "Rules & Regulations",
+      label: "Rules & Guardrails",
       prompts: [
         "Suggest 3 essential company rules every AI agent must follow.",
         "Draft a guardrail rule preventing unauthorized refunds or discounts.",
         "Draft a rule for escalating legal or sensitive questions to humans.",
-      ],
-    };
-  }
-  if (pathname.endsWith("/values")) {
-    return {
-      label: "Company Shared Values",
-      prompts: [
-        "Help me define 3 clear company values for our team and agents.",
-        "Draft a customer-first value that shapes how agents communicate.",
       ],
     };
   }
@@ -145,23 +144,6 @@ function describePageContext(pathname: string, agentName?: string): {
       ],
     };
   }
-  if (pathname.endsWith("/team")) {
-    return {
-      label: "Human Team",
-      prompts: [
-        "Help me define roles and responsibilities for our human team.",
-        "How should human team members and AI agents split the work?",
-      ],
-    };
-  }
-  if (pathname.endsWith("/org-chart")) {
-    return {
-      label: "Organization Chart",
-      prompts: [
-        "Suggest a clean reporting structure for our humans and AI agents.",
-      ],
-    };
-  }
   if (pathname.endsWith("/governance")) {
     return {
       label: "Governance & Checks",
@@ -170,21 +152,48 @@ function describePageContext(pathname: string, agentName?: string): {
       ],
     };
   }
+  if (pathname.endsWith("/account")) {
+    return {
+      label: "Personal Settings",
+      prompts: [
+        "Explain how My Personal Memory & AI Style works.",
+        "How does WhatsApp clearance recognize me as a teammate?",
+      ],
+    };
+  }
   if (pathname.endsWith("/settings")) {
     return {
-      label: "Workspace Settings",
+      label: "Settings",
       prompts: [
         "Recommend default model and safety limits for a new team.",
         "Help me review our overall company setup.",
       ],
     };
   }
+  if (pathname.endsWith("/meeting")) {
+    return {
+      label: "Meeting Room",
+      prompts: [
+        "Help me prepare a clear agenda and key questions for our next meeting.",
+        "Summarize our goals and decide which specialist agents should join.",
+      ],
+    };
+  }
+  if (pathname.endsWith("/lounge")) {
+    return {
+      label: "The Lounge",
+      prompts: [
+        "Let's brainstorm ideas casually with the team.",
+        "What should we focus on next to grow the company?",
+      ],
+    };
+  }
   if (pathname.includes("/rooms")) {
     return {
-      label: "Projects",
+      label: "Project Suites",
       prompts: [
-        "Which SOPs and agents do we have ready for projects?",
-        "Draft a new specialist agent to collaborate in project rooms.",
+        "Which SOPs and agents do we have ready for Project Suites?",
+        "Draft a new specialist agent to collaborate in Project Suites.",
       ],
     };
   }
@@ -199,10 +208,9 @@ function describePageContext(pathname: string, agentName?: string): {
     };
   }
   return {
-    label: "Company Workspace",
+    label: "Agents Roster",
     prompts: [
       "Walk me through setting up my company step by step.",
-      "Help me define 3 core company values.",
       "Draft our first customer support SOP and an agent to follow it.",
     ],
   };
@@ -567,12 +575,14 @@ export default function OnboardingAssistantPanel({
 
   const journey = setup?.journey ?? [];
   const completedCount = journey.filter((s) => s.done).length;
-  const totalSteps = journey.length || 6;
+  const totalSteps = journey.length || 5;
   const requiredSteps = journey.filter((s) => !s.optional);
   const coreFinished =
     requiredSteps.length > 0 && requiredSteps.every((s) => s.done);
+  const allFinished =
+    journey.length > 0 && journey.every((s) => s.done || s.skipped);
   const isChecklistTucked =
-    tuckedPref === "tucked" || (tuckedPref === null && coreFinished);
+    tuckedPref === "tucked" || (tuckedPref === null && (allFinished || coreFinished));
   const nextStep = journey.find((s) => !s.done && !s.skipped) ?? null;
 
   const setChecklistTucked = (tucked: boolean) => {
@@ -591,15 +601,58 @@ export default function OnboardingAssistantPanel({
   return (
     <div className="flex h-full min-h-0 flex-col bg-sidebar">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
-          <Crown className="size-3.5" />
-        </span>
+        {allFinished ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="Help and tutorial"
+                title="Help & Getting Started tutorial"
+                className={`box-border flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border backdrop-blur-sm transition-opacity hover:opacity-90 ${CHIEF_OF_STAFF_BADGE_CLASSES}`}
+              >
+                <HelpCircle className="size-4" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-56">
+              <DropdownMenuItem
+                className="cursor-pointer gap-2 text-xs"
+                disabled={sending || live}
+                onSelect={() => {
+                  void handleSend(
+                    `Please explain the "${page.label}" page I currently have open in plain English, including what I can do here and a few quick tips.`,
+                  );
+                }}
+              >
+                <HelpCircle className="size-3.5 text-primary" />
+                <span>Help with this page</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="cursor-pointer gap-2 text-xs"
+                onSelect={() => setChecklistTucked(!isChecklistTucked)}
+              >
+                <GraduationCap className="size-3.5 text-primary" />
+                <span>
+                  {isChecklistTucked
+                    ? "Show Getting Started tutorial"
+                    : "Hide Getting Started tutorial"}
+                </span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <span
+            className={`box-border flex size-8 shrink-0 items-center justify-center rounded-md border backdrop-blur-sm ${CHIEF_OF_STAFF_BADGE_CLASSES}`}
+            title="Onboarding Guide"
+          >
+            <GraduationCap className="size-4" />
+          </span>
+        )}
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">
             {cosName}
           </h2>
         </div>
-        {setup && isChecklistTucked && (
+        {setup && isChecklistTucked && !allFinished && (
           <Button
             size="sm"
             variant="outline"
@@ -780,7 +833,7 @@ export default function OnboardingAssistantPanel({
         ) : messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-4 px-4 py-6 text-center">
             <div className="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-              <Crown className="size-5" />
+              <GraduationCap className="size-5" />
             </div>
             <div>
               <p className="font-serif text-lg font-semibold">
@@ -847,9 +900,7 @@ export default function OnboardingAssistantPanel({
                 </div>
               ) : (
                 <div key={m._id} className="flex gap-2.5">
-                  <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                    <Crown className="size-3.5" />
-                  </div>
+                  <AgentAvatar name={cosName} color="indigo" isChiefOfStaff size="md" className="mt-0.5" />
                   <div className="min-w-0 flex-1 space-y-2">
                     <p className="text-xs font-medium">{cosName}</p>
                     {m.content ? (
@@ -892,7 +943,7 @@ export default function OnboardingAssistantPanel({
         </p>
         <ChatComposer
           inputId="setup-assistant-input"
-          ariaLabel="Ask the Setup Assistant"
+          ariaLabel={`Ask ${cosName}`}
           placeholder="Message, paste a screenshot, or dictate..."
           maxLength={4000}
           busy={sending || live}

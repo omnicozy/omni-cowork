@@ -19,7 +19,6 @@ import {
 import { resolveTraits } from "./lib/personality";
 import { assertWithinLimit, consumeMessage } from "./lib/billing";
 import { RULE_LIMITS } from "./lib/company_rules";
-import { VALUE_LIMITS } from "./lib/company_values";
 import { MODEL_IDS, type ChatMessage } from "./lib/gateway";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { cleanText } from "./lib/validation";
@@ -37,7 +36,6 @@ const ONBOARDING_STEP_KEYS = [
   "learn_cos",
   "company_info",
   "try_projects",
-  "team_org",
   "advanced_setup",
 ] as const;
 
@@ -47,26 +45,20 @@ export const getSetupStatus = query({
     const { user } = await requireMember(ctx, args.workspaceId);
     const [
       workspace,
-      values,
       sops,
       rules,
       agents,
-      team,
       knowledgeDocs,
       rooms,
-      orgPlacements,
       checks,
       progress,
     ] = await Promise.all([
       ctx.db.get("workspaces", args.workspaceId),
-      ctx.db.query("companyValues").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(20),
       ctx.db.query("sops").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(20),
       ctx.db.query("companyRules").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(20),
       ctx.db.query("agents").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(20),
-      ctx.db.query("teamMembers").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(20),
       ctx.db.query("knowledgeDocs").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(20),
       ctx.db.query("rooms").withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId)).take(20),
-      ctx.db.query("orgPlacements").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(20),
       ctx.db.query("competencyChecks").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(20),
       ctx.db
         .query("onboardingProgress")
@@ -83,34 +75,25 @@ export const getSetupStatus = query({
     const skippedManual = new Set(progress?.skippedSteps ?? []);
 
     const counts = {
-      values: values.length,
       sops: sops.length,
       rules: rules.length,
       agents: customAgents.length,
-      team: team.length,
     };
 
     const steps = [
-      {
-        key: "values",
-        label: "Define company values",
-        done: counts.values > 0,
-        route: `/w/${args.workspaceId}/values`,
-        prompt: "Help me define 3 core company values for our team and AI agents.",
-      },
       {
         key: "sops",
         label: "Draft your first SOP",
         done: counts.sops > 0,
         route: `/w/${args.workspaceId}/sops`,
-        prompt: "Help me draft our first Standard Operating Procedure (SOP).",
+        prompt: "Help me draft our first Playbook / SOP.",
       },
       {
         key: "rules",
-        label: "Set company rules & guardrails",
+        label: "Set rules & guardrails",
         done: counts.rules > 0,
         route: `/w/${args.workspaceId}/rules`,
-        prompt: "Suggest 3 essential company rules and guardrails every AI agent should follow.",
+        prompt: "Suggest 3 essential rules and guardrails every AI agent should follow.",
       },
       {
         key: "agents",
@@ -122,79 +105,71 @@ export const getSetupStatus = query({
     ];
 
     const hasCompanyInfo =
-      counts.values > 0 || counts.sops > 0 || counts.rules > 0 || knowledgeDocs.length > 0;
+      counts.sops > 0 || counts.rules > 0 || knowledgeDocs.length > 0;
 
     const journey = [
       {
         key: "hire_first_agent",
         title: "Hire & tweak your first agent",
-        description: "Pick a ready-made template or draft a specialist and customize its instructions.",
+        description: "Open Agents Roster to pick a template or draft a specialist with custom instructions.",
         optional: false,
         done: counts.agents > 0 || completedManual.has("hire_first_agent"),
         skipped: skippedManual.has("hire_first_agent"),
         route: `/w/${args.workspaceId}`,
         actionLabel: "Guide me",
         prompt:
-          "Walk me through hiring my first specialist AI agent from a template and show me how to tweak its instructions and tone.",
+          "Walk me through hiring my first specialist AI agent in Agents Roster and show me how to tweak its instructions and tone.",
       },
       {
         key: "learn_cos",
         title: `See how ${cosName} works everywhere`,
-        description: "Work solo with your Chief of Staff in the workspace, Projects, and Chrome Side Panel.",
+        description:
+          "Work with your Chief of Staff across Agents Roster, Project Suites, Meeting Room, The Lounge, and the Chrome Side Panel.",
         optional: false,
         done: completedManual.has("learn_cos"),
         skipped: skippedManual.has("learn_cos"),
         route: `/w/${args.workspaceId}`,
         actionLabel: "Quick tour",
-        prompt: `Give me a quick 30-second tour of how you (${cosName}) work across the workspace, Project Rooms, and the Chrome Side Panel, and how you coordinate specialist agents when needed.`,
+        prompt: `Give me a quick 30-second tour of how you (${cosName}) work across The Office (Agents Roster, Project Suites, Meeting Room, The Lounge) and the Chrome Side Panel.`,
       },
       {
         key: "company_info",
-        title: "Set up company info & knowledge",
-        description: "Start from a website URL, company profile, or quick basics—then upload knowledge docs.",
+        title: "Set up Company Brain",
+        description:
+          "Add Knowledge & Memory, Playbooks & SOPs, and Rules & Guardrails so your agents know your business.",
         optional: false,
         done: hasCompanyInfo || completedManual.has("company_info"),
         skipped: skippedManual.has("company_info"),
         route: `/w/${args.workspaceId}/knowledge`,
         actionLabel: "Start setup",
         prompt:
-          "Help me set up my company information quickly. Ask me for my website URL, company profile summary, or a few quick basics so we can draft our core values, rules, and knowledge together.",
+          "Help me set up my Company Brain quickly—Knowledge & Memory, Playbooks & SOPs, and Rules & Guardrails. Ask me for my website URL, company profile, or a few quick basics.",
       },
       {
         key: "try_projects",
-        title: "Try a Project Room",
-        description: "Collaborate with AI in a Project Room using the live Docs, Preview, and Browser canvas.",
+        title: "Try Project Suites & Meeting Room",
+        description:
+          "Collaborate with agents in Project Suites (live Docs, Preview, Browser) or host a live session in Meeting Room.",
         optional: false,
         done: rooms.length > 0 || completedManual.has("try_projects"),
         skipped: skippedManual.has("try_projects"),
         route: `/w/${args.workspaceId}/rooms`,
-        actionLabel: "Explain rooms",
+        actionLabel: "Explain suites",
         prompt:
-          "Show me how to get the most out of a Project Room and the center canvas (Docs, Live Preview, and Browser).",
-      },
-      {
-        key: "team_org",
-        title: "Build Team & Org Chart",
-        description: "Optional: add human teammates and map reporting lines as your AI team grows.",
-        optional: true,
-        done: counts.team > 0 || orgPlacements.length > 0 || completedManual.has("team_org"),
-        skipped: skippedManual.has("team_org"),
-        route: `/w/${args.workspaceId}/org`,
-        actionLabel: "Plan team",
-        prompt:
-          "Help me plan when to expand beyond working solo with my Chief of Staff into a specialized Team and Organization Chart.",
+          "Show me how to get the most out of Project Suites (Docs, Live Preview, Browser), Meeting Room, and The Lounge.",
       },
       {
         key: "advanced_setup",
-        title: "Knowledge Graph, Memory & Governance",
-        description: "Optional: fine-tune memory, knowledge search, and quality/governance checks.",
+        title: "Governance, Team & Access",
+        description:
+          "Optional: configure Governance & Checks, invite humans in Team & Access, and review Settings & Billing.",
         optional: true,
         done: checks.length > 0 || completedManual.has("advanced_setup"),
         skipped: skippedManual.has("advanced_setup"),
         route: `/w/${args.workspaceId}/governance`,
         actionLabel: "Learn more",
         prompt:
-          "Explain Knowledge & Memory settings and Governance & Checks in plain English, and recommend when I should turn them on.",
+          "Explain Governance & Checks, Team & Access, and Workspace Settings in plain English, and recommend when I should configure them.",
       },
     ];
 
@@ -400,22 +375,6 @@ export const applyProposal = mutation({
         text: cleanText(target.body, "Rule", { min: 1, max: RULE_LIMITS.text }),
         enabled: true,
       });
-    } else if (target.kind === "create_value") {
-      const existing = await ctx.db
-        .query("companyValues")
-        .withIndex("by_workspace", (q) => q.eq("workspaceId", message.workspaceId))
-        .take(VALUE_LIMITS.maxValues);
-      if (existing.length >= VALUE_LIMITS.maxValues) {
-        throw new ConvexError({
-          code: "BAD_REQUEST",
-          message: `You can have up to ${VALUE_LIMITS.maxValues} values.`,
-        });
-      }
-      createdId = await ctx.db.insert("companyValues", {
-        workspaceId: message.workspaceId,
-        name: cleanText(target.title, "Name", { min: 1, max: VALUE_LIMITS.name }),
-        description: cleanText(target.body, "Description", { min: 1, max: VALUE_LIMITS.description }),
-      });
     } else if (target.kind === "create_agent") {
       const existing = await ctx.db
         .query("agents")
@@ -515,13 +474,11 @@ export const getRunContext = internalQuery({
     const message = await ctx.db.get("assistantMessages", args.messageId);
     if (!message || message.status !== "pending") return null;
 
-    const [workspace, values, sops, rules, agents, team, history, activeAgentDoc, userMemories, userSettings] = await Promise.all([
+    const [workspace, sops, rules, agents, history, activeAgentDoc, userMemories, userSettings] = await Promise.all([
       ctx.db.get("workspaces", message.workspaceId),
-      ctx.db.query("companyValues").withIndex("by_workspace", (q) => q.eq("workspaceId", message.workspaceId)).take(20),
       ctx.db.query("sops").withIndex("by_workspace", (q) => q.eq("workspaceId", message.workspaceId)).take(25),
       ctx.db.query("companyRules").withIndex("by_workspace", (q) => q.eq("workspaceId", message.workspaceId)).take(25),
       ctx.db.query("agents").withIndex("by_workspace", (q) => q.eq("workspaceId", message.workspaceId)).take(25),
-      ctx.db.query("teamMembers").withIndex("by_workspace", (q) => q.eq("workspaceId", message.workspaceId)).take(25),
       ctx.db
         .query("assistantMessages")
         .withIndex("by_workspace_and_user", (q) =>
@@ -583,14 +540,11 @@ export const getRunContext = internalQuery({
       cosName: cosAgent?.name ?? "Chief of Staff",
       pageContext: message.pageContext,
       counts: {
-        values: values.length,
         sops: sops.length,
         rules: rules.length,
         agents: customAgents.length,
-        team: team.length,
       },
       existingTitles: {
-        values: values.map((x) => x.name),
         sops: sops.map((x) => x.title),
         rules: rules.map((x) => x.title),
         agents: customAgents.map((x) => x.name),

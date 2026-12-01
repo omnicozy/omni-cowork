@@ -269,7 +269,7 @@ export default function FilesSection() {
                 </EmptyMedia>
                 <EmptyTitle>No produced files yet</EmptyTitle>
                 <EmptyDescription>
-                  Documents and deliverables created in Clients &amp; Project Suites where this agent participates will appear here.
+                  Documents and deliverables created in Project Suites where this agent participates will appear here.
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>

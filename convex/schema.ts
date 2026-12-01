@@ -5,14 +5,10 @@ import { agentTables } from "./schema/agents";
 import { roomTables } from "./schema/rooms";
 import { testChatTables } from "./schema/test_chat";
 import { workspaceTables } from "./schema/workspaces";
-import { teamTables } from "./schema/team";
-import { orgTables } from "./schema/org";
 import { sopTables } from "./schema/sops";
 import { ruleTables } from "./schema/rules";
-import { valueTables } from "./schema/values";
 import { knowledgeTables } from "./schema/knowledge";
 import { billingTables } from "./schema/billing";
-import { platformTables } from "./schema/platform";
 import { settingsTables } from "./schema/settings";
 import { governanceTables } from "./schema/governance";
 import { assistantTables } from "./schema/assistant";
@@ -41,14 +37,10 @@ export default defineSchema({
   ...agentTables,
   ...testChatTables,
   ...roomTables,
-  ...teamTables,
-  ...orgTables,
   ...sopTables,
   ...ruleTables,
-  ...valueTables,
   ...knowledgeTables,
   ...billingTables,
-  ...platformTables,
   ...settingsTables,
   ...governanceTables,
   ...assistantTables,

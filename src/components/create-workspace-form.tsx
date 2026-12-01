@@ -86,7 +86,7 @@ export default function CreateWorkspaceForm({
           >
             <p className="text-xs font-semibold">Start blank</p>
             <p className="pt-0.5 text-[11px] text-muted-foreground">
-              Build from scratch with the Setup Assistant.
+              Build from scratch with your Chief of Staff.
             </p>
           </button>
         </div>

@@ -1,16 +1,14 @@
 import { useState } from "react";
-import { Bot, UserPlus, X } from "lucide-react";
+import { Bot, GraduationCap, UserPlus, X } from "lucide-react";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover.tsx";
+import {
+  getAgentBadgeClasses,
+  getBadgeInitials,
+  getHumanBadgeClasses,
+} from "@/lib/badge-styles.ts";
 import { cn } from "@/lib/utils.ts";
-
-function initialsFor(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-}
 
 export type ParticipantHuman = {
   userId: Id<"users">;
@@ -23,6 +21,8 @@ export type ParticipantHuman = {
 export type ParticipantAgent = {
   _id: Id<"agents">;
   name: string;
+  color?: string;
+  systemRole?: string | null;
   description?: string;
 };
 
@@ -79,10 +79,9 @@ export default function ParticipantBadgesBar({
                 : `${h.name} · ${h.isOnline ? "Online" : "Offline"}`
             }
             className={cn(
-              "inline-flex items-center gap-1 rounded-full border py-0.5 pl-2 pr-1 text-[11px] font-semibold transition",
-              isOnFloor
-                ? "border-emerald-500/50 bg-secondary/70 text-foreground"
-                : "border-border bg-secondary/50 text-secondary-foreground",
+              "inline-flex items-center gap-1 rounded-full border py-0.5 pl-2 pr-1 text-[11px] font-semibold backdrop-blur-sm transition",
+              getHumanBadgeClasses(h.name),
+              isOnFloor && "ring-1 ring-current/50 shadow-sm",
             )}
           >
             <button
@@ -105,13 +104,13 @@ export default function ParticipantBadgesBar({
                   )}
                 />
               </span>
-              <span>{initialsFor(h.name)}</span>
+              <span>{getBadgeInitials(h.name)}</span>
             </button>
             <button
               type="button"
               onClick={() => onDismissUser(h.userId)}
               title={`Dismiss ${h.name}`}
-              className="rounded-full p-0.5 text-muted-foreground transition hover:bg-background hover:text-foreground"
+              className="rounded-full p-0.5 opacity-75 transition hover:bg-black/15 hover:opacity-100 dark:hover:bg-white/15"
             >
               <X className="size-2.5" />
             </button>
@@ -122,35 +121,31 @@ export default function ParticipantBadgesBar({
       {invitedAgents.map((a) => {
         const isAgentOnFloor =
           currentPresenter?.type === "agent" && currentPresenter.agentId === a._id;
+        const isCos = a.systemRole === "chief_of_staff" || a.name === "Chief of Staff";
 
         return (
           <div
             key={a._id}
             title={`${a.name} (AI Agent) — Click to @mention`}
             className={cn(
-              "inline-flex items-center gap-1 rounded-full border py-0.5 pl-2 pr-1 text-[11px] font-semibold transition",
-              isAgentOnFloor
-                ? "border-primary bg-primary text-primary-foreground shadow-sm"
-                : "border-primary/30 bg-primary/10 text-primary hover:bg-primary/15",
+              "inline-flex items-center gap-1 rounded-full border py-0.5 pl-2 pr-1 text-[11px] font-semibold backdrop-blur-sm transition hover:brightness-110",
+              getAgentBadgeClasses(a.color, isCos),
+              isAgentOnFloor && "ring-1 ring-current/50 shadow-sm",
             )}
           >
             <button
               type="button"
               onClick={() => onMentionAgent(a.name)}
-              className="cursor-pointer"
+              className="inline-flex cursor-pointer items-center gap-1"
             >
-              {initialsFor(a.name)}
+              {isCos && <GraduationCap className="size-3" />}
+              <span>{getBadgeInitials(a.name)}</span>
             </button>
             <button
               type="button"
               onClick={() => onDismissAgent(a._id)}
               title={`Dismiss ${a.name}`}
-              className={cn(
-                "rounded-full p-0.5 transition",
-                isAgentOnFloor
-                  ? "text-primary-foreground/80 hover:bg-primary-foreground/20 hover:text-primary-foreground"
-                  : "text-primary/70 hover:bg-primary/20 hover:text-primary",
-              )}
+              className="rounded-full p-0.5 opacity-75 transition hover:bg-black/15 hover:opacity-100 dark:hover:bg-white/15"
             >
               <X className="size-2.5" />
             </button>

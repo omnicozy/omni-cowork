@@ -68,12 +68,6 @@ type LinkedSopSummary = {
   status: "draft" | "active";
 };
 
-type TeamSummary = {
-  _id: Id<"teamMembers">;
-  name: string;
-  title: string;
-};
-
 type RoomSettingsTarget = {
   _id: Id<"rooms">;
   roomKind?: "project" | "meeting" | "lounge";
@@ -90,7 +84,6 @@ type RoomSettingsTarget = {
   linkedSopIds?: Id<"sops">[];
   linkedSops?: LinkedSopSummary[];
   participantAgentIds: Id<"agents">[];
-  teamParticipants?: TeamSummary[];
   status?: "active" | "archived";
 };
 

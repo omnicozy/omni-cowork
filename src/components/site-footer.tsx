@@ -3,8 +3,6 @@ import BrandMark from "@/components/brand-mark.tsx";
 
 const LINKS = [
   { to: "/pricing", label: "Pricing" },
-  { to: "/terms", label: "Terms" },
-  { to: "/privacy", label: "Privacy" },
 ];
 
 export default function SiteFooter() {

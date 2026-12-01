@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowUp, Camera, FileText, Image as ImageIcon, Mic, MicOff, Plus, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { ROOM_LIMITS } from "@/convex/lib/room_limits.ts";
@@ -11,12 +11,11 @@ import {
 } from "@/components/ui/dropdown-menu.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
 import AgentAvatar from "@/components/agent-avatar.tsx";
+import { useVoiceDictation } from "@/hooks/use-voice-dictation.ts";
 import {
   captureScreenToDataUrl,
   compressImageFileToDataUrl,
-  getSpeechRecognitionConstructor,
   readTextReferenceFile,
-  type SpeechRecognitionLike,
 } from "@/lib/chat-attachments.ts";
 
 type Participant = { _id: string; name: string; color: string; systemRole?: string | null };
@@ -50,85 +49,17 @@ export default function RoomComposer({
   const [sending, setSending] = useState(false);
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [referenceFile, setReferenceFile] = useState<{ name: string; content: string } | null>(null);
-  const [listening, setListening] = useState(false);
 
   const docInputRef = useRef<HTMLInputElement>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const baseTextRef = useRef("");
+  const { listening, toggleDictation, stopDictation } = useVoiceDictation({
+    text,
+    setText,
+    maxLength: ROOM_LIMITS.messageLength,
+  });
 
   const canSend =
     (text.trim().length > 0 || Boolean(imageDataUrl) || Boolean(referenceFile)) && !sending;
-
-  useEffect(() => {
-    return () => {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // Ignore cleanup errors if speech session already ended.
-      }
-    };
-  }, []);
-
-  const stopDictation = () => {
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // Ignore stop errors.
-    }
-    recognitionRef.current = null;
-    setListening(false);
-  };
-
-  const toggleDictation = () => {
-    if (listening) {
-      stopDictation();
-      return;
-    }
-    const SpeechCtor = getSpeechRecognitionConstructor();
-    if (!SpeechCtor) {
-      toast.error("Voice dictation is not supported in this browser.");
-      return;
-    }
-    try {
-      const rec = new SpeechCtor();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = navigator.language || "en-US";
-      baseTextRef.current = text.trimEnd();
-      rec.onresult = (event) => {
-        let finalSeg = "";
-        let interimSeg = "";
-        for (let i = 0; i < event.results.length; i += 1) {
-          const res = event.results[i];
-          const chunk = res?.[0]?.transcript ?? "";
-          if (res?.isFinal) finalSeg += chunk;
-          else interimSeg += chunk;
-        }
-        const spoken = `${finalSeg} ${interimSeg}`.replace(/\s+/g, " ").trim();
-        const prefix = baseTextRef.current;
-        const combined = prefix ? (spoken ? `${prefix} ${spoken}` : prefix) : spoken;
-        setText(combined.slice(0, ROOM_LIMITS.messageLength));
-      };
-      rec.onerror = (event) => {
-        if (event.error !== "aborted") {
-          toast.error("Could not capture microphone audio.");
-        }
-        setListening(false);
-        recognitionRef.current = null;
-      };
-      rec.onend = () => {
-        setListening(false);
-        recognitionRef.current = null;
-      };
-      recognitionRef.current = rec;
-      rec.start();
-      setListening(true);
-    } catch {
-      toast.error("Could not start voice dictation.");
-      setListening(false);
-    }
-  };
 
   const attachImage = async (file: File) => {
     try {

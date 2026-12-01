@@ -214,7 +214,6 @@ export type ProjectEntityContext = {
   clientName?: string;
   primaryContact?: string;
   stage?: string;
-  teamMembers?: { name: string; title: string }[];
   linkedSops?: { title: string; department?: string; body: string }[];
 };
 
@@ -261,12 +260,6 @@ export function buildProjectContextBlock({
       const label =
         PROJECT_STAGE_LABELS[entities.stage as ProjectStage] ?? entities.stage.trim();
       entityLines.push(`- Project Stage: ${label}`);
-    }
-    if (entities.teamMembers && entities.teamMembers.length > 0) {
-      const formattedTeam = entities.teamMembers
-        .map((m) => (m.title ? `${m.name} (${m.title})` : m.name))
-        .join(", ");
-      entityLines.push(`- Assigned Human Team: ${formattedTeam}`);
     }
     if (entities.linkedSops && entities.linkedSops.length > 0) {
       const sopDetails = entities.linkedSops

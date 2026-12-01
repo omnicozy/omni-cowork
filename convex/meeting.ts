@@ -134,6 +134,8 @@ export const getWorkspaceDirectory = query({
         .map((a) => ({
           _id: a._id,
           name: a.name,
+          color: a.color,
+          systemRole: a.systemRole,
           description: a.description ?? "",
           model: a.model,
         }))
@@ -611,7 +613,7 @@ export const sendMessage = mutation({
         messageId: replyId,
         presentMode: shouldPresent,
         canAct: Boolean(args.canAct),
-        boardImageDataUrl: i === 0 ? args.boardImageDataUrl : undefined,
+        boardImageDataUrl: args.boardImageDataUrl,
       });
     }
   },
@@ -884,10 +886,17 @@ export const runAgentTurn = internalAction({
       blocks.length === 0
         ? "(Board is currently empty.)"
         : blocks
-            .map(
-              (b, idx) =>
-                `Block ${idx + 1} [${b.presenter.name} — ${b.kind}]: "${b.title}"\n${b.content.slice(0, 600)}`,
-            )
+            .map((b, idx) => {
+              const cleaned =
+                b.kind === "html"
+                  ? b.content
+                      .replace(/<style[\s\S]*?<\/style>/gi, "")
+                      .replace(/<script[\s\S]*?<\/script>/gi, "")
+                      .replace(/\s+/g, " ")
+                      .trim()
+                  : b.content;
+              return `Block ${idx + 1} [${b.presenter.name} — ${b.kind}]: "${b.title}"\n${cleaned.slice(0, 1200)}`;
+            })
             .join("\n\n---\n\n");
 
     const systemParts = [

@@ -13,7 +13,6 @@ import { newStreamState, streamReply } from "./lib/stream_run";
 import { buildSystemPrompt } from "./lib/prompt";
 import { loadCompanyContextForRun } from "./lib/company_context";
 import { loadCompanyRules } from "./lib/company_rules";
-import { loadCompanyValues } from "./lib/company_values";
 import { loadKnowledgeForRun } from "./lib/knowledge_store";
 import { knowledgeTools } from "./lib/knowledge_runner";
 import { buildMatchedAppSkillsBlock, toSkillBodies } from "./lib/skills";
@@ -142,7 +141,6 @@ export const send = mutation({
     });
     const isProjectAgent = agent.scope === "project";
     const companyRules = isProjectAgent ? [] : await loadCompanyRules(ctx, agent.workspaceId);
-    const companyValues = isProjectAgent ? [] : await loadCompanyValues(ctx, agent.workspaceId);
     const companyCtx = isProjectAgent
       ? { promptBlock: undefined, trace: undefined }
       : await loadCompanyContextForRun(ctx, agent.workspaceId, session.userId);
@@ -155,7 +153,6 @@ export const send = mutation({
       agentName: agent.name,
       config: draft,
       companyRules,
-      companyValues,
       companyContext: companyCtx.promptBlock,
       knowledge: knowledge.prompt,
     });

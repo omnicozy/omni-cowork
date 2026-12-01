@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
-import { Outlet, useLocation, useParams } from "react-router-dom";
-import { Authenticated, AuthLoading, Unauthenticated, useMutation } from "convex/react";
+import { useEffect, useRef, useState } from "react";
+import { Navigate, Outlet, useLocation, useParams } from "react-router-dom";
+import { Authenticated, AuthLoading, Unauthenticated, useMutation, useQuery } from "convex/react";
 import { useAuthActions } from "@convex-dev/auth/react";
+import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar.tsx";
@@ -22,31 +23,51 @@ function WorkspaceShell() {
   const location = useLocation();
   const isMobileOrTablet = useMediaQuery("(max-width: 1023px)");
   const rightPane = useRightPane();
+  const workspaces = useQuery(api.workspaces.listMine);
   const ensureChiefOfStaff = useMutation(api.agents.ensureChiefOfStaff);
   const heartbeat = useMutation(api.meeting.heartbeat);
   const ensuredWsRef = useRef<string | null>(null);
+  const hasAccess = Boolean(
+    workspaceId && workspaces?.some((w) => w._id === workspaceId),
+  );
   const isMeetingRoom = location.pathname.endsWith("/meeting");
   const isLoungeRoom = location.pathname.endsWith("/lounge");
   const hasOwnRightPane = Boolean(agentId || roomId || isMeetingRoom || isLoungeRoom);
   const showGlobalAssistant = !hasOwnRightPane && Boolean(rightPane?.open);
 
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId || !hasAccess) return;
     const wsId = workspaceId as Id<"workspaces">;
     void heartbeat({ workspaceId: wsId }).catch(() => {});
     const timer = window.setInterval(() => {
       void heartbeat({ workspaceId: wsId }).catch(() => {});
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [workspaceId, heartbeat]);
+  }, [workspaceId, hasAccess, heartbeat]);
 
   useEffect(() => {
-    if (!workspaceId || ensuredWsRef.current === workspaceId) return;
+    if (!workspaceId || !hasAccess || ensuredWsRef.current === workspaceId) return;
     ensuredWsRef.current = workspaceId;
     void ensureChiefOfStaff({ workspaceId: workspaceId as Id<"workspaces"> }).catch(() => {
       ensuredWsRef.current = null;
     });
-  }, [workspaceId, ensureChiefOfStaff]);
+  }, [workspaceId, hasAccess, ensureChiefOfStaff]);
+
+  if (workspaces === undefined) {
+    return (
+      <div className="flex h-screen">
+        <Skeleton className="hidden h-full w-64 rounded-none md:block" />
+        <div className="flex-1 space-y-4 p-8">
+          <Skeleton className="h-8 w-48" />
+          <Skeleton className="h-40 w-full" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!hasAccess) {
+    return <Navigate to="/" replace />;
+  }
 
   return (
     <SidebarProvider className="h-svh overflow-hidden">
@@ -57,7 +78,7 @@ function WorkspaceShell() {
             <Outlet />
           </div>
           {!hasOwnRightPane && !isMobileOrTablet && showGlobalAssistant && (
-            <ResizableRightPane ariaLabel="Setup assistant">
+            <ResizableRightPane ariaLabel="Chief of Staff">
               <OnboardingAssistantPanel onClose={() => rightPane?.setOpen(false)} />
             </ResizableRightPane>
           )}
@@ -65,7 +86,7 @@ function WorkspaceShell() {
         {!hasOwnRightPane && isMobileOrTablet && rightPane && (
           <Sheet open={rightPane.open} onOpenChange={rightPane.setOpen}>
             <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-md">
-              <SheetTitle className="sr-only">Setup Assistant</SheetTitle>
+              <SheetTitle className="sr-only">Chief of Staff</SheetTitle>
               <SheetDescription className="sr-only">
                 Get help setting up your company, SOPs, rules, and agents.
               </SheetDescription>
@@ -80,23 +101,34 @@ function WorkspaceShell() {
 
 function DevQuickSignIn() {
   const { signIn } = useAuthActions();
+  const [loadingEmail, setLoadingEmail] = useState<string | null>(null);
+
   const handleQuick = async (email: string) => {
+    setLoadingEmail(email);
     try {
       const formData = new FormData();
       formData.set("email", email);
       formData.set("password", "RightAgent2026!");
       formData.set("flow", "signIn");
       await signIn("password", formData);
-    } catch {
+    } catch (err) {
       try {
         const formData = new FormData();
         formData.set("email", email);
         formData.set("password", "RightAgent2026!");
         formData.set("flow", "signUp");
         await signIn("password", formData);
-      } catch {
-        // ignore
+      } catch (signUpErr) {
+        const msg =
+          signUpErr instanceof Error
+            ? signUpErr.message
+            : err instanceof Error
+              ? err.message
+              : "Could not sign in";
+        toast.error(msg);
       }
+    } finally {
+      setLoadingEmail(null);
     }
   };
 
@@ -108,18 +140,24 @@ function DevQuickSignIn() {
         <Button
           variant="outline"
           size="sm"
+          disabled={loadingEmail !== null}
           onClick={() => void handleQuick("admin@polarisconsulting.co.id")}
           className="text-xs cursor-pointer border-primary/50 text-primary hover:bg-primary/10"
         >
-          ⚡ Instant Sign In (Admin / Polaris)
+          {loadingEmail === "admin@polarisconsulting.co.id"
+            ? "Signing in..."
+            : "⚡ Instant Sign In (Admin / Polaris)"}
         </Button>
         <Button
           variant="outline"
           size="sm"
+          disabled={loadingEmail !== null}
           onClick={() => void handleQuick("papanyajenta@gmail.com")}
           className="text-xs cursor-pointer border-primary/50 text-primary hover:bg-primary/10"
         >
-          ⚡ Instant Sign In (Om Nico)
+          {loadingEmail === "papanyajenta@gmail.com"
+            ? "Signing in..."
+            : "⚡ Instant Sign In (Om Nico)"}
         </Button>
       </div>
       <p className="text-[11px] text-muted-foreground">

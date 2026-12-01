@@ -112,10 +112,10 @@ export default function SopList() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar title="SOPs">{addButton}</TopBar>
+      <TopBar title="Playbooks & SOPs">{addButton}</TopBar>
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
-          <h1 className="font-serif text-3xl font-semibold tracking-tight">SOPs</h1>
+          <h1 className="font-serif text-3xl font-semibold tracking-tight">Playbooks & SOPs</h1>
           <p className="pt-1 pb-8 text-sm text-muted-foreground">
             Standard operating procedures your team and agents follow.
           </p>

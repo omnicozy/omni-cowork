@@ -6,7 +6,7 @@ import schema from "./schema";
 import { modules } from "./test.setup";
 import { DEFAULT_CONFIG } from "./lib/agent_config";
 import { ROOM_LIMITS } from "./lib/room_limits";
-import { NO_REPLY, parseMentions } from "./lib/room_prompt";
+import { NO_REPLY, parseLoungeAddressed, parseMentions } from "./lib/room_prompt";
 
 type Replies = Record<string, string>;
 
@@ -205,7 +205,7 @@ describe("shared rooms", () => {
       instructions?: string;
       input: { role: string; content: string }[];
     };
-    expect(body.instructions).toContain("Shared room: Launch");
+    expect(body.instructions).toContain("Project Suite: Launch");
     expect(body.instructions).toContain("Writer");
     expect(body.input[body.input.length - 1]).toEqual({ role: "user", content: "[Dana]: @Researcher hi" });
   });
@@ -246,5 +246,43 @@ describe("shared rooms", () => {
     await settle();
     const leftovers = await t.run(async (ctx) => ctx.db.query("roomMessages").collect());
     expect(leftovers).toHaveLength(0);
+  });
+
+  it("matches Lounge agents by @mention, full name, first word, and unambiguous initials", () => {
+    const agents = [
+      { id: "cos", name: "Chief of Staff" },
+      { id: "ra", name: "Research Analyst" },
+      { id: "cs", name: "Client Success Specialist" },
+      { id: "oc", name: "Operations Coordinator" },
+    ];
+    expect(parseLoungeAddressed("Hey @Research Analyst, coffee?", agents)).toEqual(["ra"]);
+    expect(parseLoungeAddressed("Chief, got a joke for us?", agents)).toEqual(["cos"]);
+    expect(parseLoungeAddressed("Hey CS and OC, pineapple on pizza?", agents).sort()).toEqual(["cs", "oc"]);
+    expect(parseLoungeAddressed("What do you all think about tea?", agents)).toEqual([]);
+  });
+
+  it("picks a different agent from the last speaker on unmentioned Lounge messages", async () => {
+    const { owner, workspaceId, settle } = await setup(["Research Analyst", "Client Success"]);
+    const loungeId = await owner.mutation(api.rooms.ensureLoungeRoom, { workspaceId });
+    mockGateway({
+      "Research Analyst": "Coffee is life!",
+      "Client Success": "Matcha wins!",
+      "Chief of Staff": "Both are great!",
+    });
+
+    // Call Research Analyst by name without @
+    await owner.mutation(api.rooms.send, { roomId: loungeId, content: "Research, what are you drinking?" });
+    await settle();
+    const afterFirst = await owner.query(api.rooms.listMessages, { roomId: loungeId });
+    const firstResponder = afterFirst.filter((m) => m.senderType === "agent").at(-1)?.senderName;
+    expect(firstResponder).toBe("Research Analyst");
+
+    // Next unmentioned message must NOT be answered by Research Analyst
+    await owner.mutation(api.rooms.send, { roomId: loungeId, content: "Anyone up for a quick joke?" });
+    await settle();
+    const afterSecond = await owner.query(api.rooms.listMessages, { roomId: loungeId });
+    const secondResponder = afterSecond.filter((m) => m.senderType === "agent").at(-1)?.senderName;
+    expect(secondResponder).toBeDefined();
+    expect(secondResponder).not.toBe("Research Analyst");
   });
 });

@@ -4,6 +4,7 @@ import { Coffee, RotateCcw, Square } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
 import type { Doc, Id } from "@/convex/_generated/dataModel.d.ts";
 import AgentAvatar from "@/components/agent-avatar.tsx";
+import HumanAvatar from "@/components/human-avatar.tsx";
 import MarkdownContent from "@/components/markdown-content.tsx";
 import ParticipantBadgesBar, { type PresenterActor } from "@/components/participant-badges-bar.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -164,7 +165,16 @@ export default function LoungeChatPanel({
                 >
                   {!isSelf && (
                     <div className="mb-0.5 shrink-0">
-                      <AgentAvatar name={m.senderName} color={m.senderColor} size="sm" />
+                      {m.senderType === "agent" ? (
+                        <AgentAvatar
+                          name={m.senderName}
+                          color={m.senderColor}
+                          isChiefOfStaff={m.senderName === "Chief of Staff"}
+                          size="md"
+                        />
+                      ) : (
+                        <HumanAvatar name={m.senderName} seed={m.senderName} size="md" />
+                      )}
                     </div>
                   )}
 

@@ -5,7 +5,6 @@ import { getCurrentUser, requireAdminRole, requireMember, requireUser } from "./
 import { clampLimit, cleanConfig, CONFIG_LIMITS, DEFAULT_CONFIG } from "./lib/agent_config";
 import { assertWithinLimit } from "./lib/billing";
 import { RULE_LIMITS } from "./lib/company_rules";
-import { VALUE_LIMITS } from "./lib/company_values";
 import { findCompanyTemplate } from "./lib/templates";
 import { loadWorkspaceSettings } from "./lib/workspace_settings";
 import { cleanText } from "./lib/validation";
@@ -28,33 +27,16 @@ async function seedCompanyTemplate(
     throw new ConvexError({ code: "BAD_REQUEST", message: "Unknown company template" });
   }
 
-  const [existingValues, existingSops, existingRules, existingAgents, settings] = await Promise.all([
-    ctx.db.query("companyValues").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).take(50),
+  const [existingSops, existingRules, existingAgents, settings] = await Promise.all([
     ctx.db.query("sops").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).take(200),
     ctx.db.query("companyRules").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).take(100),
     ctx.db.query("agents").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).take(200),
     loadWorkspaceSettings(ctx, workspaceId),
   ]);
 
-  const valueNames = new Set(existingValues.map((x) => x.name.trim().toLowerCase()));
   const sopTitles = new Set(existingSops.map((x) => x.title.trim().toLowerCase()));
   const ruleTitles = new Set(existingRules.map((x) => x.title.trim().toLowerCase()));
   const agentNames = new Set(existingAgents.map((x) => x.name.trim().toLowerCase()));
-
-  let addedValues = 0;
-  let valueCount = existingValues.length;
-  for (const val of template.values) {
-    if (valueCount >= VALUE_LIMITS.maxValues) break;
-    if (valueNames.has(val.name.trim().toLowerCase())) continue;
-    await ctx.db.insert("companyValues", {
-      workspaceId,
-      name: cleanText(val.name, "Name", { min: 1, max: VALUE_LIMITS.name }),
-      description: cleanText(val.description, "Description", { min: 1, max: VALUE_LIMITS.description }),
-    });
-    valueNames.add(val.name.trim().toLowerCase());
-    valueCount += 1;
-    addedValues += 1;
-  }
 
   let addedSops = 0;
   for (const sop of template.sops) {
@@ -113,7 +95,7 @@ async function seedCompanyTemplate(
     addedAgents += 1;
   }
 
-  return { templateName: template.name, addedValues, addedSops, addedRules, addedAgents };
+  return { templateName: template.name, addedSops, addedRules, addedAgents };
 }
 
 export const listMine = query({
@@ -218,7 +200,7 @@ export const applyTemplate = mutation({
       userId: user._id,
       actorName,
       action: "apply_company_template",
-      summary: `Applied ${result.templateName} starter pack (${result.addedAgents} agents, ${result.addedSops} SOPs, ${result.addedRules} rules, ${result.addedValues} values).`.slice(0, 240),
+      summary: `Applied ${result.templateName} starter pack (${result.addedAgents} agents, ${result.addedSops} SOPs, ${result.addedRules} rules).`.slice(0, 240),
       outcome: "allowed",
       createdAt: new Date().toISOString(),
     });

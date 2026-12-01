@@ -4,6 +4,7 @@ import type { FunctionReturnType } from "convex/server";
 import { toast } from "sonner";
 import type { api } from "@/convex/_generated/api.js";
 import AgentAvatar from "@/components/agent-avatar.tsx";
+import HumanAvatar from "@/components/human-avatar.tsx";
 import MarkdownContent from "@/components/markdown-content.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import MessageTrace from "../../agent/_components/test-chat/message-trace.tsx";
@@ -110,14 +111,15 @@ export default function RoomMessage({
   return (
     <div className="flex gap-2.5">
       {isAgent ? (
-        <AgentAvatar name={message.senderName} color={message.senderColor} size="md" className="mt-0.5" />
+        <AgentAvatar
+          name={message.senderName}
+          color={message.senderColor}
+          isChiefOfStaff={message.senderName === "Chief of Staff"}
+          size="md"
+          className="mt-0.5"
+        />
       ) : (
-        <span
-          aria-hidden
-          className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold"
-        >
-          {message.senderName.slice(0, 1).toUpperCase()}
-        </span>
+        <HumanAvatar name={message.senderName} seed={message.senderName} size="md" className="mt-0.5" />
       )}
       <div className="min-w-0 flex-1 space-y-1">
         <p className="flex items-baseline gap-2 text-xs font-medium">

@@ -20,7 +20,7 @@ const FEATURES = [
 {
   icon: FolderKanban,
   title: "Isolated projects",
-  body: "People and agents in dedicated project rooms with separate docs, memory, and chat threads."
+  body: "People and agents in dedicated Project Suites with separate docs, memory, and chat threads."
 },
 {
   icon: Sparkles,
@@ -134,9 +134,7 @@ export default function Index() {
             Pricing
           </Link>
           <ThemeToggle />
-          <Unauthenticated>
-            <SignInButton size="sm" />
-          </Unauthenticated>
+          <SignInButton size="sm" />
         </div>
       </header>
 
@@ -153,7 +151,7 @@ export default function Index() {
             Hire a team of AI agents that work inside your company.
           </h1>
           <p className="max-w-lg pt-5 text-lg text-muted-foreground">
-            Train SOP-backed specialists, run isolated project rooms, and work side-by-side with your team right inside Chrome.
+            Train SOP-backed specialists, run isolated Project Suites, and work side-by-side with your team right inside Chrome.
           </p>
           <div className="grid gap-4 pt-10 sm:grid-cols-3">
             {FEATURES.map((f, i) =>

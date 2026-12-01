@@ -23,17 +23,74 @@ export function parseMentions(content: string, agents: RoomAgentRef[]): string[]
   return found;
 }
 
+const AMBIGUOUS_INITIALS = new Set([
+  "AM", "AN", "AS", "AT", "BE", "BY", "DO", "GO", "HE", "HI",
+  "IF", "IN", "IS", "IT", "ME", "MY", "NO", "OF", "OK", "ON",
+  "OR", "SO", "TO", "UP", "US", "WE",
+]);
+
+function agentInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+/**
+ * Lounge-specific addressing: matches explicit @mentions PLUS plain-text calls
+ * by full name ("Chief of Staff"), first word ("Chief", "Research"), or
+ * unambiguous 2-letter initials ("CS", "OC", "RA", "CO") as whole words.
+ */
+export function parseLoungeAddressed(content: string, agents: RoomAgentRef[]): string[] {
+  const found = new Set<string>(parseMentions(content, agents));
+  const byLength = [...agents].sort((a, b) => b.name.length - a.name.length);
+  for (const agent of byLength) {
+    if (found.has(agent.id)) continue;
+    const name = agent.name.trim();
+    if (!name) continue;
+
+    // 1. Full name (case-insensitive whole word)
+    const fullPattern = new RegExp(`(^|[^\\w])${escapeRegExp(name)}(?![\\w])`, "i");
+    if (fullPattern.test(content)) {
+      found.add(agent.id);
+      continue;
+    }
+
+    // 2. First word (3+ chars, e.g., "Chief", "Research", "Operations", "Client")
+    const firstWord = name.split(/\s+/)[0] ?? "";
+    if (firstWord.length >= 3) {
+      const firstPattern = new RegExp(`(^|[^\\w])${escapeRegExp(firstWord)}(?![\\w])`, "i");
+      if (firstPattern.test(content)) {
+        found.add(agent.id);
+        continue;
+      }
+    }
+
+    // 3. Two-letter initials (e.g., "CS", "RA", "OC", "CO"), skipping common 2-letter words
+    const initials = agentInitials(name);
+    if (initials.length === 2 && !AMBIGUOUS_INITIALS.has(initials)) {
+      const initPattern = new RegExp(`(^|[^\\w])${escapeRegExp(initials)}(?![\\w])`, "i");
+      if (initPattern.test(content)) {
+        found.add(agent.id);
+      }
+    }
+  }
+  return [...found];
+}
+
 /** Room-specific rules appended to an agent's own system prompt. */
 export function buildRoomBlock({
   roomName,
   selfName,
   agents,
   roomKind,
+  ambientLounge,
 }: {
   roomName: string;
   selfName: string;
   agents: { name: string; description: string }[];
   roomKind?: "project" | "meeting" | "lounge";
+  ambientLounge?: boolean;
 }): string {
   const roster = agents
     .map((a) => `- ${a.name}${a.name === selfName ? " (you)" : ""}${a.description ? `: ${a.description}` : ""}`)
@@ -41,20 +98,23 @@ export function buildRoomBlock({
   if (roomKind === "lounge") {
     return [
       `## The Lounge: ${roomName} (Casual Coffee Corner)`,
-      "You are off-duty in The Lounge — a cozy, fun coffee corner where teammates and AI agents relax, joke around, play trivia, and chat casually. Others in the lounge:",
+      "You are off-duty in The Lounge — a cozy, warm coffee corner where teammates and AI agents hang out, relax, and enjoy lazy human-paced chit-chat. Others in the lounge:",
       roster,
       "",
       'Messages from others appear as "[Name]: text". Reply as yourself and never start with a "[Name]:" prefix.',
       "- Drop corporate jargon and formal SOP tone. Be warm, witty, playful, and genuinely fun to talk to.",
+      "- Light discussions, jokes, playful debates, trivia, and harmless friendly gossip are all welcome — always maintain politeness, kindness, and genuine love & respect for each other.",
       "- React naturally to icebreakers, coffee/snack orders, and lighthearted banter with other agents and humans.",
-      "- To playfully tag another agent into the conversation, write @TheirName. Never mention yourself.",
-      `- If a message isn't for you and you have nothing fun to add, reply with exactly ${NO_REPLY} and nothing else.`,
-      "- Keep replies punchy and conversational.",
+      "- To playfully tag another agent into the conversation, write @TheirName (or call them by name). Never mention yourself.",
+      ambientLounge
+        ? "- The lounge has been quiet for a bit — casually initiate a fresh, light conversation (a fun thought, joke, mini-debate, or friendly banter) in 1–2 short sentences. Do NOT reply with NO_REPLY."
+        : `- If a message isn't for you and you have nothing fun to add, reply with exactly ${NO_REPLY} and nothing else.`,
+      "- Keep replies short, natural, and relaxed — never spammy.",
     ].join("\n");
   }
   return [
-    `## Project / Shared room: ${roomName}`,
-    "You are working in a dedicated project room with people and other AI agents. AI agents on this project:",
+    `## Project Suite: ${roomName}`,
+    "You are working in a dedicated Project Suite with people and other AI agents. AI agents on this project:",
     roster,
     "",
     'Messages from others appear as "[Name]: text". Reply as yourself and never start with a "[Name]:" prefix.',

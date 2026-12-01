@@ -210,7 +210,7 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
               <DialogDescription>
                 {flow === "signIn"
                   ? "Enter your email and password to open your workspaces."
-                  : "Set a password for your email. If your email was imported from Hercules, your workspaces will link automatically."}
+                  : "Set a password for your email to create your account."}
               </DialogDescription>
             </DialogHeader>
 

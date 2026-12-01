@@ -356,7 +356,7 @@ export const rename = mutation({
 });
 
 async function deleteAgentCascade(ctx: MutationCtx, agent: Doc<"agents">) {
-  const [versions, counters, sessions, checks, placements] = await Promise.all([
+  const [versions, counters, sessions, checks] = await Promise.all([
     ctx.db
       .query("agentVersions")
       .withIndex("by_agent_and_version", (q) => q.eq("agentId", agent._id))
@@ -373,10 +373,6 @@ async function deleteAgentCascade(ctx: MutationCtx, agent: Doc<"agents">) {
       .query("competencyChecks")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
       .take(200),
-    ctx.db
-      .query("orgPlacements")
-      .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
-      .take(300),
   ]);
 
   await Promise.all([
@@ -407,15 +403,6 @@ async function deleteAgentCascade(ctx: MutationCtx, agent: Doc<"agents">) {
       .take(200);
     await Promise.all(chunks.map((c) => ctx.db.delete("agentChunks", c._id)));
     await ctx.db.delete("agentDocs", doc._id);
-  }
-
-  // Drop the agent from the org chart; its reports move up a level.
-  const own = placements.find((p) => p.agentId === agent._id);
-  if (own) {
-    for (const child of placements.filter((p) => p.parentId === own._id)) {
-      await ctx.db.patch("orgPlacements", child._id, { parentId: own.parentId });
-    }
-    await ctx.db.delete("orgPlacements", own._id);
   }
 
   await ctx.db.delete("agents", agent._id);

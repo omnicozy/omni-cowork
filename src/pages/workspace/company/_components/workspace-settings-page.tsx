@@ -210,7 +210,7 @@ function MyProfileCard({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
                   id="my-display-name"
                   value={value}
                   maxLength={80}
-                  placeholder="Nico R"
+                  placeholder="Your name"
                   onChange={(e) => setNameDraft(e.target.value)}
                   disabled={saving}
                 />
@@ -232,7 +232,7 @@ function MyProfileCard({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
                 id="my-whatsapp-phone"
                 value={phoneValue}
                 maxLength={24}
-                placeholder="e.g. 6281111858977"
+                placeholder="e.g. 6281234567890"
                 onChange={(e) => setPhoneDraft(e.target.value)}
                 disabled={savingPhone || isViewer}
               />
@@ -259,6 +259,29 @@ function MyProfileCard({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
   );
 }
 
+export function PersonalSettingsPage() {
+  const { workspaceId } = useParams();
+  const wsId = workspaceId as Id<"workspaces">;
+
+  return (
+    <div className="flex h-full flex-col">
+      <TopBar title="Personal Settings" />
+      <div className="flex-1 overflow-auto">
+        <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 md:px-8">
+          <div>
+            <h1 className="font-serif text-3xl font-semibold tracking-tight">Personal Settings</h1>
+            <p className="pt-1 text-sm text-muted-foreground">
+              Manage your display name, WhatsApp clearance number, and private AI style preferences.
+            </p>
+          </div>
+          <MyProfileCard workspaceId={wsId} />
+          <MyPersonalMemoryCard workspaceId={wsId} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function WorkspaceSettingsPage() {
   const { workspaceId } = useParams();
   const wsId = workspaceId as Id<"workspaces">;
@@ -270,19 +293,13 @@ export default function WorkspaceSettingsPage() {
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 md:px-8">
           <div>
-            <p className="text-xs font-medium uppercase tracking-widest text-primary">
-              Personal &amp; Company
-            </p>
-            <h1 className="pt-1 font-serif text-3xl font-semibold tracking-tight">Settings</h1>
+            <h1 className="font-serif text-3xl font-semibold tracking-tight">Settings</h1>
             <p className="pt-1 text-sm text-muted-foreground">
-              Customize your display name, personal AI style, and company-wide agent defaults.
+              Configure workspace connections and company-wide agent defaults.
             </p>
           </div>
-          <MyProfileCard workspaceId={wsId} />
-          <MyPersonalMemoryCard workspaceId={wsId} />
           <WorkspaceConnectionsCard workspaceId={wsId} />
           <div className="space-y-2">
-            <h2 className="font-serif text-lg font-semibold">Company Agent Defaults</h2>
             {defaults === undefined ? (
               <Skeleton className="h-64 w-full" />
             ) : (

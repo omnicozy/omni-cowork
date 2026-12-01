@@ -5,7 +5,7 @@ import {
   ArrowUp,
   CheckCircle2,
   Compass,
-  Crown,
+  GraduationCap,
   Eye,
   FileText,
   Globe,
@@ -241,7 +241,7 @@ export default function DiscoveryDialog({
                   value={seedName}
                   onChange={(e) => setSeedName(e.target.value)}
                   maxLength={DISCOVERY_LIMITS.subjectName}
-                  placeholder={isCompany ? "e.g. Acme Advisory" : "e.g. PT Trimegah"}
+                  placeholder={isCompany ? "e.g. Acme Advisory" : "e.g. Northstar Corp"}
                 />
               </div>
               <div className="space-y-1.5">
@@ -440,7 +440,7 @@ export default function DiscoveryDialog({
                 ) : (
                   <div key={m.id} className="flex gap-2.5">
                     <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                      <Crown className="size-3.5" />
+                      <GraduationCap className="size-3.5" />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
                       <p className="text-xs font-medium">{cosName}</p>

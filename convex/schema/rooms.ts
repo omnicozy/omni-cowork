@@ -52,7 +52,6 @@ export const roomTables = {
     status: v.optional(projectStatus),
     archivedAt: v.optional(v.string()),
     participantAgentIds: v.array(v.id("agents")),
-    participantTeamIds: v.optional(v.array(v.id("teamMembers"))),
     participantUserIds: v.optional(v.array(v.id("users"))),
     currentPresenter: v.optional(
       v.union(

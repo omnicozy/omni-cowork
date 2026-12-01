@@ -1,33 +1,22 @@
 import { useTheme } from "next-themes";
-import { Monitor, Moon, Sun } from "lucide-react";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group.tsx";
-
-const OPTIONS = [
-  { value: "light", icon: Sun, label: "Light theme" },
-  { value: "dark", icon: Moon, label: "Dark theme" },
-  { value: "system", icon: Monitor, label: "System theme" },
-] as const;
+import { Moon, Sun } from "lucide-react";
+import { Button } from "@/components/ui/button.tsx";
 
 export default function ThemeToggle() {
-  const { theme, setTheme } = useTheme();
+  const { resolvedTheme, setTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
+
   return (
-    <ToggleGroup
-      type="single"
-      size="sm"
-      value={theme ?? "system"}
-      onValueChange={(v) => v && setTheme(v)}
-      className="rounded-md border"
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      onClick={() => setTheme(isDark ? "light" : "dark")}
+      aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+      title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+      className="size-7 cursor-pointer rounded-md border border-border/70 text-muted-foreground hover:text-foreground"
     >
-      {OPTIONS.map(({ value, icon: Icon, label }) => (
-        <ToggleGroupItem
-          key={value}
-          value={value}
-          aria-label={label}
-          className="cursor-pointer"
-        >
-          <Icon className="size-3.5" />
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
+      {isDark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+    </Button>
   );
 }

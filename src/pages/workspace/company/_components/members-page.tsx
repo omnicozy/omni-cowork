@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { Badge } from "@/components/ui/badge.tsx";
+import HumanAvatar from "@/components/human-avatar.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -377,9 +378,12 @@ export default function MembersPage() {
                         className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
                       >
                         <div className="flex min-w-0 items-center gap-3">
-                          <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
-                            {getInitials(m.name, m.email)}
-                          </div>
+                          <HumanAvatar
+                            name={m.name || m.email || "Member"}
+                            seed={m.name || m.email || m.userId}
+                            size="md"
+                            className="size-9"
+                          />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <p className="truncate text-sm font-medium">
@@ -399,7 +403,7 @@ export default function MembersPage() {
                                 <Input
                                   value={phoneDraft}
                                   onChange={(e) => setPhoneDraft(e.target.value)}
-                                  placeholder="e.g. 6281111858977"
+                                  placeholder="e.g. 6281234567890"
                                   className="h-7 w-44 text-xs"
                                   disabled={busy}
                                 />

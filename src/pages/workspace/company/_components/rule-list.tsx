@@ -67,10 +67,10 @@ export default function RuleList() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar title="Rules & Regulations">{addButton}</TopBar>
+      <TopBar title="Rules & Guardrails">{addButton}</TopBar>
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
-          <h1 className="font-serif text-3xl font-semibold tracking-tight">Rules & Regulations</h1>
+          <h1 className="font-serif text-3xl font-semibold tracking-tight">Rules & Guardrails</h1>
           <p className="pt-1 pb-8 text-sm text-muted-foreground">
             Company-wide rules and guardrails. Every enabled rule is automatically enforced across all AI agents in your company.
           </p>

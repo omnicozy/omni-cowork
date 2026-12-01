@@ -28,14 +28,9 @@ describe("setup assistant", () => {
     const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
 
     const before = await owner.query(api.assistant.getSetupStatus, { workspaceId });
-    expect(before.counts).toEqual({ values: 0, sops: 0, rules: 0, agents: 0, team: 0 });
+    expect(before.counts).toEqual({ sops: 0, rules: 0, agents: 0 });
     expect(before.steps.every((s) => !s.done)).toBe(true);
 
-    await owner.mutation(api.values.create, {
-      workspaceId,
-      name: "Clarity",
-      description: "Speak plainly.",
-    });
     await owner.mutation(api.sops.create, {
       workspaceId,
       title: "Support Escalation",
@@ -44,9 +39,7 @@ describe("setup assistant", () => {
     });
 
     const after = await owner.query(api.assistant.getSetupStatus, { workspaceId });
-    expect(after.counts.values).toBe(1);
     expect(after.counts.sops).toBe(1);
-    expect(after.steps.find((s) => s.key === "values")?.done).toBe(true);
     expect(after.steps.find((s) => s.key === "sops")?.done).toBe(true);
     expect(after.steps.find((s) => s.key === "rules")?.done).toBe(false);
   });
@@ -272,7 +265,6 @@ describe("setup assistant", () => {
       "learn_cos",
       "company_info",
       "try_projects",
-      "team_org",
       "advanced_setup",
     ]);
     expect(initial.journey.every((s) => !s.done && !s.skipped)).toBe(true);
@@ -284,22 +276,22 @@ describe("setup assistant", () => {
     });
     await owner.mutation(api.assistant.setOnboardingStepState, {
       workspaceId,
-      stepKey: "team_org",
+      stepKey: "advanced_setup",
       state: "skipped",
     });
 
     const updated = await owner.query(api.assistant.getSetupStatus, { workspaceId });
     expect(updated.journey.find((s) => s.key === "learn_cos")?.done).toBe(true);
-    expect(updated.journey.find((s) => s.key === "team_org")?.skipped).toBe(true);
+    expect(updated.journey.find((s) => s.key === "advanced_setup")?.skipped).toBe(true);
 
     await owner.mutation(api.assistant.setOnboardingStepState, {
       workspaceId,
-      stepKey: "team_org",
+      stepKey: "advanced_setup",
       state: "reset",
     });
     const resumed = await owner.query(api.assistant.getSetupStatus, { workspaceId });
-    expect(resumed.journey.find((s) => s.key === "team_org")?.skipped).toBe(false);
-    expect(resumed.journey.find((s) => s.key === "team_org")?.done).toBe(false);
+    expect(resumed.journey.find((s) => s.key === "advanced_setup")?.skipped).toBe(false);
+    expect(resumed.journey.find((s) => s.key === "advanced_setup")?.done).toBe(false);
 
     await expect(
       other.query(api.assistant.getSetupStatus, { workspaceId }),

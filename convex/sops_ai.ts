@@ -1,12 +1,23 @@
 import { ConvexError, v } from "convex/values";
-import { action } from "./_generated/server";
+import { action, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { requireMember } from "./lib/auth";
 import { createResponse, MODEL_IDS } from "./lib/gateway";
 
 const MODEL = MODEL_IDS.lite;
 const MAX_BODY = 20000;
 
-/** Drafts an SOP from a title, department and optional notes. Reuses the team access check. */
+export const assertAccess = internalQuery({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    const { workspaceId } = args;
+    const workspace = await ctx.db.get("workspaces", workspaceId);
+    await requireMember(ctx, workspaceId);
+    return workspace?.name ?? "the company";
+  },
+});
+
+/** Drafts an SOP from a title, department and optional notes. */
 export const generate = action({
   args: {
     workspaceId: v.id("workspaces"),
@@ -15,7 +26,7 @@ export const generate = action({
     notes: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<string> => {
-    const company: string = await ctx.runQuery(internal.team_jd.assertAccess, {
+    const company: string = await ctx.runQuery(internal.sops_ai.assertAccess, {
       workspaceId: args.workspaceId,
     });
     const title = args.title.trim().slice(0, 120);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Coffee, Dices, Music2, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -51,6 +51,8 @@ export default function LoungeBarStage({
   bartenderSpeech,
   activeDrinkId,
   disabled,
+  lofiOn,
+  onToggleLofi,
   onOrderDrink,
   onIcebreaker,
   onSparkBanter,
@@ -58,11 +60,12 @@ export default function LoungeBarStage({
   bartenderSpeech: string;
   activeDrinkId: string;
   disabled: boolean;
+  lofiOn: boolean;
+  onToggleLofi: () => void;
   onOrderDrink: (item: (typeof LOUNGE_MENU)[number]) => void;
   onIcebreaker: () => void;
   onSparkBanter: () => void;
 }) {
-  const [lofiOn, setLofiOn] = useState(true);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -72,48 +75,80 @@ export default function LoungeBarStage({
     if (!ctx) return;
 
     let rafId = 0;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let viewW = 1;
+    let viewH = 1;
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      canvas.width = Math.max(1, Math.floor(rect.width));
-      canvas.height = Math.max(1, Math.floor(rect.height));
+      viewW = Math.max(1, rect.width);
+      viewH = Math.max(1, rect.height);
+      canvas.width = Math.floor(viewW * dpr);
+      canvas.height = Math.floor(viewH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
     window.addEventListener("resize", resize);
 
     const colors = [
-      "rgba(255, 255, 255,",
-      "rgba(244, 114, 182,",
-      "rgba(34, 211, 238,",
-      "rgba(251, 191, 36,",
-    ];
-    const particles = Array.from({ length: 55 }, () => ({
-      x: Math.random() * canvas.width,
-      y: Math.random() * canvas.height,
-      r: 0.9 + Math.random() * 2.2,
-      vx: (-0.25 + Math.random() * 0.5) / 25,
-      vy: (0.25 + Math.random() * 0.55) / 25,
-      alpha: (0.25 + Math.random() * 0.55) * 0.5,
+      [255, 250, 240], // warm ivory
+      [244, 114, 182], // soft neon pink
+      [34, 211, 238],  // soft cyan
+      [251, 191, 36],  // warm amber
+    ] as const;
+
+    const makeParticle = (randomLife: boolean) => ({
+      x: Math.random() * viewW,
+      y: Math.random() * viewH,
+      r: 1.6 + Math.random() * 3.4,
+      vx: (-0.018 + Math.random() * 0.036), // ultra-slow horizontal drift (px/frame @60fps)
+      vy: -(0.025 + Math.random() * 0.055), // ultra-slow upward float
+      maxAlpha: 0.14 + Math.random() * 0.24,
       color: colors[Math.floor(Math.random() * colors.length)]!,
       phase: Math.random() * Math.PI * 2,
-    }));
+      swayAmp: 0.03 + Math.random() * 0.06,
+      swaySpeed: 0.004 + Math.random() * 0.006,
+      life: randomLife ? Math.random() : 0,
+      lifeSpeed: 0.00045 + Math.random() * 0.00065, // ~25-40s smooth fade-in/out cycle
+    });
 
-    const tick = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      for (const p of particles) {
-        p.phase += 0.02 / 25;
-        p.x += p.vx + (Math.sin(p.phase) * 0.2) / 25;
-        p.y += p.vy;
-        if (p.y > canvas.height + 6) {
-          p.y = -6;
-          p.x = Math.random() * canvas.width;
+    const particles = Array.from({ length: 42 }, () => makeParticle(true));
+    let lastTime = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(32, Math.max(4, now - lastTime)) / 16.67;
+      lastTime = now;
+      ctx.clearRect(0, 0, viewW, viewH);
+
+      for (let i = 0; i < particles.length; i += 1) {
+        const p = particles[i]!;
+        p.life += p.lifeSpeed * dt;
+        if (p.life >= 1) {
+          particles[i] = makeParticle(false);
+          continue;
         }
-        if (p.x < -6) p.x = canvas.width + 6;
-        if (p.x > canvas.width + 6) p.x = -6;
+        p.phase += p.swaySpeed * dt;
+        p.x += (p.vx + Math.sin(p.phase) * p.swayAmp) * dt;
+        p.y += p.vy * dt;
 
-        const twinkle = p.alpha * (0.65 + 0.35 * Math.sin(p.phase * 1.5));
+        if (p.y < -12) p.y = viewH + 12;
+        if (p.x < -12) p.x = viewW + 12;
+        if (p.x > viewW + 12) p.x = -12;
+
+        // Smooth sine envelope: fades gently in from 0 -> maxAlpha -> 0
+        const fade = Math.sin(p.life * Math.PI);
+        const shimmer = 0.85 + 0.15 * Math.sin(p.phase * 1.4);
+        const alpha = p.maxAlpha * fade * shimmer;
+        if (alpha <= 0.003) continue;
+
+        const [r, g, b] = p.color;
+        const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 2.2);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
+        grad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.45).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fillStyle = `${p.color} ${twinkle.toFixed(2)})`;
+        ctx.arc(p.x, p.y, p.r * 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = grad;
         ctx.fill();
       }
       rafId = requestAnimationFrame(tick);
@@ -128,12 +163,11 @@ export default function LoungeBarStage({
 
   return (
     <div className="relative flex h-full min-h-[420px] flex-1 flex-col justify-between overflow-hidden bg-zinc-950 text-white select-none">
-      {/* Animated Bar Background Artwork */}
+      {/* Wide-Angle Lounge Background Artwork */}
       <img
-        src="/lounge-bar.jpg"
-        alt="AI Lounge Bar with anime bartender"
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-90 transition-transform duration-1000 ease-out animate-[pulse_10s_ease-in-out_infinite] scale-[1.02]"
-        style={{ animationName: "none" }}
+        src="/lounge-bar.jpg?v=2"
+        alt="Wide-angle AI Neon Lounge with seated visitors and bartender"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-92 transition-transform duration-1000 ease-out"
       />
 
       {/* Ambient Neon Gradient & Vignette Overlays */}
@@ -172,7 +206,12 @@ export default function LoungeBarStage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setLofiOn((v) => !v)}
+            onClick={onToggleLofi}
+            title={
+              lofiOn
+                ? "Ambient Lounge chit-chat is ON — click to pause"
+                : "Ambient Lounge chit-chat is paused — click to turn ON"
+            }
             className={cn(
               "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition-all",
               lofiOn

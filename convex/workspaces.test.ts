@@ -78,11 +78,10 @@ describe("workspace isolation", () => {
       templateId: "saas",
     });
 
-    const [agents, sops, rules, values] = await Promise.all([
+    const [agents, sops, rules] = await Promise.all([
       alice.query(api.agents.list, { workspaceId }),
       alice.query(api.sops.list, { workspaceId }),
       alice.query(api.rules.list, { workspaceId }),
-      alice.query(api.values.list, { workspaceId }),
     ]);
 
     expect(agents).toHaveLength(4);
@@ -91,7 +90,6 @@ describe("workspace isolation", () => {
     expect(sops.every((s) => s.status === "draft")).toBe(true);
     expect(rules).toHaveLength(2);
     expect(rules.every((r) => r.enabled)).toBe(true);
-    expect(values).toHaveLength(3);
 
     const firstAgent = await alice.query(api.agents.get, { agentId: agents[0]!._id });
     expect(firstAgent.useWorkspaceDefaults).toBe(true);
@@ -104,6 +102,5 @@ describe("workspace isolation", () => {
     expect(again.addedAgents).toBe(0);
     expect(again.addedSops).toBe(0);
     expect(again.addedRules).toBe(0);
-    expect(again.addedValues).toBe(0);
   });
 });

@@ -13,7 +13,6 @@ export type CompanyTemplate = {
   id: CompanyTemplateId;
   name: string;
   tagline: string;
-  values: { name: string; description: string }[];
   sops: { title: string; department: string; body: string }[];
   rules: { title: string; text: string }[];
   agents: StarterAgentSpec[];
@@ -28,20 +27,6 @@ export const COMPANY_TEMPLATES: CompanyTemplate[] = [
     id: "agency",
     name: "Consulting & Agency",
     tagline: "Client research, SOP operations, and client success.",
-    values: [
-      {
-        name: "Client Clarity",
-        description: "Communicate recommendations simply, with clear next steps and zero fluff.",
-      },
-      {
-        name: "On-Time Delivery",
-        description: "Surface risks early and protect project milestones with proactive updates.",
-      },
-      {
-        name: "Proactive Communication",
-        description: "Keep clients and teammates aligned before they have to ask.",
-      },
-    ],
     sops: [
       {
         title: "Client Discovery & Proposal Intake",
@@ -127,20 +112,6 @@ export const COMPANY_TEMPLATES: CompanyTemplate[] = [
     id: "saas",
     name: "Tech & SaaS Startup",
     tagline: "Customer support triage, product research, and growth copy.",
-    values: [
-      {
-        name: "Customer Obsession",
-        description: "Solve the customer's real problem quickly instead of hiding behind canned replies.",
-      },
-      {
-        name: "Bias for Clarity",
-        description: "Write in plain language so users and teammates understand in seconds.",
-      },
-      {
-        name: "Honest Boundaries",
-        description: "Never guess product behavior or promise unshipped features.",
-      },
-    ],
     sops: [
       {
         title: "Customer Support Triage & Escalation",
@@ -226,20 +197,6 @@ export const COMPANY_TEMPLATES: CompanyTemplate[] = [
     id: "ecommerce",
     name: "Retail & E-Commerce",
     tagline: "Order support, merchandising copy, and daily operations.",
-    values: [
-      {
-        name: "Fast & Friendly Service",
-        description: "Greet every shopper warmly and resolve order questions on the first reply.",
-      },
-      {
-        name: "Transparent Policies",
-        description: "Explain shipping, returns, and warranties upfront with zero hidden surprises.",
-      },
-      {
-        name: "Quality First",
-        description: "Double-check product specs, pricing, and stock details before publishing.",
-      },
-    ],
     sops: [
       {
         title: "Order Refund & Exchange Handling",

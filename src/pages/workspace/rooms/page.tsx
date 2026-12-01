@@ -55,7 +55,7 @@ export default function RoomsPage() {
       </TopBar>
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
-          <p className="text-xs font-medium tracking-widest text-primary uppercase">Workspace Delivery</p>
+          <p className="text-xs font-medium tracking-widest text-primary uppercase">The Office</p>
           <h1 className="pt-1 font-serif text-3xl font-semibold tracking-tight">Project Suites</h1>
           <p className="pt-1 pb-6 text-sm text-muted-foreground">
             Each project suite has its own AI team, isolated source documents, project memory, and chat history — ready to bring into Chrome.

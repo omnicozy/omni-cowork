@@ -53,7 +53,7 @@ export default function BillingPage() {
   if (billing === undefined) {
     return (
       <div className="flex h-full flex-col">
-        <TopBar title="Billing & usage" />
+        <TopBar title="Billing & Usage" />
         <div className="space-y-4 p-8">
           <Skeleton className="h-32 w-full" />
           <Skeleton className="h-56 w-full" />
@@ -68,11 +68,11 @@ export default function BillingPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar title="Billing & usage" />
+      <TopBar title="Billing & Usage" />
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-5xl space-y-8 px-4 py-8 md:px-8">
           <div>
-            <h1 className="font-serif text-3xl font-semibold tracking-tight">Billing & usage</h1>
+            <h1 className="font-serif text-3xl font-semibold tracking-tight">Billing & Usage</h1>
             <p className="pt-1 text-sm text-muted-foreground">Your plan, how much of it you have used, and how you pay.</p>
           </div>
 

@@ -14,6 +14,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   UserPlus,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -64,7 +65,7 @@ const NAV_GROUPS = [
     label: "Workspace & Access",
     links: [
       { to: "/members", label: "Team & Access", icon: UserPlus },
-      { to: "/settings", label: "Settings", icon: Settings },
+      { to: "/settings", label: "Settings", icon: SlidersHorizontal },
       { to: "/billing", label: "Billing & Usage", icon: CreditCard },
     ],
   },
@@ -196,7 +197,7 @@ export default function WorkspaceSidebar() {
               <SidebarMenuButton
                 className="cursor-pointer"
                 onClick={() =>
-                  toast("Coming soon in a future milestone!")
+                  toast("Support & feedback coming soon.")
                 }
               >
                 <SUPPORT_ITEM.icon />
@@ -212,7 +213,24 @@ export default function WorkspaceSidebar() {
           <span className="truncate text-xs font-medium text-foreground">
             {user?.profile.name?.trim() || user?.profile.email}
           </span>
-          <ThemeToggle />
+          <div className="flex shrink-0 items-center gap-1">
+            <NavLink
+              to={`/w/${wsId}/account`}
+              onClick={closeMobile}
+              aria-label="Personal settings"
+              title="Personal settings"
+              className={({ isActive }) =>
+                `inline-flex size-7 cursor-pointer items-center justify-center rounded-md border transition-colors ${
+                  isActive
+                    ? "border-primary/50 bg-primary/15 text-primary"
+                    : "border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground"
+                }`
+              }
+            >
+              <Settings className="size-3.5" />
+            </NavLink>
+            <ThemeToggle />
+          </div>
         </div>
         <SignInButton variant="ghost" size="sm" className="justify-start" />
       </SidebarFooter>

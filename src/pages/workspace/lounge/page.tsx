@@ -46,10 +46,12 @@ export default function LoungePage() {
 
   const ensureLoungeRoom = useMutation(api.rooms.ensureLoungeRoom);
   const resetLoungeRoom = useMutation(api.rooms.resetLoungeRoom);
+  const sparkAmbientChitChat = useMutation(api.rooms.sparkAmbientLoungeChitChat);
   const send = useMutation(api.rooms.send);
 
   const [loungeRoomId, setLoungeRoomId] = useState<Id<"rooms"> | null>(null);
   const ensuredRef = useRef<string | null>(null);
+  const [lofiOn, setLofiOn] = useState(true);
   const [activeDrinkId, setActiveDrinkId] = useState<string>("espresso");
   const [bartenderSpeech, setBartenderSpeech] = useState<string>(
     "Welcome to The Lounge! Pick a drink from the bar or spark some banter with the team.",
@@ -79,6 +81,52 @@ export default function LoungePage() {
   );
 
   const participants = room?.participants ?? [];
+
+  // Lazy ambient human-paced chit-chat when The Lounge is open and Lo-fi Vibes is ON.
+  const latestMessageId = messages?.at(-1)?._id ?? null;
+  const hasLiveReply = Boolean(
+    messages?.some((m) => m.status === "pending" || m.status === "streaming"),
+  );
+  const idleAgentStreak = (() => {
+    if (!messages) return 0;
+    let count = 0;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (m.senderType === "user") break;
+      if (m.senderType === "agent" && m.status === "done" && m.content.trim()) {
+        count += 1;
+      }
+    }
+    return count;
+  })();
+
+  useEffect(() => {
+    if (!loungeRoomId || !lofiOn || hasLiveReply || sending || participants.length === 0) {
+      return;
+    }
+    if (idleAgentStreak >= 5) return;
+
+    const delayMs = 25_000 + Math.floor(Math.random() * 20_000); // 25–45 seconds of quiet
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState !== "visible") return;
+      void sparkAmbientChitChat({
+        roomId: loungeRoomId,
+        threadId: activeThreadId,
+      }).catch(() => {});
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    loungeRoomId,
+    activeThreadId,
+    lofiOn,
+    hasLiveReply,
+    sending,
+    participants.length,
+    latestMessageId,
+    idleAgentStreak,
+    sparkAmbientChitChat,
+  ]);
 
   const postToLounge = async (text: string, payload?: RoomComposerPayload): Promise<boolean> => {
     if (!loungeRoomId || sending) return false;
@@ -198,6 +246,8 @@ export default function LoungePage() {
             bartenderSpeech={bartenderSpeech}
             activeDrinkId={activeDrinkId}
             disabled={!loungeRoomId || sending}
+            lofiOn={lofiOn}
+            onToggleLofi={() => setLofiOn((v) => !v)}
             onOrderDrink={handleOrderDrink}
             onIcebreaker={handleIcebreaker}
             onSparkBanter={handleSparkBanter}

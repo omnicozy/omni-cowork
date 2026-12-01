@@ -8,7 +8,7 @@ import { dispatchRuns } from "./lib/room_orchestrator";
 import { cleanPageContext } from "./lib/page_context";
 import { PROJECT_LIMITS } from "./lib/project_context";
 import { ROOM_LIMITS } from "./lib/room_limits";
-import { parseMentions } from "./lib/room_prompt";
+import { parseLoungeAddressed, parseMentions } from "./lib/room_prompt";
 import { cleanText } from "./lib/validation";
 import { pageContext } from "./schema/page_context";
 import { projectOwnerType, projectStage } from "./schema/rooms";
@@ -92,7 +92,7 @@ export const get = query({
   args: { roomId: v.id("rooms") },
   handler: async (ctx, args) => {
     const { room } = await requireRoomAccess(ctx, args.roomId);
-    const [agents, docs, memories, teamRows, sopRows] = await Promise.all([
+    const [agents, docs, memories, sopRows] = await Promise.all([
       Promise.all(room.participantAgentIds.map((id) => ctx.db.get("agents", id))),
       ctx.db
         .query("projectDocs")
@@ -102,10 +102,8 @@ export const get = query({
         .query("projectMemories")
         .withIndex("by_room", (q) => q.eq("roomId", room._id))
         .take(PROJECT_LIMITS.maxMemories),
-      Promise.all((room.participantTeamIds ?? []).map((id) => ctx.db.get("teamMembers", id))),
       Promise.all((room.linkedSopIds ?? []).map((id) => ctx.db.get("sops", id))),
     ]);
-    const validTeam = teamRows.filter((t): t is Doc<"teamMembers"> => t !== null);
     const validSops = sopRows.filter((s): s is Doc<"sops"> => s !== null);
     return {
       ...room,
@@ -126,8 +124,6 @@ export const get = query({
       hasBrief: Boolean(room.briefCanvasItemId || room.briefThreadId || room.briefContent?.trim()),
       briefCanvasItemId: room.briefCanvasItemId ?? null,
       briefThreadId: room.briefThreadId ?? null,
-      participantTeamIds: validTeam.map((t) => t._id),
-      teamParticipants: validTeam.map((t) => ({ _id: t._id, name: t.name, title: t.title })),
       docCount: docs.length,
       memoryCount: memories.filter((m) => !m.supersededAt).length,
       participants: agents
@@ -208,7 +204,6 @@ export const update = mutation({
     groundingPrompt: v.optional(v.string()),
     facilitatorMode: v.optional(v.boolean()),
     participantAgentIds: v.array(v.id("agents")),
-    participantTeamIds: v.optional(v.array(v.id("teamMembers"))),
   },
   handler: async (ctx, args) => {
     const { room } = await requireRoomAccess(ctx, args.roomId);
@@ -242,17 +237,6 @@ export const update = mutation({
         ? await cleanLinkedSops(ctx, room.workspaceId, args.linkedSopIds)
         : room.linkedSopIds;
     const participantAgentIds = await cleanParticipants(ctx, room.workspaceId, args.participantAgentIds);
-    let participantTeamIds = room.participantTeamIds;
-    if (args.participantTeamIds !== undefined) {
-      const uniqueTeam = [...new Set(args.participantTeamIds)];
-      for (const tid of uniqueTeam) {
-        const tm = await ctx.db.get("teamMembers", tid);
-        if (!tm || tm.workspaceId !== room.workspaceId) {
-          throw new ConvexError({ code: "BAD_REQUEST", message: "Team members must belong to this workspace" });
-        }
-      }
-      participantTeamIds = uniqueTeam;
-    }
     await ctx.db.patch("rooms", room._id, {
       name,
       description,
@@ -267,7 +251,6 @@ export const update = mutation({
       ...(args.groundingPrompt !== undefined ? { groundingPrompt: args.groundingPrompt.trim() || undefined } : {}),
       ...(args.facilitatorMode !== undefined ? { facilitatorMode: args.facilitatorMode } : {}),
       participantAgentIds,
-      participantTeamIds,
     });
     return null;
   },
@@ -541,9 +524,11 @@ export const send = mutation({
     const participants = (
       await Promise.all(room.participantAgentIds.map((id) => ctx.db.get("agents", id)))
     ).filter((a): a is Doc<"agents"> => a !== null);
-    const mentioned = parseMentions(
-      content,
-      participants.map((a) => ({ id: a._id, name: a.name })),
+    const agentRefs = participants.map((a) => ({ id: a._id, name: a.name }));
+    const mentioned = (
+      room.roomKind === "lounge"
+        ? parseLoungeAddressed(content, agentRefs)
+        : parseMentions(content, agentRefs)
     ) as Id<"agents">[];
 
     const now = new Date().toISOString();
@@ -592,12 +577,11 @@ export const send = mutation({
 
     let targetAgentIds: Id<"agents">[] = mentioned;
     if (targetAgentIds.length === 0) {
-      // No @mention: default to Chief of Staff if present, otherwise route to the last answering agent or first enabled participant.
-      const cos = participants.find((a) => a.systemRole === "chief_of_staff" && a.enabled);
-      if (cos) {
-        targetAgentIds = [cos._id];
-      } else {
-        const participantIds = new Set(participants.filter((a) => a.enabled).map((a) => a._id));
+      const enabledParticipants = participants.filter((a) => a.enabled);
+      const participantIds = new Set(enabledParticipants.map((a) => a._id));
+
+      if (room.roomKind === "lounge") {
+        // Lounge exception: pick a random enabled agent who is NOT the last agent who spoke.
         const recent = await ctx.db
           .query("roomMessages")
           .withIndex("by_room_and_thread", (q) =>
@@ -611,11 +595,43 @@ export const send = mutation({
             (m.status === "done" || m.status === "stopped") &&
             participantIds.has(m.sender.agentId),
         );
-        if (lastAgentMsg && lastAgentMsg.sender.type === "agent") {
-          targetAgentIds = [lastAgentMsg.sender.agentId];
+        const lastAgentId =
+          lastAgentMsg && lastAgentMsg.sender.type === "agent"
+            ? lastAgentMsg.sender.agentId
+            : null;
+        const pool =
+          enabledParticipants.length > 1 && lastAgentId
+            ? enabledParticipants.filter((a) => a._id !== lastAgentId)
+            : enabledParticipants;
+        if (pool.length > 0) {
+          const picked = pool[Math.floor(Math.random() * pool.length)]!;
+          targetAgentIds = [picked._id];
+        }
+      } else {
+        // Project Suites & Meeting Room: default to Chief of Staff if present, otherwise last answering agent.
+        const cos = enabledParticipants.find((a) => a.systemRole === "chief_of_staff");
+        if (cos) {
+          targetAgentIds = [cos._id];
         } else {
-          const fallback = participants.find((a) => a.enabled) ?? participants[0];
-          targetAgentIds = fallback ? [fallback._id] : [];
+          const recent = await ctx.db
+            .query("roomMessages")
+            .withIndex("by_room_and_thread", (q) =>
+              q.eq("roomId", room._id).eq("threadId", args.threadId),
+            )
+            .order("desc")
+            .take(30);
+          const lastAgentMsg = recent.find(
+            (m) =>
+              m.sender.type === "agent" &&
+              (m.status === "done" || m.status === "stopped") &&
+              participantIds.has(m.sender.agentId),
+          );
+          if (lastAgentMsg && lastAgentMsg.sender.type === "agent") {
+            targetAgentIds = [lastAgentMsg.sender.agentId];
+          } else {
+            const fallback = enabledParticipants[0] ?? participants[0];
+            targetAgentIds = fallback ? [fallback._id] : [];
+          }
         }
       }
     }
@@ -848,6 +864,100 @@ export const resetLoungeRoom = mutation({
       .collect();
     await Promise.all(messages.map((m) => ctx.db.delete("roomMessages", m._id)));
     return null;
+  },
+});
+
+const LOUNGE_AMBIENT_MIN_QUIET_MS = 20_000;
+const LOUNGE_AMBIENT_MAX_IDLE_STREAK = 5;
+
+/**
+ * Triggers a relaxed, spontaneous chit-chat message from a random Lounge agent
+ * (never repeating the last agent who spoke), only when the room has been quiet
+ * and has not exceeded the idle auto-pause limit.
+ */
+export const sparkAmbientLoungeChitChat = mutation({
+  args: {
+    roomId: v.id("rooms"),
+    threadId: v.optional(v.id("projectThreads")),
+  },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    if (room.roomKind !== "lounge") return { sparked: false };
+
+    const participants = (
+      await Promise.all(room.participantAgentIds.map((id) => ctx.db.get("agents", id)))
+    ).filter((a): a is Doc<"agents"> => a !== null && a.enabled);
+    if (participants.length === 0) return { sparked: false };
+
+    const recent = await ctx.db
+      .query("roomMessages")
+      .withIndex("by_room_and_thread", (q) =>
+        q.eq("roomId", room._id).eq("threadId", args.threadId),
+      )
+      .order("desc")
+      .take(15);
+
+    // Do not interrupt if any agent is currently replying.
+    if (recent.some((m) => m.status === "pending" || m.status === "streaming")) {
+      return { sparked: false };
+    }
+
+    // Enforce a minimum quiet gap so multiple tabs can never spam the Lounge.
+    const latest = recent[0];
+    if (latest && Date.now() - latest._creationTime < LOUNGE_AMBIENT_MIN_QUIET_MS) {
+      return { sparked: false };
+    }
+
+    // Count consecutive agent messages since the last human message; auto-pause at 5.
+    let consecutiveAgentCount = 0;
+    for (const m of recent) {
+      if (m.sender.type === "user") break;
+      if (m.sender.type === "agent" && m.status === "done" && m.content.trim()) {
+        consecutiveAgentCount += 1;
+      }
+    }
+    if (consecutiveAgentCount >= LOUNGE_AMBIENT_MAX_IDLE_STREAK) {
+      return { sparked: false };
+    }
+
+    const participantIds = new Set(participants.map((a) => a._id));
+    const lastAgentMsg = recent.find(
+      (m) =>
+        m.sender.type === "agent" &&
+        (m.status === "done" || m.status === "stopped") &&
+        participantIds.has(m.sender.agentId),
+    );
+    const lastAgentId =
+      lastAgentMsg && lastAgentMsg.sender.type === "agent"
+        ? lastAgentMsg.sender.agentId
+        : null;
+    const pool =
+      participants.length > 1 && lastAgentId
+        ? participants.filter((a) => a._id !== lastAgentId)
+        : participants;
+    const picked = pool[Math.floor(Math.random() * pool.length)]!;
+
+    const virtualParent: Doc<"roomMessages"> = latest
+      ? { ...latest, sender: { type: "system" }, depth: 0 }
+      : {
+          _id: "" as Id<"roomMessages">,
+          _creationTime: Date.now(),
+          roomId: room._id,
+          threadId: args.threadId,
+          sender: { type: "system" },
+          content: "",
+          mentionedAgentIds: [],
+          status: "done",
+          depth: 0,
+        };
+
+    await dispatchRuns(ctx, {
+      room,
+      parent: virtualParent,
+      targetAgentIds: [picked._id],
+      ambientLounge: true,
+    });
+    return { sparked: true, agentId: picked._id };
   },
 });
 

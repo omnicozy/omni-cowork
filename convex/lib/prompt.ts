@@ -3,7 +3,6 @@ import { buildPersonaBlock } from "./personality";
 import { buildSkillsBlock } from "./skills";
 import { buildIntegrationsBlock } from "./integrations";
 import { buildRulesBlock, type PromptRule } from "./company_rules";
-import { buildValuesBlock, type PromptValue } from "./company_values";
 import { buildKnowledgeBlock, type PromptKnowledge } from "./knowledge";
 
 const BASE_RULES = [
@@ -27,14 +26,12 @@ export function buildSystemPrompt({
   agentName,
   config,
   companyRules,
-  companyValues,
   companyContext,
   knowledge,
 }: {
   agentName: string;
   config: AgentConfig;
   companyRules?: PromptRule[];
-  companyValues?: PromptValue[];
   companyContext?: string;
   knowledge?: PromptKnowledge;
 }): string {
@@ -45,7 +42,6 @@ export function buildSystemPrompt({
     config.description.trim() && `Purpose: ${config.description.trim()}`,
     `## Instructions\n${instructions}`,
     buildPersonaBlock(config.traits),
-    buildValuesBlock(companyValues),
     companyContext,
     buildSkillsBlock(config.skills),
     buildKnowledgeBlock(knowledge),

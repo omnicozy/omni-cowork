@@ -44,7 +44,13 @@ export default function ChatMessage({ message, agentName, agentColor }: ChatMess
   const isLive = message.status === "pending" || message.status === "streaming";
   return (
     <div className="flex gap-2.5">
-      <AgentAvatar name={agentName} color={agentColor} size="md" className="mt-0.5" />
+      <AgentAvatar
+        name={agentName}
+        color={agentColor}
+        isChiefOfStaff={agentName === "Chief of Staff"}
+        size="md"
+        className="mt-0.5"
+      />
       <div className="min-w-0 flex-1 space-y-1.5">
         <p className="text-xs font-medium">{agentName}</p>
         {message.content ? (

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "convex/react";
 import { Link, Navigate, useParams } from "react-router-dom";
-import { ArrowLeft, Construction, Crown, FlaskConical, MessageSquare, Rocket } from "lucide-react";
+import { ArrowLeft, Construction, FlaskConical, GraduationCap, MessageSquare, Rocket } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { Badge } from "@/components/ui/badge.tsx";
@@ -140,7 +140,7 @@ export default function AgentPage() {
             </>
           ) : (
             <>
-              <Crown className="size-3.5" /> {cosName}
+              <GraduationCap className="size-3.5" /> {cosName}
             </>
           )}
         </button>
@@ -221,7 +221,7 @@ export default function AgentPage() {
               </SheetTrigger>
               <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-md">
                 <SheetTitle className="sr-only">Agent assistant and test chat</SheetTitle>
-                <SheetDescription className="sr-only">Chat with your current draft or get setup help.</SheetDescription>
+                <SheetDescription className="sr-only">Chat with your current draft or ask your Chief of Staff.</SheetDescription>
                 {rightPanel}
               </SheetContent>
             </Sheet>
@@ -243,7 +243,7 @@ export default function AgentPage() {
             </div>
           </div>
           {!isMobileOrTablet && (
-            <ResizableRightPane ariaLabel="Test chat and setup helper">
+            <ResizableRightPane ariaLabel="Test chat and Chief of Staff">
               {rightPanel}
             </ResizableRightPane>
           )}

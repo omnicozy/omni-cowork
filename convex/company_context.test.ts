@@ -41,7 +41,7 @@ describe("company context & SOPs", () => {
     expect(draftMiss).toBe("No matching active SOP found.");
   });
 
-  it("wires acting user, team/org chart, active SOPs, and private user memory into run context", async () => {
+  it("wires acting user, active SOPs, and private user memory into run context", async () => {
     const t = convexTest(schema, modules);
     const asUser = t.withIdentity({
       subject: "nico",
@@ -51,40 +51,6 @@ describe("company context & SOPs", () => {
     });
     const userId = await asUser.mutation(api.users.updateCurrentUser, {});
     const workspaceId = await asUser.mutation(api.workspaces.create, { name: "Polaris" });
-    const agentId = await asUser.mutation(api.agents.create, {
-      workspaceId,
-      name: "Sales Ops",
-      description: "Handles quotes",
-    });
-
-    const directorId = await asUser.mutation(api.team.create, {
-      workspaceId,
-      name: "Raditya",
-      title: "Sales Director",
-      department: "Sales",
-      email: "raditya@polaris.id",
-    });
-    const repId = await asUser.mutation(api.team.create, {
-      workspaceId,
-      name: "Nico",
-      title: "Managing Partner",
-      department: "Executive",
-      email: "nico@polaris.id",
-    });
-    const directorNode = await asUser.mutation(api.org.place, {
-      workspaceId,
-      teamMemberId: directorId,
-    });
-    const repNode = await asUser.mutation(api.org.place, {
-      workspaceId,
-      teamMemberId: repId,
-    });
-    await asUser.mutation(api.org.place, {
-      workspaceId,
-      agentId,
-      parentId: directorNode,
-    });
-    await asUser.mutation(api.org.setPermission, { id: repNode, permission: "admin" });
 
     await asUser.mutation(api.sops.create, {
       workspaceId,
@@ -112,15 +78,14 @@ describe("company context & SOPs", () => {
     expect(ctxResult.trace.hasActiveSops).toBe(true);
     expect(ctxResult.trace.canEditSharedMemory).toBe(true);
     expect(ctxResult.promptBlock).toContain("## Acting User");
-    expect(ctxResult.promptBlock).toContain("Managing Partner");
-    expect(ctxResult.promptBlock).toContain("## Company Team & Org Structure");
-    expect(ctxResult.promptBlock).toContain("Sales Ops -> reports to Raditya");
+    expect(ctxResult.promptBlock).toContain("- Name: Nico");
+    expect(ctxResult.promptBlock).toContain("- Company Role: owner");
     expect(ctxResult.promptBlock).toContain("Partner Quote Escalation");
     expect(ctxResult.promptBlock).not.toContain("Unpublished Draft SOP");
     expect(ctxResult.promptBlock).toContain("Always summarize pricing in a clean markdown table.");
   });
 
-  it("restricts shared memory mutation for viewer org permission while allowing admins", async () => {
+  it("restricts shared memory mutation for viewer workspace role while allowing admins", async () => {
     const t = convexTest(schema, modules);
     const asOwner = t.withIdentity({ subject: "owner", tokenIdentifier: "test|owner" });
     await asOwner.mutation(api.users.updateCurrentUser, {});
@@ -128,7 +93,7 @@ describe("company context & SOPs", () => {
 
     const token = await asOwner.mutation(api.members.createInvite, {
       workspaceId,
-      role: "member",
+      role: "viewer",
     });
 
     const asViewer = t.withIdentity({
@@ -139,19 +104,6 @@ describe("company context & SOPs", () => {
     });
     const viewerUserId = await asViewer.mutation(api.users.updateCurrentUser, {});
     await asViewer.mutation(api.members.acceptInvite, { token });
-
-    const budiTeamId = await asOwner.mutation(api.team.create, {
-      workspaceId,
-      name: "Budi",
-      title: "Intern",
-      department: "Ops",
-      email: "budi@acme.com",
-    });
-    const budiNode = await asOwner.mutation(api.org.place, {
-      workspaceId,
-      teamMemberId: budiTeamId,
-    });
-    await asOwner.mutation(api.org.setPermission, { id: budiNode, permission: "viewer" });
 
     const viewerCtx = await t.run(async (ctx) => {
       return await loadCompanyContextForRun(ctx, workspaceId, viewerUserId);

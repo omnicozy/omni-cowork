@@ -85,7 +85,7 @@ export default function GuardrailsSection() {
             to={`/w/${agent.workspaceId}/rules`}
             className="text-xs font-medium text-primary hover:underline"
           >
-            Manage company rules
+            Manage Rules &amp; Guardrails
           </Link>
         }
       >
@@ -93,7 +93,7 @@ export default function GuardrailsSection() {
           <Skeleton className="h-16 w-full" />
         ) : activeCompanyRules.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            No active company rules yet. Add company-wide rules in Rules &amp; Regulations.
+            No active company rules yet. Add company-wide rules in Rules &amp; Guardrails.
           </p>
         ) : (
           <ul className="space-y-2">
