@@ -1,0 +1,350 @@
+import { ConvexError, v } from "convex/values";
+import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { requireAgentAccess, requireEditorRole, requireMember } from "./lib/auth";
+import { cleanText } from "./lib/validation";
+import { cleanConfig, DEFAULT_CONFIG, pickConfig, sameConfig } from "./lib/agent_config";
+import {
+  CHIEF_OF_STAFF_COLOR,
+  CHIEF_OF_STAFF_CORE_INSTRUCTIONS,
+  CHIEF_OF_STAFF_DEFAULT_NAME,
+  CHIEF_OF_STAFF_DESCRIPTION,
+  CHIEF_OF_STAFF_ROLE,
+  CHIEF_OF_STAFF_STARTER_PROMPTS,
+  isChiefOfStaff,
+} from "./lib/chief_of_staff";
+import { agentConfig } from "./schema/agents";
+import { removeAgentFromRooms } from "./rooms";
+import { assertWithinLimit } from "./lib/billing";
+import { loadWorkspaceSettings } from "./lib/workspace_settings";
+
+const AGENT_COLORS = ["vermilion", "teal", "indigo", "amber", "rose", "olive"];
+const MAX_AGENTS_LISTED = 200;
+const MAX_VERSIONS_LISTED = 50;
+
+export async function ensureChiefOfStaffForWorkspace(
+  ctx: MutationCtx,
+  workspaceId: Id<"workspaces">,
+  actorUserId?: Id<"users">,
+): Promise<Id<"agents">> {
+  const existingAgents = await ctx.db
+    .query("agents")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .take(MAX_AGENTS_LISTED);
+  const existing = existingAgents.find((a) => isChiefOfStaff(a));
+  if (existing) {
+    return existing._id;
+  }
+
+  const settings = await loadWorkspaceSettings(ctx, workspaceId);
+  const config = cleanConfig({
+    ...DEFAULT_CONFIG,
+    useWorkspaceDefaults: true,
+    model: settings.defaultModel,
+    maxRunsPerDay: settings.defaultMaxRunsPerDay,
+    maxStepsPerRun: settings.defaultMaxStepsPerRun,
+    description: CHIEF_OF_STAFF_DESCRIPTION,
+    instructions: CHIEF_OF_STAFF_CORE_INSTRUCTIONS,
+    starterPrompts: CHIEF_OF_STAFF_STARTER_PROMPTS,
+    tags: ["chief-of-staff", "built-in"],
+    enabled: true,
+  });
+
+  const agentId = await ctx.db.insert("agents", {
+    workspaceId,
+    name: CHIEF_OF_STAFF_DEFAULT_NAME,
+    color: CHIEF_OF_STAFF_COLOR,
+    systemRole: CHIEF_OF_STAFF_ROLE,
+    latestVersion: actorUserId ? 1 : undefined,
+    ...config,
+  });
+
+  if (actorUserId) {
+    await ctx.db.insert("agentVersions", {
+      agentId,
+      version: 1,
+      config,
+      publishedAt: new Date().toISOString(),
+      publishedBy: actorUserId,
+    });
+  }
+
+  return agentId;
+}
+
+export const ensureChiefOfStaff = mutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    const { user } = await requireMember(ctx, args.workspaceId);
+    return await ensureChiefOfStaffForWorkspace(ctx, args.workspaceId, user._id);
+  },
+});
+
+export const list = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const agents = await ctx.db
+      .query("agents")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(MAX_AGENTS_LISTED);
+    const sorted = [...agents].sort((a, b) => {
+      const aCos = isChiefOfStaff(a) ? 0 : 1;
+      const bCos = isChiefOfStaff(b) ? 0 : 1;
+      return aCos - bCos;
+    });
+    return sorted.map((a) => ({
+      _id: a._id,
+      _creationTime: a._creationTime,
+      name: a.name,
+      description: a.description,
+      model: a.model,
+      tags: a.tags,
+      enabled: a.enabled,
+      color: a.color,
+      systemRole: a.systemRole ?? null,
+      latestVersion: a.latestVersion ?? null,
+    }));
+  },
+});
+
+export const get = query({
+  args: { agentId: v.id("agents") },
+  handler: async (ctx, args) => {
+    const agent = await requireAgentAccess(ctx, args.agentId);
+    const latest =
+      agent.latestVersion === undefined
+        ? null
+        : await ctx.db
+            .query("agentVersions")
+            .withIndex("by_agent_and_version", (q) =>
+              q.eq("agentId", agent._id).eq("version", agent.latestVersion ?? 0),
+            )
+            .unique();
+    const hasUnpublishedChanges =
+      latest === null || !sameConfig(latest.config, pickConfig(agent));
+    return { ...agent, hasUnpublishedChanges };
+  },
+});
+
+export const create = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    name: v.string(),
+    description: v.string(),
+    instructions: v.optional(v.string()),
+    starterPrompts: v.optional(v.array(v.string())),
+    tags: v.optional(v.array(v.string())),
+    color: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    const name = cleanText(args.name, "Agent name", { min: 1, max: 60 });
+    const existing = await ctx.db
+      .query("agents")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(MAX_AGENTS_LISTED);
+    const customCount = existing.filter((a) => !isChiefOfStaff(a)).length;
+    await assertWithinLimit(ctx, args.workspaceId, "agents", customCount);
+    const settings = await loadWorkspaceSettings(ctx, args.workspaceId);
+    const config = cleanConfig({
+      ...DEFAULT_CONFIG,
+      useWorkspaceDefaults: true,
+      model: settings.defaultModel,
+      maxRunsPerDay: settings.defaultMaxRunsPerDay,
+      maxStepsPerRun: settings.defaultMaxStepsPerRun,
+      description: args.description,
+      instructions: args.instructions ?? "",
+      starterPrompts: args.starterPrompts ?? [],
+      tags: args.tags ?? [],
+    });
+    const color =
+      args.color && AGENT_COLORS.includes(args.color)
+        ? args.color
+        : AGENT_COLORS[Math.floor(Math.random() * AGENT_COLORS.length)];
+    return await ctx.db.insert("agents", {
+      workspaceId: args.workspaceId,
+      name,
+      color,
+      ...config,
+    });
+  },
+});
+
+export const saveDraft = mutation({
+  args: { agentId: v.id("agents"), config: agentConfig },
+  handler: async (ctx, args) => {
+    const agent = await requireAgentAccess(ctx, args.agentId);
+    await requireEditorRole(ctx, agent.workspaceId);
+    const cleaned = cleanConfig(args.config);
+    if (isChiefOfStaff(agent)) {
+      cleaned.enabled = true;
+      if (!cleaned.instructions.includes(CHIEF_OF_STAFF_CORE_INSTRUCTIONS)) {
+        const extra = cleaned.instructions.trim();
+        cleaned.instructions = extra
+          ? `${CHIEF_OF_STAFF_CORE_INSTRUCTIONS}\n\n${extra}`
+          : CHIEF_OF_STAFF_CORE_INSTRUCTIONS;
+      }
+    }
+    await ctx.db.patch("agents", args.agentId, cleaned);
+    return null;
+  },
+});
+
+export const publish = mutation({
+  args: { agentId: v.id("agents") },
+  handler: async (ctx, args) => {
+    const agent = await requireAgentAccess(ctx, args.agentId);
+    const { user } = await requireEditorRole(ctx, agent.workspaceId);
+    const version = (agent.latestVersion ?? 0) + 1;
+    await ctx.db.insert("agentVersions", {
+      agentId: agent._id,
+      version,
+      config: pickConfig(agent),
+      publishedAt: new Date().toISOString(),
+      publishedBy: user._id,
+    });
+    await ctx.db.patch("agents", agent._id, { latestVersion: version });
+    return version;
+  },
+});
+
+export const listVersions = query({
+  args: { agentId: v.id("agents") },
+  handler: async (ctx, args) => {
+    await requireAgentAccess(ctx, args.agentId);
+    const versions = await ctx.db
+      .query("agentVersions")
+      .withIndex("by_agent_and_version", (q) => q.eq("agentId", args.agentId))
+      .order("desc")
+      .take(MAX_VERSIONS_LISTED);
+    return versions.map((v) => ({
+      _id: v._id,
+      version: v.version,
+      publishedAt: v.publishedAt,
+    }));
+  },
+});
+
+/** Loads a published snapshot back into the draft. */
+export const restoreVersion = mutation({
+  args: { agentId: v.id("agents"), version: v.number() },
+  handler: async (ctx, args) => {
+    const agent = await requireAgentAccess(ctx, args.agentId);
+    await requireEditorRole(ctx, agent.workspaceId);
+    const snapshot = await ctx.db
+      .query("agentVersions")
+      .withIndex("by_agent_and_version", (q) =>
+        q.eq("agentId", args.agentId).eq("version", args.version),
+      )
+      .unique();
+    if (!snapshot) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Version not found" });
+    }
+    await ctx.db.patch("agents", args.agentId, snapshot.config);
+    return snapshot.config;
+  },
+});
+
+export const rename = mutation({
+  args: { agentId: v.id("agents"), name: v.string() },
+  handler: async (ctx, args) => {
+    const agent = await requireAgentAccess(ctx, args.agentId);
+    await requireEditorRole(ctx, agent.workspaceId);
+    const name = cleanText(args.name, "Agent name", { min: 1, max: 60 });
+    await ctx.db.patch("agents", args.agentId, { name });
+    return null;
+  },
+});
+
+async function deleteAgentCascade(ctx: MutationCtx, agent: Doc<"agents">) {
+  const [versions, counters, sessions, checks, placements] = await Promise.all([
+    ctx.db
+      .query("agentVersions")
+      .withIndex("by_agent_and_version", (q) => q.eq("agentId", agent._id))
+      .take(500),
+    ctx.db
+      .query("agentRunCounters")
+      .withIndex("by_agent_and_day", (q) => q.eq("agentId", agent._id))
+      .take(500),
+    ctx.db
+      .query("testSessions")
+      .withIndex("by_agent_and_user_and_last_message", (q) => q.eq("agentId", agent._id))
+      .take(200),
+    ctx.db
+      .query("competencyChecks")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
+      .take(200),
+    ctx.db
+      .query("orgPlacements")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
+      .take(300),
+  ]);
+
+  await Promise.all([
+    ...versions.map((v) => ctx.db.delete("agentVersions", v._id)),
+    ...counters.map((c) => ctx.db.delete("agentRunCounters", c._id)),
+    ...checks.filter((c) => c.agentId === agent._id).map((c) => ctx.db.delete("competencyChecks", c._id)),
+  ]);
+
+  for (const session of sessions) {
+    const msgs = await ctx.db
+      .query("testMessages")
+      .withIndex("by_session", (q) => q.eq("sessionId", session._id))
+      .take(500);
+    await Promise.all(msgs.map((m) => ctx.db.delete("testMessages", m._id)));
+    await ctx.db.delete("testSessions", session._id);
+  }
+
+  await removeAgentFromRooms(ctx, agent.workspaceId, agent._id);
+
+  const agentDocs = await ctx.db
+    .query("agentDocs")
+    .withIndex("by_agent", (q) => q.eq("agentId", agent._id))
+    .take(50);
+  for (const doc of agentDocs) {
+    const chunks = await ctx.db
+      .query("agentChunks")
+      .withIndex("by_doc", (q) => q.eq("docId", doc._id))
+      .take(200);
+    await Promise.all(chunks.map((c) => ctx.db.delete("agentChunks", c._id)));
+    await ctx.db.delete("agentDocs", doc._id);
+  }
+
+  // Drop the agent from the org chart; its reports move up a level.
+  const own = placements.find((p) => p.agentId === agent._id);
+  if (own) {
+    for (const child of placements.filter((p) => p.parentId === own._id)) {
+      await ctx.db.patch("orgPlacements", child._id, { parentId: own.parentId });
+    }
+    await ctx.db.delete("orgPlacements", own._id);
+  }
+
+  await ctx.db.delete("agents", agent._id);
+}
+
+export const remove = mutation({
+  args: { agentId: v.id("agents") },
+  handler: async (ctx, args) => {
+    const agent = await requireAgentAccess(ctx, args.agentId);
+    if (isChiefOfStaff(agent)) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Your Chief of Staff is built into the workspace and cannot be deleted.",
+      });
+    }
+    await deleteAgentCascade(ctx, agent);
+    return null;
+  },
+});
+
+export const purgeAllAgentsAcrossWorkspaces = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const allAgents = await ctx.db.query("agents").take(500);
+    for (const agent of allAgents) {
+      await deleteAgentCascade(ctx, agent);
+    }
+    return { deletedAgents: allAgents.length };
+  },
+});

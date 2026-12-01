@@ -1,0 +1,25 @@
+packages:
+  - .
+
+onlyBuiltDependencies:
+  - "@swc/core"
+  - "@tailwindcss/oxide"
+  - esbuild
+
+blockExoticSubdeps: true
+
+minimumReleaseAge: 4320
+minimumReleaseAgeExclude:
+  - "@usehercules/*"
+allowBuilds:
+  "@swc/core": true
+  "@whiskeysockets/baileys": false
+  esbuild: true
+  protobufjs: false
+
+overrides:
+  # GHSA-qrxm-fqhp-jwvm batch, fixed in 8.12.2. Lifts the lockfile off the
+  # old 8.10.x hold.
+  "undici@8": "^8.12.2"
+  # GHSA-rj75-hqrm-r3gf, fixed in 6.1.5. @tailwindcss/typography pins 6.0.10.
+  "postcss-selector-parser@6.0.10": "^6.1.5"

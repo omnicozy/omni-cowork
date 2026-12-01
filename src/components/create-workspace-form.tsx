@@ -1,0 +1,101 @@
+import { useState } from "react";
+import { useMutation } from "convex/react";
+import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
+import { api } from "@/convex/_generated/api.js";
+import { COMPANY_TEMPLATES } from "@/convex/lib/templates.ts";
+import { Button } from "@/components/ui/button.tsx";
+import { Input } from "@/components/ui/input.tsx";
+import { Label } from "@/components/ui/label.tsx";
+import { Spinner } from "@/components/ui/spinner.tsx";
+import { getErrorMessage } from "@/lib/errors.ts";
+import { cn } from "@/lib/utils.ts";
+
+export default function CreateWorkspaceForm({
+  onCreated,
+}: {
+  onCreated?: () => void;
+}) {
+  const createWorkspace = useMutation(api.workspaces.create);
+  const navigate = useNavigate();
+  const [name, setName] = useState("");
+  const [templateId, setTemplateId] = useState<string>("agency");
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setSubmitting(true);
+    try {
+      const id = await createWorkspace({
+        name,
+        templateId: templateId === "blank" ? undefined : templateId,
+      });
+      setName("");
+      onCreated?.();
+      navigate(`/w/${id}`);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not create company"));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      <div className="space-y-2">
+        <Label htmlFor="workspace-name">Company name</Label>
+        <Input
+          id="workspace-name"
+          maxLength={60}
+          placeholder="Acme Corp"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </div>
+
+      <div className="space-y-2">
+        <Label>Starter template</Label>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {COMPANY_TEMPLATES.map((tpl) => {
+            const active = templateId === tpl.id;
+            return (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => setTemplateId(tpl.id)}
+                className={cn(
+                  "cursor-pointer rounded-lg border p-2.5 text-left transition-colors",
+                  active ? "border-primary bg-primary/5" : "bg-background hover:border-primary/40",
+                )}
+              >
+                <p className="text-xs font-semibold">{tpl.name}</p>
+                <p className="pt-0.5 text-[11px] text-muted-foreground">{tpl.tagline}</p>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setTemplateId("blank")}
+            className={cn(
+              "cursor-pointer rounded-lg border p-2.5 text-left transition-colors",
+              templateId === "blank"
+                ? "border-primary bg-primary/5"
+                : "bg-background hover:border-primary/40",
+            )}
+          >
+            <p className="text-xs font-semibold">Start blank</p>
+            <p className="pt-0.5 text-[11px] text-muted-foreground">
+              Build from scratch with the Setup Assistant.
+            </p>
+          </button>
+        </div>
+      </div>
+
+      <Button type="submit" className="w-full" disabled={!name.trim() || submitting}>
+        {submitting && <Spinner />}
+        Create company
+      </Button>
+    </form>
+  );
+}

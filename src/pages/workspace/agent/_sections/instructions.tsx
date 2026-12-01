@@ -1,0 +1,87 @@
+import { useState } from "react";
+import { Plus } from "lucide-react";
+import { Button } from "@/components/ui/button.tsx";
+import { cn } from "@/lib/utils.ts";
+import { useAgentDraft } from "../_lib/use-agent-draft.ts";
+import { CONFIG_UI_LIMITS } from "../_lib/limits.ts";
+import { joinBlocks, newBlockId, parseBlocks, type InstructionBlock as Block } from "../_lib/instruction-blocks.ts";
+import InstructionBlock from "../_components/instructions/instruction-block.tsx";
+
+const LIMIT = CONFIG_UI_LIMITS.instructions;
+
+export default function InstructionsSection() {
+  const { agent, draft, setField } = useAgentDraft();
+  const isCos = agent.systemRole === "chief_of_staff";
+  const [blocks, setBlocks] = useState<Block[]>(() => parseBlocks(draft.instructions));
+  // The text the blocks currently represent; when the draft changes elsewhere (restore, auto-improve), re-split it.
+  const [synced, setSynced] = useState(draft.instructions);
+  const [editingId, setEditingId] = useState<string | null>(null);
+
+  if (draft.instructions !== synced) {
+    setSynced(draft.instructions);
+    setBlocks(parseBlocks(draft.instructions));
+    setEditingId(null);
+  }
+
+  const commit = (next: Block[]) => {
+    const joined = joinBlocks(next);
+    setBlocks(next);
+    setSynced(joined);
+    setField("instructions", joined);
+  };
+
+  const length = joinBlocks(blocks).length;
+  const update = (id: string, text: string) => commit(blocks.map((b) => (b.id === id ? { ...b, text } : b)));
+  const remove = (id: string) => commit(blocks.filter((b) => b.id !== id));
+  const move = (index: number, dir: -1 | 1) => {
+    const next = [...blocks];
+    [next[index], next[index + dir]] = [next[index + dir], next[index]];
+    commit(next);
+  };
+  const add = () => {
+    const block = { id: newBlockId(), text: "" };
+    setBlocks([...blocks, block]);
+    setEditingId(block.id);
+  };
+
+  return (
+    <div className="space-y-4">
+      {isCos && (
+        <div className="rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">Built-in Chief of Staff:</span> Core GrowthAgents knowledge is protected automatically so your Chief of Staff always stays reliable. You can add personal preferences below.
+        </div>
+      )}
+      <p className="text-sm text-muted-foreground">
+        Each block is a section. Click a block to edit it; markdown supports headings, bold and lists.
+      </p>
+
+      <div className="space-y-3">
+        {blocks.map((block, i) => (
+          <InstructionBlock
+            key={block.id}
+            text={block.text}
+            editing={editingId === block.id}
+            // Leaves room for the other blocks so the total never passes the limit.
+            maxLength={LIMIT - (length - block.text.length)}
+            isFirst={i === 0}
+            isLast={i === blocks.length - 1}
+            onChange={(text) => update(block.id, text)}
+            onToggleEdit={() => setEditingId(editingId === block.id ? null : block.id)}
+            onMove={(dir) => move(i, dir)}
+            onDelete={() => remove(block.id)}
+          />
+        ))}
+        <Button type="button" variant="secondary" className="w-full cursor-pointer" onClick={add}>
+          <Plus className="size-4" /> Add block
+        </Button>
+      </div>
+
+      <div className="flex items-center justify-between border-t pt-3 text-sm text-muted-foreground">
+        <span>{blocks.length} {blocks.length === 1 ? "block" : "blocks"}</span>
+        <span className={cn("tabular-nums", length >= LIMIT && "text-destructive")}>
+          {length.toLocaleString()} / {LIMIT.toLocaleString()} characters
+        </span>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,1081 @@
+import { ConvexError, v } from "convex/values";
+import { internalMutation, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { requireAgentAccess, requireEditorRole, requireMember, requireRoomAccess } from "./lib/auth";
+import { dispatchRuns } from "./lib/room_orchestrator";
+import { cleanPageContext } from "./lib/page_context";
+import { PROJECT_LIMITS } from "./lib/project_context";
+import { ROOM_LIMITS } from "./lib/room_limits";
+import { parseMentions } from "./lib/room_prompt";
+import { cleanText } from "./lib/validation";
+import { pageContext } from "./schema/page_context";
+import { projectOwnerType, projectStage } from "./schema/rooms";
+
+async function cleanLinkedSops(
+  ctx: QueryCtx,
+  workspaceId: Id<"workspaces">,
+  ids: Id<"sops">[] | undefined,
+): Promise<Id<"sops">[] | undefined> {
+  if (ids === undefined) return undefined;
+  const unique = [...new Set(ids)].slice(0, PROJECT_LIMITS.maxLinkedSops);
+  for (const id of unique) {
+    const sop = await ctx.db.get("sops", id);
+    if (!sop || sop.workspaceId !== workspaceId) {
+      throw new ConvexError({ code: "BAD_REQUEST", message: "SOPs must belong to this company" });
+    }
+  }
+  return unique;
+}
+
+/** Participants must be unique agents of the room's own workspace. */
+async function cleanParticipants(
+  ctx: QueryCtx,
+  workspaceId: Id<"workspaces">,
+  ids: Id<"agents">[],
+): Promise<Id<"agents">[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0 || unique.length > ROOM_LIMITS.maxParticipants) {
+    throw new ConvexError({
+      code: "BAD_REQUEST",
+      message: `Pick between 1 and ${ROOM_LIMITS.maxParticipants} agents`,
+    });
+  }
+  for (const id of unique) {
+    const agent = await requireAgentAccess(ctx, id);
+    if (agent.workspaceId !== workspaceId) {
+      throw new ConvexError({ code: "BAD_REQUEST", message: "Agents must belong to this workspace" });
+    }
+  }
+  return unique;
+}
+
+export const list = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const allRooms = await ctx.db
+      .query("rooms")
+      .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
+      .order("desc")
+      .take(ROOM_LIMITS.roomsListed);
+    const rooms = allRooms.filter((r) => r.roomKind !== "meeting");
+    return await Promise.all(
+      rooms.map(async (r) => {
+        const [docs, memories] = await Promise.all([
+          ctx.db
+            .query("projectDocs")
+            .withIndex("by_room", (q) => q.eq("roomId", r._id))
+            .take(PROJECT_LIMITS.maxDocs),
+          ctx.db
+            .query("projectMemories")
+            .withIndex("by_room", (q) => q.eq("roomId", r._id))
+            .take(PROJECT_LIMITS.maxMemories),
+        ]);
+        return {
+          ...r,
+          description: r.description ?? "",
+          ownerType: r.ownerType ?? ("client" as const),
+          department: r.department ?? "",
+          status: r.status ?? ("active" as const),
+          hasBrief: Boolean(r.briefCanvasItemId || r.briefThreadId || r.briefContent?.trim()),
+          docCount: docs.length,
+          memoryCount: memories.filter((m) => !m.supersededAt).length,
+        };
+      }),
+    );
+  },
+});
+
+export const get = query({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    const [agents, docs, memories, teamRows, sopRows] = await Promise.all([
+      Promise.all(room.participantAgentIds.map((id) => ctx.db.get("agents", id))),
+      ctx.db
+        .query("projectDocs")
+        .withIndex("by_room", (q) => q.eq("roomId", room._id))
+        .take(PROJECT_LIMITS.maxDocs),
+      ctx.db
+        .query("projectMemories")
+        .withIndex("by_room", (q) => q.eq("roomId", room._id))
+        .take(PROJECT_LIMITS.maxMemories),
+      Promise.all((room.participantTeamIds ?? []).map((id) => ctx.db.get("teamMembers", id))),
+      Promise.all((room.linkedSopIds ?? []).map((id) => ctx.db.get("sops", id))),
+    ]);
+    const validTeam = teamRows.filter((t): t is Doc<"teamMembers"> => t !== null);
+    const validSops = sopRows.filter((s): s is Doc<"sops"> => s !== null);
+    return {
+      ...room,
+      description: room.description ?? "",
+      ownerType: room.ownerType ?? ("client" as const),
+      department: room.department ?? "",
+      clientName: room.clientName ?? "",
+      primaryContact: room.primaryContact ?? "",
+      stage: room.stage,
+      linkedSopIds: validSops.map((s) => s._id),
+      linkedSops: validSops.map((s) => ({
+        _id: s._id,
+        title: s.title,
+        department: s.department,
+        status: s.status,
+      })),
+      status: room.status ?? ("active" as const),
+      hasBrief: Boolean(room.briefCanvasItemId || room.briefThreadId || room.briefContent?.trim()),
+      briefCanvasItemId: room.briefCanvasItemId ?? null,
+      briefThreadId: room.briefThreadId ?? null,
+      participantTeamIds: validTeam.map((t) => t._id),
+      teamParticipants: validTeam.map((t) => ({ _id: t._id, name: t.name, title: t.title })),
+      docCount: docs.length,
+      memoryCount: memories.filter((m) => !m.supersededAt).length,
+      participants: agents
+        .filter((a): a is Doc<"agents"> => a !== null)
+        .map((a) => ({
+          _id: a._id,
+          name: a.name,
+          color: a.color,
+          description: a.description,
+          enabled: a.enabled,
+          systemRole: a.systemRole ?? null,
+        })),
+    };
+  },
+});
+
+export const create = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    name: v.string(),
+    description: v.optional(v.string()),
+    ownerType: v.optional(projectOwnerType),
+    department: v.optional(v.string()),
+    clientName: v.optional(v.string()),
+    primaryContact: v.optional(v.string()),
+    stage: v.optional(projectStage),
+    linkedSopIds: v.optional(v.array(v.id("sops"))),
+    agenda: v.optional(v.string()),
+    participantsNote: v.optional(v.string()),
+    groundingPrompt: v.optional(v.string()),
+    facilitatorMode: v.optional(v.boolean()),
+    participantAgentIds: v.array(v.id("agents")),
+  },
+  handler: async (ctx, args): Promise<Id<"rooms">> => {
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
+    const name = cleanText(args.name, "Project name", { min: 1, max: ROOM_LIMITS.nameLength });
+    const description = args.description?.trim().slice(0, PROJECT_LIMITS.briefLength) || undefined;
+    const ownerType = args.ownerType ?? "client";
+    const department =
+      ownerType === "internal"
+        ? args.department?.trim().slice(0, PROJECT_LIMITS.department) || undefined
+        : undefined;
+    const clientName = args.clientName?.trim().slice(0, PROJECT_LIMITS.clientName) || undefined;
+    const primaryContact = args.primaryContact?.trim().slice(0, PROJECT_LIMITS.primaryContact) || undefined;
+    const linkedSopIds = await cleanLinkedSops(ctx, args.workspaceId, args.linkedSopIds);
+    const participantAgentIds = await cleanParticipants(ctx, args.workspaceId, args.participantAgentIds);
+    return await ctx.db.insert("rooms", {
+      workspaceId: args.workspaceId,
+      name,
+      description,
+      ownerType,
+      department,
+      clientName,
+      primaryContact,
+      stage: args.stage,
+      linkedSopIds,
+      status: "active",
+      participantAgentIds,
+      createdBy: user._id,
+      lastMessageAt: new Date().toISOString(),
+    });
+  },
+});
+
+export const update = mutation({
+  args: {
+    roomId: v.id("rooms"),
+    name: v.string(),
+    description: v.optional(v.string()),
+    ownerType: v.optional(projectOwnerType),
+    department: v.optional(v.string()),
+    clientName: v.optional(v.string()),
+    primaryContact: v.optional(v.string()),
+    stage: v.optional(projectStage),
+    linkedSopIds: v.optional(v.array(v.id("sops"))),
+    agenda: v.optional(v.string()),
+    participantsNote: v.optional(v.string()),
+    groundingPrompt: v.optional(v.string()),
+    facilitatorMode: v.optional(v.boolean()),
+    participantAgentIds: v.array(v.id("agents")),
+    participantTeamIds: v.optional(v.array(v.id("teamMembers"))),
+  },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    if (room.status === "archived") {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "This project is archived. Restore it before editing.",
+      });
+    }
+    const name = cleanText(args.name, "Project name", { min: 1, max: ROOM_LIMITS.nameLength });
+    const description = args.description?.trim().slice(0, PROJECT_LIMITS.briefLength) || undefined;
+    const ownerType = args.ownerType !== undefined ? args.ownerType : (room.ownerType ?? "client");
+    const department =
+      ownerType === "internal"
+        ? args.department !== undefined
+          ? args.department.trim().slice(0, PROJECT_LIMITS.department) || undefined
+          : room.department
+        : undefined;
+    const clientName =
+      args.clientName !== undefined
+        ? args.clientName.trim().slice(0, PROJECT_LIMITS.clientName) || undefined
+        : room.clientName;
+    const primaryContact =
+      args.primaryContact !== undefined
+        ? args.primaryContact.trim().slice(0, PROJECT_LIMITS.primaryContact) || undefined
+        : room.primaryContact;
+    const stage = args.stage !== undefined ? args.stage : room.stage;
+    const linkedSopIds =
+      args.linkedSopIds !== undefined
+        ? await cleanLinkedSops(ctx, room.workspaceId, args.linkedSopIds)
+        : room.linkedSopIds;
+    const participantAgentIds = await cleanParticipants(ctx, room.workspaceId, args.participantAgentIds);
+    let participantTeamIds = room.participantTeamIds;
+    if (args.participantTeamIds !== undefined) {
+      const uniqueTeam = [...new Set(args.participantTeamIds)];
+      for (const tid of uniqueTeam) {
+        const tm = await ctx.db.get("teamMembers", tid);
+        if (!tm || tm.workspaceId !== room.workspaceId) {
+          throw new ConvexError({ code: "BAD_REQUEST", message: "Team members must belong to this workspace" });
+        }
+      }
+      participantTeamIds = uniqueTeam;
+    }
+    await ctx.db.patch("rooms", room._id, {
+      name,
+      description,
+      ownerType,
+      department,
+      clientName,
+      primaryContact,
+      stage,
+      linkedSopIds,
+      ...(args.agenda !== undefined ? { agenda: args.agenda.trim() || undefined } : {}),
+      ...(args.participantsNote !== undefined ? { participantsNote: args.participantsNote.trim() || undefined } : {}),
+      ...(args.groundingPrompt !== undefined ? { groundingPrompt: args.groundingPrompt.trim() || undefined } : {}),
+      ...(args.facilitatorMode !== undefined ? { facilitatorMode: args.facilitatorMode } : {}),
+      participantAgentIds,
+      participantTeamIds,
+    });
+    return null;
+  },
+});
+
+export const setArchived = mutation({
+  args: { roomId: v.id("rooms"), archived: v.boolean() },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    await ctx.db.patch("rooms", room._id, {
+      status: args.archived ? "archived" : "active",
+      archivedAt: args.archived ? new Date().toISOString() : undefined,
+    });
+    return null;
+  },
+});
+
+export const clearMessages = mutation({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    if (room.status === "archived") {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "This project is archived. Restore it before clearing chat history.",
+      });
+    }
+    const [messages, runs] = await Promise.all([
+      ctx.db
+        .query("roomMessages")
+        .withIndex("by_room", (q) => q.eq("roomId", room._id))
+        .take(ROOM_LIMITS.purgeBatch),
+      ctx.db
+        .query("roomRuns")
+        .withIndex("by_room_and_created", (q) => q.eq("roomId", room._id))
+        .take(ROOM_LIMITS.purgeBatch),
+    ]);
+    await Promise.all([
+      ...messages.map((m) => ctx.db.delete("roomMessages", m._id)),
+      ...runs.map((r) => ctx.db.delete("roomRuns", r._id)),
+    ]);
+    if (messages.length === ROOM_LIMITS.purgeBatch || runs.length === ROOM_LIMITS.purgeBatch) {
+      await ctx.scheduler.runAfter(0, internal.rooms.purgeMessagesOnly, { roomId: room._id });
+    }
+    return null;
+  },
+});
+
+export const purgeMessagesOnly = internalMutation({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args): Promise<null> => {
+    const [messages, runs] = await Promise.all([
+      ctx.db
+        .query("roomMessages")
+        .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+        .take(ROOM_LIMITS.purgeBatch),
+      ctx.db
+        .query("roomRuns")
+        .withIndex("by_room_and_created", (q) => q.eq("roomId", args.roomId))
+        .take(ROOM_LIMITS.purgeBatch),
+    ]);
+    await Promise.all([
+      ...messages.map((m) => ctx.db.delete("roomMessages", m._id)),
+      ...runs.map((r) => ctx.db.delete("roomRuns", r._id)),
+    ]);
+    if (messages.length === ROOM_LIMITS.purgeBatch || runs.length === ROOM_LIMITS.purgeBatch) {
+      await ctx.scheduler.runAfter(0, internal.rooms.purgeMessagesOnly, args);
+    }
+    return null;
+  },
+});
+
+export const remove = mutation({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    await ctx.db.delete("rooms", room._id);
+    // Messages, run rows, docs, chunks, and memories can outnumber one transaction, so clear in batches.
+    await ctx.scheduler.runAfter(0, internal.rooms.purge, { roomId: room._id });
+    return null;
+  },
+});
+
+export const purge = internalMutation({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args): Promise<null> => {
+    const [messages, runs, docs, chunks, memories, threads, canvasItems, promotions, discoveries] =
+      await Promise.all([
+        ctx.db
+          .query("roomMessages")
+          .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
+          .query("roomRuns")
+          .withIndex("by_room_and_created", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
+          .query("projectDocs")
+          .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
+          .query("projectDocChunks")
+          .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
+          .query("projectMemories")
+          .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
+          .query("projectThreads")
+          .withIndex("by_room_and_last_message", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
+          .query("projectCanvasItems")
+          .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
+          .query("companyPromotionRequests")
+          .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
+          .query("discoverySessions")
+          .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+      ]);
+    await Promise.all([
+      ...messages.map((m) => ctx.db.delete("roomMessages", m._id)),
+      ...runs.map((r) => ctx.db.delete("roomRuns", r._id)),
+      ...docs.map((d) => ctx.db.delete("projectDocs", d._id)),
+      ...chunks.map((c) => ctx.db.delete("projectDocChunks", c._id)),
+      ...memories.map((mem) => ctx.db.delete("projectMemories", mem._id)),
+      ...threads.map((th) => ctx.db.delete("projectThreads", th._id)),
+      ...canvasItems.map((ci) => ctx.db.delete("projectCanvasItems", ci._id)),
+      ...promotions.map((pr) => ctx.db.delete("companyPromotionRequests", pr._id)),
+      ...discoveries.map((ds) => ctx.db.delete("discoverySessions", ds._id)),
+    ]);
+    if (
+      messages.length === ROOM_LIMITS.purgeBatch ||
+      runs.length === ROOM_LIMITS.purgeBatch ||
+      docs.length === ROOM_LIMITS.purgeBatch ||
+      chunks.length === ROOM_LIMITS.purgeBatch ||
+      memories.length === ROOM_LIMITS.purgeBatch ||
+      threads.length === ROOM_LIMITS.purgeBatch ||
+      canvasItems.length === ROOM_LIMITS.purgeBatch ||
+      promotions.length === ROOM_LIMITS.purgeBatch ||
+      discoveries.length === ROOM_LIMITS.purgeBatch
+    ) {
+      await ctx.scheduler.runAfter(0, internal.rooms.purge, args);
+    }
+    return null;
+  },
+});
+
+export const purgeAllRoomsInWorkspace = internalMutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    const rooms = await ctx.db
+      .query("rooms")
+      .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(200);
+    for (const room of rooms) {
+      await ctx.db.delete("rooms", room._id);
+      await ctx.scheduler.runAfter(0, internal.rooms.purge, { roomId: room._id });
+    }
+    return { deletedRooms: rooms.length };
+  },
+});
+
+/** Drops a deleted agent from every room in its workspace so no room points at a missing agent. */
+export async function removeAgentFromRooms(
+  ctx: MutationCtx,
+  workspaceId: Id<"workspaces">,
+  agentId: Id<"agents">,
+): Promise<void> {
+  const rooms = await ctx.db
+    .query("rooms")
+    .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", workspaceId))
+    .take(ROOM_LIMITS.roomsListed);
+  for (const room of rooms) {
+    if (!room.participantAgentIds.includes(agentId)) continue;
+    await ctx.db.patch("rooms", room._id, {
+      participantAgentIds: room.participantAgentIds.filter((id) => id !== agentId),
+    });
+  }
+}
+
+export const listMessages = query({
+  args: { roomId: v.id("rooms"), threadId: v.optional(v.id("projectThreads")) },
+  handler: async (ctx, args) => {
+    await requireRoomAccess(ctx, args.roomId);
+    const latest = await ctx.db
+      .query("roomMessages")
+      .withIndex("by_room_and_thread", (q) =>
+        q.eq("roomId", args.roomId).eq("threadId", args.threadId),
+      )
+      .order("desc")
+      .take(ROOM_LIMITS.messagesListed);
+    const agentIds = [
+      ...new Set(latest.flatMap((m) => (m.sender.type === "agent" ? [m.sender.agentId] : []))),
+    ];
+    const agents = new Map(
+      (await Promise.all(agentIds.map((id) => ctx.db.get("agents", id))))
+        .filter((a): a is Doc<"agents"> => a !== null)
+        .map((a) => [a._id, a]),
+    );
+    return latest
+      .filter((m) => m.status !== "skipped")
+      .reverse()
+      .map((m) => {
+        const agent = m.sender.type === "agent" ? agents.get(m.sender.agentId) : undefined;
+        const senderName =
+          m.sender.type === "user" ? m.sender.name : m.sender.type === "agent" ? (agent?.name ?? "Removed agent") : "GrowthAgents";
+        return {
+          _id: m._id,
+          _creationTime: m._creationTime,
+          senderType: m.sender.type,
+          senderName,
+          senderColor: agent?.color ?? "vermilion",
+          content: m.content,
+          status: m.status,
+          error: m.error,
+          depth: m.depth,
+          mentionedAgentIds: m.mentionedAgentIds,
+          trace: m.trace,
+        };
+      });
+  },
+});
+
+/** A person posts a message. @mentioned agents run; with no mention, every agent hears it and may stay silent. */
+export const send = mutation({
+  args: {
+    roomId: v.id("rooms"),
+    threadId: v.optional(v.id("projectThreads")),
+    content: v.string(),
+    pageContext: v.optional(pageContext),
+    activeCanvasItemId: v.optional(v.id("projectCanvasItems")),
+    userEditedCanvas: v.optional(v.boolean()),
+    imageDataUrl: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const { room, user } = await requireRoomAccess(ctx, args.roomId);
+    if (room.status === "archived") {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "This project is archived. Restore it to continue chatting.",
+      });
+    }
+    if (args.threadId) {
+      const thread = await ctx.db.get("projectThreads", args.threadId);
+      if (!thread || thread.roomId !== room._id) {
+        throw new ConvexError({ code: "NOT_FOUND", message: "Chat thread not found" });
+      }
+      if (thread.status === "archived") {
+        throw new ConvexError({
+          code: "BAD_REQUEST",
+          message: "This chat is archived. Restore it to continue chatting.",
+        });
+      }
+    }
+    const content = cleanText(args.content, "Message", { min: 1, max: ROOM_LIMITS.messageLength });
+    const pageCtx = cleanPageContext(args.pageContext);
+    const rawImage = args.imageDataUrl?.trim();
+    const safeImageDataUrl =
+      rawImage && rawImage.startsWith("data:image/") && rawImage.length <= 600_000
+        ? rawImage
+        : undefined;
+    const participants = (
+      await Promise.all(room.participantAgentIds.map((id) => ctx.db.get("agents", id)))
+    ).filter((a): a is Doc<"agents"> => a !== null);
+    const mentioned = parseMentions(
+      content,
+      participants.map((a) => ({ id: a._id, name: a.name })),
+    ) as Id<"agents">[];
+
+    const now = new Date().toISOString();
+    const messageId = await ctx.db.insert("roomMessages", {
+      roomId: room._id,
+      threadId: args.threadId,
+      sender: { type: "user", userId: user._id, name: user.name ?? user.email ?? "Someone" },
+      content,
+      mentionedAgentIds: mentioned,
+      status: "done",
+      depth: 0,
+    });
+    await ctx.db.patch("rooms", room._id, {
+      lastMessageAt: now,
+      ...(args.activeCanvasItemId ? { lastActiveCanvasItemId: args.activeCanvasItemId } : {}),
+    });
+    if (args.activeCanvasItemId) {
+      const activeCanvas = await ctx.db.get("projectCanvasItems", args.activeCanvasItemId);
+      if (activeCanvas && activeCanvas.roomId === room._id) {
+        await ctx.db.patch("projectCanvasItems", activeCanvas._id, {
+          lastThreadId: args.threadId,
+        });
+      }
+    }
+    if (args.threadId) {
+      const thread = await ctx.db.get("projectThreads", args.threadId);
+      if (thread) {
+        const cleanedSnippet = content
+          .replace(/^\[Selected excerpt from "[^"]*":[\s\S]*?\]\s*/i, "")
+          .replace(/@[a-z0-9_-]+/gi, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        const shouldSetTemp = thread.title === "New chat" && thread.titleSource !== "manual";
+        const autoTitle = shouldSetTemp
+          ? cleanedSnippet.slice(0, 48).trim() || "New chat"
+          : thread.title;
+        await ctx.db.patch("projectThreads", thread._id, {
+          title: autoTitle,
+          ...(shouldSetTemp ? { titleSource: "auto" as const } : {}),
+          lastMessageAt: now,
+        });
+      }
+    }
+    const parent = await ctx.db.get("roomMessages", messageId);
+    if (!parent) throw new ConvexError({ code: "NOT_FOUND", message: "Message not found" });
+
+    let targetAgentIds: Id<"agents">[] = mentioned;
+    if (targetAgentIds.length === 0) {
+      // No @mention: default to Chief of Staff if present, otherwise route to the last answering agent or first enabled participant.
+      const cos = participants.find((a) => a.systemRole === "chief_of_staff" && a.enabled);
+      if (cos) {
+        targetAgentIds = [cos._id];
+      } else {
+        const participantIds = new Set(participants.filter((a) => a.enabled).map((a) => a._id));
+        const recent = await ctx.db
+          .query("roomMessages")
+          .withIndex("by_room_and_thread", (q) =>
+            q.eq("roomId", room._id).eq("threadId", args.threadId),
+          )
+          .order("desc")
+          .take(30);
+        const lastAgentMsg = recent.find(
+          (m) =>
+            m.sender.type === "agent" &&
+            (m.status === "done" || m.status === "stopped") &&
+            participantIds.has(m.sender.agentId),
+        );
+        if (lastAgentMsg && lastAgentMsg.sender.type === "agent") {
+          targetAgentIds = [lastAgentMsg.sender.agentId];
+        } else {
+          const fallback = participants.find((a) => a.enabled) ?? participants[0];
+          targetAgentIds = fallback ? [fallback._id] : [];
+        }
+      }
+    }
+
+    await dispatchRuns(ctx, {
+      room,
+      parent,
+      targetAgentIds,
+      pageContext: pageCtx,
+      activeCanvasItemId: args.activeCanvasItemId,
+      userEditedCanvas: args.userEditedCanvas,
+      imageDataUrl: safeImageDataUrl,
+    });
+    return null;
+  },
+});
+
+export const stop = mutation({
+  args: { messageId: v.id("roomMessages") },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) throw new ConvexError({ code: "NOT_FOUND", message: "Message not found" });
+    await requireRoomAccess(ctx, message.roomId);
+    if (message.status === "pending" || message.status === "streaming") {
+      await ctx.db.patch("roomMessages", message._id, { status: "stopped" });
+    }
+    return null;
+  },
+});
+
+export const inviteParticipant = mutation({
+  args: {
+    roomId: v.id("rooms"),
+    participantType: v.union(v.literal("user"), v.literal("agent")),
+    userId: v.optional(v.id("users")),
+    agentId: v.optional(v.id("agents")),
+  },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    if (args.participantType === "user" && args.userId) {
+      const current = room.participantUserIds ?? [];
+      if (!current.includes(args.userId)) {
+        await ctx.db.patch("rooms", room._id, { participantUserIds: [...current, args.userId] });
+      }
+    } else if (args.participantType === "agent" && args.agentId) {
+      if (!room.participantAgentIds.includes(args.agentId)) {
+        await ctx.db.patch("rooms", room._id, {
+          participantAgentIds: [...room.participantAgentIds, args.agentId],
+        });
+      }
+    }
+  },
+});
+
+export const dismissParticipant = mutation({
+  args: {
+    roomId: v.id("rooms"),
+    participantType: v.union(v.literal("user"), v.literal("agent")),
+    userId: v.optional(v.id("users")),
+    agentId: v.optional(v.id("agents")),
+  },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    if (args.participantType === "user" && args.userId) {
+      const current = room.participantUserIds ?? [];
+      await ctx.db.patch("rooms", room._id, {
+        participantUserIds: current.filter((id) => id !== args.userId),
+      });
+    } else if (args.participantType === "agent" && args.agentId) {
+      await ctx.db.patch("rooms", room._id, {
+        participantAgentIds: room.participantAgentIds.filter((id) => id !== args.agentId),
+      });
+    }
+  },
+});
+
+export const setCurrentPresenter = mutation({
+  args: {
+    roomId: v.id("rooms"),
+    takeFloor: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const { room, user } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    const name = user.name?.trim() || user.email || "Teammate";
+    await ctx.db.patch("rooms", room._id, {
+      currentPresenter:
+        args.takeFloor === false ? undefined : { type: "user", userId: user._id, name },
+    });
+  },
+});
+
+export const ensureMeetingRoom = mutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
+    const rooms = await ctx.db
+      .query("rooms")
+      .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
+      .collect();
+    const existing = rooms.find((r) => r.roomKind === "meeting");
+    if (existing) {
+      const currentUsers = existing.participantUserIds ?? [];
+      if (!currentUsers.includes(user._id)) {
+        await ctx.db.patch("rooms", existing._id, {
+          participantUserIds: [...currentUsers, user._id],
+        });
+      }
+      const items = await ctx.db
+        .query("projectCanvasItems")
+        .withIndex("by_room", (q) => q.eq("roomId", existing._id))
+        .take(1);
+      if (items.length === 0) {
+        const boardId = await ctx.db.insert("projectCanvasItems", {
+          roomId: existing._id,
+          workspaceId: args.workspaceId,
+          kind: "board",
+          title: "Interactive Screen",
+          content: "",
+          updatedAt: new Date().toISOString(),
+          updatedBy: "user",
+        });
+        await ctx.db.patch("rooms", existing._id, { lastActiveCanvasItemId: boardId });
+      }
+      return existing._id;
+    }
+
+    const agents = await ctx.db
+      .query("agents")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .collect();
+    const defaultAgent = agents.find((a) => a.systemRole === "chief_of_staff") ?? agents[0];
+    const nowIso = new Date().toISOString();
+
+    const roomId = await ctx.db.insert("rooms", {
+      workspaceId: args.workspaceId,
+      roomKind: "meeting",
+      name: "Meeting Room",
+      ownerType: "internal",
+      facilitatorMode: false,
+      participantAgentIds: defaultAgent ? [defaultAgent._id] : [],
+      participantUserIds: [user._id],
+      createdBy: user._id,
+      lastMessageAt: nowIso,
+    });
+
+    const boardId = await ctx.db.insert("projectCanvasItems", {
+      roomId,
+      workspaceId: args.workspaceId,
+      kind: "board",
+      title: "Interactive Screen",
+      content: "",
+      updatedAt: nowIso,
+      updatedBy: "user",
+    });
+    await ctx.db.patch("rooms", roomId, { lastActiveCanvasItemId: boardId });
+    return roomId;
+  },
+});
+
+async function wipeRoomContents(ctx: MutationCtx, roomId: Id<"rooms">) {
+  const [messages, runs, docs, chunks, memories, threads, canvasItems, proposals, boardBlocks] =
+    await Promise.all([
+      ctx.db.query("roomMessages").withIndex("by_room", (q) => q.eq("roomId", roomId)).collect(),
+      ctx.db.query("roomRuns").withIndex("by_room_and_created", (q) => q.eq("roomId", roomId)).collect(),
+      ctx.db.query("projectDocs").withIndex("by_room", (q) => q.eq("roomId", roomId)).collect(),
+      ctx.db.query("projectDocChunks").withIndex("by_room", (q) => q.eq("roomId", roomId)).collect(),
+      ctx.db.query("projectMemories").withIndex("by_room", (q) => q.eq("roomId", roomId)).collect(),
+      ctx.db.query("projectThreads").withIndex("by_room_and_last_message", (q) => q.eq("roomId", roomId)).collect(),
+      ctx.db.query("projectCanvasItems").withIndex("by_room", (q) => q.eq("roomId", roomId)).collect(),
+      ctx.db.query("canvasProposals").withIndex("by_room", (q) => q.eq("roomId", roomId)).collect(),
+      ctx.db
+        .query("projectBoardBlocks")
+        .withIndex("by_canvas_item")
+        .filter((q) => q.eq(q.field("roomId"), roomId))
+        .collect(),
+    ]);
+
+  for (const b of boardBlocks) {
+    if (b.fileStorageId) await ctx.storage.delete(b.fileStorageId).catch(() => {});
+    await ctx.db.delete("projectBoardBlocks", b._id);
+  }
+  for (const d of docs) {
+    if (d.storageId) await ctx.storage.delete(d.storageId).catch(() => {});
+    await ctx.db.delete("projectDocs", d._id);
+  }
+  for (const c of chunks) await ctx.db.delete("projectDocChunks", c._id);
+  for (const m of memories) await ctx.db.delete("projectMemories", m._id);
+  for (const p of proposals) await ctx.db.delete("canvasProposals", p._id);
+  for (const c of canvasItems) await ctx.db.delete("projectCanvasItems", c._id);
+  for (const t of threads) await ctx.db.delete("projectThreads", t._id);
+  for (const r of runs) await ctx.db.delete("roomRuns", r._id);
+  for (const msg of messages) await ctx.db.delete("roomMessages", msg._id);
+}
+
+export const resetMeetingRoom = mutation({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args) => {
+    const { room, user } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+
+    const [boardBlocks, messages] = await Promise.all([
+      ctx.db
+        .query("projectBoardBlocks")
+        .withIndex("by_canvas_item")
+        .filter((q) => q.eq(q.field("roomId"), room._id))
+        .collect(),
+      ctx.db.query("roomMessages").withIndex("by_room", (q) => q.eq("roomId", room._id)).collect(),
+    ]);
+
+    const hasContent =
+      boardBlocks.length > 0 ||
+      messages.some((m) => m.sender.type !== "system" && m.content.trim().length > 0) ||
+      Boolean(room.notesMarkdown?.trim());
+
+    if (hasContent) {
+      const names = new Set<string>();
+      for (const b of boardBlocks) names.add(b.presenter.name);
+      for (const m of messages) {
+        if (m.sender.type === "user") names.add(m.sender.name);
+      }
+      const blockExcerpt = boardBlocks
+        .slice(0, 6)
+        .map((b) => `• [${b.presenter.name}] ${b.title}: ${b.content.replace(/\s+/g, " ").slice(0, 140)}`)
+        .join("\n");
+      const chatExcerpt = messages
+        .filter((m) => m.sender.type !== "system" && m.content.trim())
+        .slice(-4)
+        .map((m) => `${m.sender.type === "user" ? m.sender.name : "Agent"}: ${m.content.replace(/\s+/g, " ").slice(0, 120)}`)
+        .join("\n");
+
+      await ctx.db.insert("meetingVault", {
+        workspaceId: room.workspaceId,
+        title: room.name || "Meeting Room",
+        groundingPrompt: room.groundingPrompt ?? "",
+        notesMarkdown: room.notesMarkdown ?? "",
+        excerptSummary: [blockExcerpt, chatExcerpt].filter(Boolean).join("\n\n") || "Session archived",
+        participantNames: [...names],
+        blockCount: boardBlocks.length,
+        messageCount: messages.filter((m) => m.sender.type !== "system").length,
+        archivedAt: Date.now(),
+        archivedBy: user._id,
+      });
+    }
+
+    await wipeRoomContents(ctx, room._id);
+
+    const nowIso = new Date().toISOString();
+    const freshBoardId = await ctx.db.insert("projectCanvasItems", {
+      roomId: room._id,
+      workspaceId: room.workspaceId,
+      kind: "board",
+      title: "Interactive Screen",
+      content: "",
+      updatedAt: nowIso,
+      updatedBy: "user",
+    });
+
+    await ctx.db.patch("rooms", room._id, {
+      agenda: undefined,
+      participantsNote: undefined,
+      groundingPrompt: undefined,
+      notesMarkdown: undefined,
+      notesUpdatedAt: undefined,
+      currentPresenter: undefined,
+      lastActiveCanvasItemId: freshBoardId,
+      lastMessageAt: nowIso,
+    });
+  },
+});
+
+export const convertToProject = mutation({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args): Promise<Id<"rooms">> => {
+    const { room, user } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+
+    const briefParts = [
+      room.agenda?.trim() ? `## Agenda & Goals\n${room.agenda.trim()}` : "",
+      room.groundingPrompt?.trim() ? `## Context / Grounding\n${room.groundingPrompt.trim()}` : "",
+      room.participantsNote?.trim() ? `## Stakeholders / Attendees\n${room.participantsNote.trim()}` : "",
+      room.description?.trim() ? room.description.trim() : "",
+    ].filter(Boolean);
+
+    const nowIso = new Date().toISOString();
+    const projectName =
+      room.name.trim() && room.name.trim().toLowerCase() !== "meeting room"
+        ? room.name.trim()
+        : `Project from Meeting (${new Date().toLocaleDateString()})`;
+
+    const newRoomId = await ctx.db.insert("rooms", {
+      workspaceId: room.workspaceId,
+      roomKind: "project",
+      name: projectName,
+      description: briefParts.join("\n\n") || undefined,
+      ownerType: "client",
+      status: "active",
+      participantAgentIds: room.participantAgentIds,
+      participantUserIds: room.participantUserIds,
+      createdBy: user._id,
+      lastMessageAt: nowIso,
+    });
+
+    // Clone Canvas Items & Board Blocks
+    const canvasItems = await ctx.db
+      .query("projectCanvasItems")
+      .withIndex("by_room", (q) => q.eq("roomId", room._id))
+      .collect();
+    let firstNewCanvasId: Id<"projectCanvasItems"> | undefined;
+    for (const item of canvasItems) {
+      const newCanvasId = await ctx.db.insert("projectCanvasItems", {
+        roomId: newRoomId,
+        workspaceId: room.workspaceId,
+        kind: item.kind,
+        title: item.title,
+        content: item.content,
+        language: item.language,
+        url: item.url,
+        updatedAt: item.updatedAt,
+        updatedBy: item.updatedBy,
+        agentName: item.agentName,
+      });
+      if (!firstNewCanvasId) firstNewCanvasId = newCanvasId;
+
+      if (item.kind === "board") {
+        const blocks = await ctx.db
+          .query("projectBoardBlocks")
+          .withIndex("by_canvas_item", (q) => q.eq("canvasItemId", item._id))
+          .collect();
+        for (const b of blocks) {
+          await ctx.db.insert("projectBoardBlocks", {
+            roomId: newRoomId,
+            canvasItemId: newCanvasId,
+            workspaceId: room.workspaceId,
+            presenter: b.presenter,
+            title: b.title,
+            kind: b.kind,
+            content: b.content,
+            imageDataUrl: b.imageDataUrl,
+            fileMimeType: b.fileMimeType,
+            annotationsJson: b.annotationsJson,
+            createdAt: b.createdAt,
+          });
+        }
+      }
+    }
+
+    if (firstNewCanvasId) {
+      await ctx.db.patch("rooms", newRoomId, { lastActiveCanvasItemId: firstNewCanvasId });
+    }
+
+    // Clone Docs & Chunks
+    const docs = await ctx.db
+      .query("projectDocs")
+      .withIndex("by_room", (q) => q.eq("roomId", room._id))
+      .collect();
+    for (const d of docs) {
+      const newDocId = await ctx.db.insert("projectDocs", {
+        roomId: newRoomId,
+        workspaceId: room.workspaceId,
+        title: d.title,
+        sourceUrl: d.sourceUrl,
+        fileName: d.fileName,
+        mimeType: d.mimeType,
+        fileSize: d.fileSize,
+        summary: d.summary,
+        charCount: d.charCount,
+        chunkCount: d.chunkCount,
+      });
+      const chunks = await ctx.db
+        .query("projectDocChunks")
+        .withIndex("by_doc", (q) => q.eq("docId", d._id))
+        .collect();
+      for (const c of chunks) {
+        await ctx.db.insert("projectDocChunks", {
+          roomId: newRoomId,
+          docId: newDocId,
+          title: c.title,
+          text: c.text,
+        });
+      }
+    }
+
+    // Clone Memories
+    const memories = await ctx.db
+      .query("projectMemories")
+      .withIndex("by_room", (q) => q.eq("roomId", room._id))
+      .collect();
+    for (const m of memories) {
+      if (m.supersededAt) continue;
+      await ctx.db.insert("projectMemories", {
+        roomId: newRoomId,
+        workspaceId: room.workspaceId,
+        text: m.text,
+        kind: m.kind,
+      });
+    }
+
+    // Clone Threads & Messages
+    const threads = await ctx.db
+      .query("projectThreads")
+      .withIndex("by_room_and_last_message", (q) => q.eq("roomId", room._id))
+      .collect();
+    const threadMap = new Map<Id<"projectThreads">, Id<"projectThreads">>();
+    for (const t of threads) {
+      const newThreadId = await ctx.db.insert("projectThreads", {
+        roomId: newRoomId,
+        workspaceId: room.workspaceId,
+        title: t.title,
+        titleSource: t.titleSource,
+        status: t.status,
+        pinned: t.pinned,
+        createdBy: t.createdBy,
+        lastMessageAt: t.lastMessageAt,
+      });
+      threadMap.set(t._id, newThreadId);
+    }
+
+    const messages = await ctx.db
+      .query("roomMessages")
+      .withIndex("by_room", (q) => q.eq("roomId", room._id))
+      .collect();
+    for (const msg of messages) {
+      await ctx.db.insert("roomMessages", {
+        roomId: newRoomId,
+        threadId: msg.threadId ? threadMap.get(msg.threadId) : undefined,
+        sender: msg.sender,
+        content: msg.content,
+        mentionedAgentIds: msg.mentionedAgentIds,
+        status: msg.status,
+        error: msg.error,
+        depth: msg.depth,
+      });
+    }
+
+    // Reset Meeting Room clean for the next session
+    await wipeRoomContents(ctx, room._id);
+    const freshBoardId = await ctx.db.insert("projectCanvasItems", {
+      roomId: room._id,
+      workspaceId: room.workspaceId,
+      kind: "board",
+      title: "Interactive Screen",
+      content: "",
+      updatedAt: nowIso,
+      updatedBy: "user",
+    });
+    await ctx.db.patch("rooms", room._id, {
+      name: "Meeting Room",
+      agenda: undefined,
+      participantsNote: undefined,
+      groundingPrompt: undefined,
+      notesMarkdown: undefined,
+      notesUpdatedAt: undefined,
+      currentPresenter: undefined,
+      lastActiveCanvasItemId: freshBoardId,
+      lastMessageAt: nowIso,
+    });
+
+    return newRoomId;
+  },
+});

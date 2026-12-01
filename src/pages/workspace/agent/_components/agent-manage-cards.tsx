@@ -1,0 +1,127 @@
+import { useState } from "react";
+import { useMutation } from "convex/react";
+import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
+import { api } from "@/convex/_generated/api.js";
+import { Button } from "@/components/ui/button.tsx";
+import { Input } from "@/components/ui/input.tsx";
+import { Label } from "@/components/ui/label.tsx";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog.tsx";
+import { getErrorMessage } from "@/lib/errors.ts";
+import { useAgentDraft } from "../_lib/use-agent-draft.ts";
+import SectionCard from "./section-card.tsx";
+
+const MAX_NAME = 60;
+
+/** Name editing saves immediately (separate from the draft/publish flow). */
+export function AgentNameCard() {
+  const { agent } = useAgentDraft();
+  const rename = useMutation(api.agents.rename);
+  const [name, setName] = useState(agent.name);
+  const [saving, setSaving] = useState(false);
+  const trimmed = name.trim();
+  const changed = trimmed !== agent.name && trimmed.length > 0;
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await rename({ agentId: agent._id, name: trimmed });
+      toast.success("Agent renamed");
+    } catch (e) {
+      toast.error(getErrorMessage(e, "Could not rename the agent"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const isCos = agent.systemRole === "chief_of_staff";
+
+  return (
+    <SectionCard
+      title={isCos ? "Chief of Staff name" : "Agent name"}
+      hint={isCos ? "Give your Chief of Staff a personal name you like (for example: Agy, Mira, or Atlas)." : undefined}
+    >
+      <div className="space-y-2">
+        <Label htmlFor="agent-name">Name</Label>
+        <div className="flex gap-2">
+          <Input
+            id="agent-name"
+            maxLength={MAX_NAME}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && changed && handleSave()}
+          />
+          <Button onClick={handleSave} disabled={!changed || saving} className="cursor-pointer">
+            {saving ? "Saving..." : "Rename"}
+          </Button>
+        </div>
+      </div>
+    </SectionCard>
+  );
+}
+
+export function DeleteAgentCard() {
+  const { agent } = useAgentDraft();
+  const remove = useMutation(api.agents.remove);
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+
+  if (agent.systemRole === "chief_of_staff") {
+    return (
+      <SectionCard title="Built-in Chief of Staff">
+        <p className="text-sm text-muted-foreground">
+          Your Chief of Staff is built into this workspace to guide onboarding, Projects, and the Chrome Side Panel, so it cannot be deleted.
+        </p>
+      </SectionCard>
+    );
+  }
+
+  const handleDelete = async () => {
+    setBusy(true);
+    try {
+      await remove({ agentId: agent._id });
+      toast.success(`${agent.name} deleted`);
+      navigate(`/w/${agent.workspaceId}`);
+    } catch (e) {
+      toast.error(getErrorMessage(e, "Could not delete the agent"));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SectionCard title="Delete agent" className="border-destructive/40">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="min-w-0 flex-1 basis-56 text-sm text-muted-foreground">
+          Permanently removes this agent, its published versions, and its place in rooms and the org chart.
+        </p>
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button variant="destructive" className="cursor-pointer">Delete agent</Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete {agent.name}?</AlertDialogTitle>
+              <AlertDialogDescription>This cannot be undone.</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="cursor-pointer">Cancel</AlertDialogCancel>
+              <AlertDialogAction disabled={busy} onClick={handleDelete} className="cursor-pointer">
+                Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
+    </SectionCard>
+  );
+}

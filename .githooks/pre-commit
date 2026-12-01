@@ -1,0 +1,24 @@
+#!/bin/sh
+set -u
+
+# Lightweight pre-commit secret guard (fast, non-blocking for normal coding)
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --no-banner --redact || {
+    echo "[pre-commit] Blocked: gitleaks detected a potential secret in staged files."
+    exit 1
+  }
+  exit 0
+fi
+
+# Fallback: fast regex check on added lines in staged diff (excluding docs/skills/hooks)
+STAGED_DIFF=$(git diff --cached -U0 -- . ':!.githooks/*' ':!.agent/*' ':!docs/*' 2>/dev/null || true)
+if [ -n "$STAGED_DIFF" ]; then
+  if echo "$STAGED_DIFF" | grep -E '^\+.*(AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PGP) PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}|sk_live_[0-9a-zA-Z]{24,})' >/dev/null 2>&1; then
+    echo "[pre-commit] Blocked: potential hardcoded secret or private key detected in staged diff."
+    echo "             Move credentials to .env.local (gitignored) or a secret manager."
+    exit 1
+  fi
+fi
+
+exit 0

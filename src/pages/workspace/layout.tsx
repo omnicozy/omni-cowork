@@ -1,0 +1,162 @@
+import { useEffect, useRef } from "react";
+import { Outlet, useLocation, useParams } from "react-router-dom";
+import { Authenticated, AuthLoading, Unauthenticated, useMutation } from "convex/react";
+import { useAuthActions } from "@convex-dev/auth/react";
+import { api } from "@/convex/_generated/api.js";
+import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { Skeleton } from "@/components/ui/skeleton.tsx";
+import { SignInButton } from "@/components/ui/signin.tsx";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet.tsx";
+import BrandMark from "@/components/brand-mark.tsx";
+import { useMediaQuery } from "@/hooks/use-mobile.ts";
+import WorkspaceSidebar from "./_components/workspace-sidebar.tsx";
+import OnboardingAssistantPanel from "./_components/onboarding-assistant-panel.tsx";
+import ResizableRightPane from "./_components/resizable-right-pane.tsx";
+import { RightPaneProvider } from "./_lib/right-pane-context.tsx";
+import { useRightPane } from "./_lib/use-right-pane.ts";
+
+function WorkspaceShell() {
+  const { workspaceId, agentId, roomId } = useParams();
+  const location = useLocation();
+  const isMobileOrTablet = useMediaQuery("(max-width: 1023px)");
+  const rightPane = useRightPane();
+  const ensureChiefOfStaff = useMutation(api.agents.ensureChiefOfStaff);
+  const heartbeat = useMutation(api.meeting.heartbeat);
+  const ensuredWsRef = useRef<string | null>(null);
+  const isMeetingRoom = location.pathname.endsWith("/meeting");
+  const hasOwnRightPane = Boolean(agentId || roomId || isMeetingRoom);
+  const showGlobalAssistant = !hasOwnRightPane && Boolean(rightPane?.open);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    const wsId = workspaceId as Id<"workspaces">;
+    void heartbeat({ workspaceId: wsId }).catch(() => {});
+    const timer = window.setInterval(() => {
+      void heartbeat({ workspaceId: wsId }).catch(() => {});
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [workspaceId, heartbeat]);
+
+  useEffect(() => {
+    if (!workspaceId || ensuredWsRef.current === workspaceId) return;
+    ensuredWsRef.current = workspaceId;
+    void ensureChiefOfStaff({ workspaceId: workspaceId as Id<"workspaces"> }).catch(() => {
+      ensuredWsRef.current = null;
+    });
+  }, [workspaceId, ensureChiefOfStaff]);
+
+  return (
+    <SidebarProvider className="h-svh overflow-hidden">
+      <WorkspaceSidebar />
+      <SidebarInset className="min-w-0 overflow-hidden">
+        <div className="flex h-full min-h-0">
+          <div id="workspace-main-stage" className="min-w-0 flex-1 overflow-hidden">
+            <Outlet />
+          </div>
+          {!hasOwnRightPane && !isMobileOrTablet && showGlobalAssistant && (
+            <ResizableRightPane ariaLabel="Setup assistant">
+              <OnboardingAssistantPanel onClose={() => rightPane?.setOpen(false)} />
+            </ResizableRightPane>
+          )}
+        </div>
+        {!hasOwnRightPane && isMobileOrTablet && rightPane && (
+          <Sheet open={rightPane.open} onOpenChange={rightPane.setOpen}>
+            <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-md">
+              <SheetTitle className="sr-only">Setup Assistant</SheetTitle>
+              <SheetDescription className="sr-only">
+                Get help setting up your company, SOPs, rules, and agents.
+              </SheetDescription>
+              <OnboardingAssistantPanel />
+            </SheetContent>
+          </Sheet>
+        )}
+      </SidebarInset>
+    </SidebarProvider>
+  );
+}
+
+function DevQuickSignIn() {
+  const { signIn } = useAuthActions();
+  const handleQuick = async (email: string) => {
+    try {
+      const formData = new FormData();
+      formData.set("email", email);
+      formData.set("password", "RightAgent2026!");
+      formData.set("flow", "signIn");
+      await signIn("password", formData);
+    } catch {
+      try {
+        const formData = new FormData();
+        formData.set("email", email);
+        formData.set("password", "RightAgent2026!");
+        formData.set("flow", "signUp");
+        await signIn("password", formData);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  if (!import.meta.env.DEV) return null;
+
+  return (
+    <div className="flex flex-col items-center gap-2 pt-2">
+      <div className="flex items-center gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void handleQuick("admin@polarisconsulting.co.id")}
+          className="text-xs cursor-pointer border-primary/50 text-primary hover:bg-primary/10"
+        >
+          ⚡ Instant Sign In (Admin / Polaris)
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void handleQuick("papanyajenta@gmail.com")}
+          className="text-xs cursor-pointer border-primary/50 text-primary hover:bg-primary/10"
+        >
+          ⚡ Instant Sign In (Om Nico)
+        </Button>
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        Password in dev is <code className="rounded bg-muted px-1 py-0.5 font-mono">RightAgent2026!</code>
+      </p>
+    </div>
+  );
+}
+
+export default function WorkspaceLayout() {
+  return (
+    <>
+      <AuthLoading>
+        <div className="flex h-screen">
+          <Skeleton className="hidden h-full w-64 rounded-none md:block" />
+          <div className="flex-1 space-y-4 p-8">
+            <Skeleton className="h-8 w-48" />
+            <Skeleton className="h-40 w-full" />
+          </div>
+        </div>
+      </AuthLoading>
+      <Unauthenticated>
+        <div className="flex min-h-screen flex-col items-center justify-center gap-6 p-6 text-center">
+          <BrandMark />
+          <p className="text-muted-foreground">
+            Sign in to open your workspace.
+          </p>
+          <div className="flex flex-col items-center gap-3">
+            <SignInButton />
+            <DevQuickSignIn />
+          </div>
+        </div>
+      </Unauthenticated>
+      <Authenticated>
+        <RightPaneProvider>
+          <WorkspaceShell />
+        </RightPaneProvider>
+      </Authenticated>
+    </>
+  );
+}
