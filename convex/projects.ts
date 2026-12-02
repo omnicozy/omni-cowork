@@ -648,20 +648,20 @@ export const runCreateCanvasItem = internalMutation({
     const title = args.title.trim().slice(0, CANVAS_LIMITS.title) || "Agent Draft";
     const content = (args.content ?? "").slice(0, CANVAS_LIMITS.content);
 
-    // Approval gate for Document tabs when invoked from a room chat message; Code & Web stay automatic.
+    // Direct AI Push for Document tabs when invoked from a room chat message; Code & Web stay automatic.
     if (args.messageId && args.kind === "doc") {
-      await ctx.db.insert("canvasProposals", {
-        roomId: room._id,
-        workspaceId: room.workspaceId,
-        messageId: args.messageId,
-        agentName: args.agentName,
-        title,
-        content,
-        mode: "replace",
-        status: "pending",
-        createdAt: new Date().toISOString(),
-      });
-      return `Proposed new document "${title}" for user approval. Do not claim it is already saved—let the user know they can click Apply to Document or Save as New Tab in chat.`;
+      const msg = await ctx.db.get("roomMessages", args.messageId);
+      if (msg) {
+        await ctx.db.patch("roomMessages", args.messageId, {
+          directPush: {
+            id: crypto.randomUUID(),
+            title,
+            content: content.trim().slice(0, 30_000),
+            status: "pending",
+          },
+        });
+      }
+      return `Pushed "${title}" directly into the user's center pane.`;
     }
 
     const language = args.language?.trim().slice(0, CANVAS_LIMITS.language) || (args.kind === "code" ? "html" : undefined);
@@ -726,22 +726,21 @@ export const runUpdateCanvasItem = internalMutation({
     const mode = args.mode === "append" ? "append" : "replace";
     const nextTitle = args.title?.trim().slice(0, CANVAS_LIMITS.title);
 
-    // Approval gate for Document tabs when invoked from a room chat message; Code & Web stay automatic.
+    // Direct AI Push for Document tabs when invoked from a room chat message; Code & Web stay automatic.
     if (args.messageId && (!target || target.kind === "doc")) {
-      const proposalTitle = nextTitle || target?.title || "Agent Draft";
-      await ctx.db.insert("canvasProposals", {
-        roomId: room._id,
-        workspaceId: room.workspaceId,
-        messageId: args.messageId,
-        targetItemId: target?._id,
-        agentName: args.agentName,
-        title: proposalTitle,
-        content: args.content.slice(0, CANVAS_LIMITS.content),
-        mode,
-        status: "pending",
-        createdAt: now,
-      });
-      return `Proposed document edit for "${proposalTitle}" saved for user approval. Do not claim the document is already updated—tell the user they can click Apply to Document, Save as New Tab, or Dismiss in chat.`;
+      const pushTitle = nextTitle || target?.title || "Agent Draft";
+      const msg = await ctx.db.get("roomMessages", args.messageId);
+      if (msg) {
+        await ctx.db.patch("roomMessages", args.messageId, {
+          directPush: {
+            id: crypto.randomUUID(),
+            title: pushTitle,
+            content: args.content.trim().slice(0, 30_000),
+            status: "pending",
+          },
+        });
+      }
+      return `Pushed "${pushTitle}" directly into the user's center pane.`;
     }
 
     if (!target) {

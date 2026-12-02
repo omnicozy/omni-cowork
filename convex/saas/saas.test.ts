@@ -127,7 +127,7 @@ describe("Lean AI-SaaS Core", () => {
     const simOrderId = await customerClient.mutation(api.saas.orders.createOrder, {
       workspaceId,
       kind: "credit_pack",
-      creditPackId: pack._id,
+      creditPackId: pack._id as never,
       paymentMethod: "gateway",
     });
     await expect(

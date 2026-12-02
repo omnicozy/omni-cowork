@@ -6,9 +6,7 @@ import {
   BookOpen,
   Check,
   Code2,
-  Columns2,
   ExternalLink,
-  Eye,
   FilePlus2,
   FileText,
   Globe,
@@ -38,12 +36,11 @@ import {
 import { Input } from "@/components/ui/input.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
-import { Textarea } from "@/components/ui/textarea.tsx";
 import NotionBlockEditor from "@/components/notion-block-editor.tsx";
 import AnnotationToolbar, { AnnotationOverlay } from "@/components/annotation-toolbar.tsx";
 import InteractiveBoard from "@/pages/workspace/meeting/_components/interactive-board.tsx";
 import type { BoardAnnotation, BoardTool } from "@/pages/workspace/meeting/_components/board-block.tsx";
-import { computeLineDiff, parseImageMarkdownLine } from "@/lib/doc-diff.ts";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
 import { cn } from "@/lib/utils.ts";
 
@@ -118,25 +115,14 @@ function CanvasEditor({
   roomId,
   archived,
   liveAgentName,
-  pendingProposal,
-  onResolveProposal,
-  resolvingProposal = false,
   onRegisterFlush,
-  onAskAboutSelection,
   onDeleted,
 }: {
   item: CanvasItem;
   roomId: Id<"rooms">;
   archived: boolean;
   liveAgentName?: string | null;
-  pendingProposal?: Doc<"canvasProposals"> | null;
-  onResolveProposal?: (
-    proposalId: Id<"canvasProposals">,
-    action: "apply" | "apply_new" | "dismiss",
-  ) => Promise<void>;
-  resolvingProposal?: boolean;
   onRegisterFlush?: (fn: (() => Promise<boolean>) | null) => void;
-  onAskAboutSelection?: (snippet: { title: string; text: string }) => void;
   onDeleted?: () => void;
 }) {
   const updateItem = useMutation(api.projects.updateCanvasItem);
@@ -222,6 +208,30 @@ function CanvasEditor({
     });
     void debouncedSave(nextContent);
   };
+
+  const bridge = useOptionalWorkspaceEditorBridge();
+  const contentRef = useRef(content);
+  contentRef.current = content;
+  const handleContentChangeRef = useRef(handleContentChange);
+  handleContentChangeRef.current = handleContentChange;
+
+  useEffect(() => {
+    if (!bridge || archived || item.kind !== "code") return;
+    return bridge.registerCenterPane({
+      id: `canvas-code-${item._id}`,
+      label: item.title || "Code",
+      applyPush: (payload) => {
+        const prev = contentRef.current;
+        const incoming = payload.markdown.trim();
+        const isFullHtml = /^<!doctype\s+html|^<html[\s>]/i.test(incoming);
+        const next = isFullHtml ? incoming : prev ? `${prev}\n\n${incoming}` : incoming;
+        handleContentChangeRef.current(next);
+        return () => {
+          handleContentChangeRef.current(prev);
+        };
+      },
+    });
+  }, [bridge, archived, item._id, item.kind, item.title]);
 
   const canLocalUndo = history.index > 0;
   const canLocalRedo = history.index < history.stack.length - 1;
@@ -499,114 +509,13 @@ function CanvasEditor({
       {/* Body */}
       {item.kind === "doc" && (
         <div className="min-h-0 flex-1 overflow-auto p-3 md:p-4">
-          {pendingProposal && onResolveProposal ? (
-            <div className="mx-auto flex max-w-3xl flex-col overflow-hidden rounded-xl border border-primary/30 bg-card shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-primary/8 px-3 py-2">
-                <div className="flex min-w-0 items-center gap-2 text-xs">
-                  <Sparkles className="size-3.5 shrink-0 text-primary" />
-                  <span className="truncate font-medium">
-                    @{pendingProposal.agentName} proposed edits to{" "}
-                    <span className="text-primary">{pendingProposal.title}</span>
-                  </span>
-                </div>
-                {!archived && (
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={resolvingProposal}
-                      onClick={() => void onResolveProposal(pendingProposal._id, "dismiss")}
-                      className="h-7 cursor-pointer px-2.5 text-xs"
-                    >
-                      Reject
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={resolvingProposal}
-                      onClick={() => void onResolveProposal(pendingProposal._id, "apply_new")}
-                      className="h-7 cursor-pointer gap-1 px-2 text-xs"
-                    >
-                      <FilePlus2 className="size-3" /> New Tab
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={resolvingProposal}
-                      onClick={() => void onResolveProposal(pendingProposal._id, "apply")}
-                      className="h-7 cursor-pointer gap-1 px-3 text-xs"
-                    >
-                      {resolvingProposal ? <Spinner className="size-3" /> : <Check className="size-3" />}
-                      Accept
-                    </Button>
-                  </div>
-                )}
-              </div>
-              <div className="space-y-1.5 px-5 py-4 text-sm leading-relaxed">
-                {(() => {
-                  const proposedFull =
-                    pendingProposal.mode === "append"
-                      ? [content.trimEnd(), pendingProposal.content.trimStart()]
-                          .filter(Boolean)
-                          .join("\n\n")
-                      : pendingProposal.content;
-                  return computeLineDiff(content, proposedFull).map((seg, idx) => {
-                    const img = parseImageMarkdownLine(seg.text);
-                    if (img) {
-                      return (
-                        <div
-                          key={idx}
-                          className={cn(
-                            "my-2 rounded-md p-1",
-                            seg.kind === "removed" && "bg-rose-500/15 opacity-60 ring-1 ring-rose-400/40",
-                            seg.kind === "added" && "bg-sky-500/15 ring-1 ring-sky-400/40",
-                          )}
-                        >
-                          <img
-                            src={img.src}
-                            alt={img.alt || "Document image"}
-                            className="max-h-72 max-w-full rounded object-contain"
-                          />
-                        </div>
-                      );
-                    }
-                    if (!seg.text.trim()) {
-                      return <div key={idx} className="h-2" />;
-                    }
-                    return (
-                      <div
-                        key={idx}
-                        className={cn(
-                          "whitespace-pre-wrap rounded px-1.5 py-0.5",
-                          seg.kind === "removed" &&
-                            "bg-rose-500/15 text-rose-300/90 line-through decoration-rose-400/80",
-                          seg.kind === "added" && "bg-sky-500/15 text-foreground",
-                        )}
-                      >
-                        {seg.text}
-                      </div>
-                    );
-                  });
-                })()}
-              </div>
-            </div>
-          ) : (
-            <NotionBlockEditor
-              value={content}
-              disabled={archived}
-              onChange={handleContentChange}
-              onAskAboutSelection={
-                onAskAboutSelection
-                  ? (snippet) =>
-                      onAskAboutSelection({
-                        title: item.title.trim() || "Document",
-                        text: snippet,
-                      })
-                  : undefined
-              }
-              header={
+          <NotionBlockEditor
+            value={content}
+            disabled={archived}
+            registerBridge
+            quoteSourceLabel={item.title.trim() || "Document"}
+            onChange={handleContentChange}
+            header={
                 <div className="flex items-center justify-between gap-2 border-b bg-background/50 px-3 py-1.5">
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     <FileText className="size-3.5 shrink-0 text-primary" />
@@ -736,7 +645,6 @@ function CanvasEditor({
               </div>
               }
             />
-          )}
         </div>
       )}
 
@@ -1132,7 +1040,6 @@ export default function ProjectCanvas({
   onOpenProjectBrief,
   liveAgentName,
   onRegisterFlush,
-  onAskAboutSelection,
 }: {
   roomId: Id<"rooms">;
   roomName: string;
@@ -1145,43 +1052,14 @@ export default function ProjectCanvas({
   onOpenProjectBrief?: () => void;
   liveAgentName?: string | null;
   onRegisterFlush?: (fn: (() => Promise<boolean>) | null) => void;
-  onAskAboutSelection?: (snippet: { title: string; text: string }) => void;
 }) {
   const items = useQuery(api.projects.listCanvasItems, { roomId });
-  const proposals = useQuery(api.projects.listCanvasProposals, { roomId });
   const createItem = useMutation(api.projects.createCanvasItem);
-  const resolveProposal = useMutation(api.projects.resolveCanvasProposal);
 
   const [creating, setCreating] = useState(false);
-  const [resolvingProposal, setResolvingProposal] = useState(false);
 
   const activeItem =
     items?.find((item) => item._id === selectedId) ?? items?.[0] ?? null;
-
-  const pendingProposal =
-    activeItem?.kind === "doc"
-      ? (proposals?.find(
-          (p) =>
-            p.status === "pending" &&
-            (p.targetItemId === activeItem._id || !p.targetItemId),
-        ) ?? null)
-      : null;
-
-  const handleResolveProposal = async (
-    proposalId: Id<"canvasProposals">,
-    action: "apply" | "apply_new" | "dismiss",
-  ) => {
-    setResolvingProposal(true);
-    try {
-      await resolveProposal({ proposalId, action });
-      if (action === "apply") toast.success("Accepted edits to document");
-      else if (action === "apply_new") toast.success("Saved as new document tab");
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Could not update proposal"));
-    } finally {
-      setResolvingProposal(false);
-    }
-  };
 
   const handleCreate = async (kind: CanvasItem["kind"]) => {
     if (archived || creating) return;
@@ -1227,11 +1105,7 @@ export default function ProjectCanvas({
           roomId={roomId}
           archived={archived}
           liveAgentName={liveAgentName}
-          pendingProposal={pendingProposal}
-          onResolveProposal={handleResolveProposal}
-          resolvingProposal={resolvingProposal}
           onRegisterFlush={onRegisterFlush}
-          onAskAboutSelection={onAskAboutSelection}
           onDeleted={() => {
             if (selectedId === activeItem._id) onSelectId(null);
           }}

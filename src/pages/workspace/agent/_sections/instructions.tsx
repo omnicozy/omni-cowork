@@ -1,7 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
+import {
+  insertIntoMarkdownBlocks,
+  type MarkdownBlockSelection,
+} from "@/lib/center-pane-insert.ts";
 import { cn } from "@/lib/utils.ts";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
 import { useAgentDraft } from "../_lib/use-agent-draft.ts";
 import { CONFIG_UI_LIMITS } from "../_lib/limits.ts";
 import { joinBlocks, newBlockId, parseBlocks, type InstructionBlock as Block } from "../_lib/instruction-blocks.ts";
@@ -11,16 +16,19 @@ const LIMIT = CONFIG_UI_LIMITS.instructions;
 
 export default function InstructionsSection() {
   const { agent, draft, setField } = useAgentDraft();
+  const bridge = useOptionalWorkspaceEditorBridge();
   const isCos = agent.systemRole === "chief_of_staff";
   const [blocks, setBlocks] = useState<Block[]>(() => parseBlocks(draft.instructions));
   // The text the blocks currently represent; when the draft changes elsewhere (restore, auto-improve), re-split it.
   const [synced, setSynced] = useState(draft.instructions);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const activeSelRef = useRef<MarkdownBlockSelection | null>(null);
 
   if (draft.instructions !== synced) {
     setSynced(draft.instructions);
     setBlocks(parseBlocks(draft.instructions));
     setEditingId(null);
+    activeSelRef.current = null;
   }
 
   const commit = (next: Block[]) => {
@@ -29,6 +37,62 @@ export default function InstructionsSection() {
     setSynced(joined);
     setField("instructions", joined);
   };
+
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+
+  // Clicking empty space outside instruction blocks clears active editing & selection,
+  // while preserving them when clicking into the right-pane chat or quote overlay.
+  useEffect(() => {
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (
+        target.closest("[data-instruction-block]") ||
+        target.closest("[data-right-pane]") ||
+        target.closest("[data-chat-composer]") ||
+        target.closest("[data-quote-overlay]") ||
+        target.closest("[role='dialog']") ||
+        target.closest("[role='alertdialog']")
+      ) {
+        return;
+      }
+      setEditingId(null);
+      activeSelRef.current = null;
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, []);
+
+  // Register as active center-pane target for direct AI pushes.
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.registerCenterPane({
+      id: `agent-instructions-${agent._id}`,
+      label: "Instructions",
+      applyPush: (payload) => {
+        const prevBlocks = blocksRef.current;
+        const nextBlocks = insertIntoMarkdownBlocks(
+          prevBlocks,
+          activeSelRef.current,
+          payload.markdown,
+          newBlockId,
+        );
+        const joinedLength = joinBlocks(nextBlocks).length;
+        if (joinedLength > LIMIT) {
+          throw new Error(
+            `Instructions exceed the ${LIMIT.toLocaleString()} character limit (${joinedLength.toLocaleString()} chars).`,
+          );
+        }
+        commitRef.current(nextBlocks);
+        return () => {
+          commitRef.current(prevBlocks);
+        };
+      },
+    });
+  }, [bridge, agent._id]);
 
   const length = joinBlocks(blocks).length;
   const update = (id: string, text: string) => commit(blocks.map((b) => (b.id === id ? { ...b, text } : b)));
@@ -55,7 +119,7 @@ export default function InstructionsSection() {
         Each block is a section. Click a block to edit it; markdown supports headings, bold and lists.
       </p>
 
-      <div className="space-y-3">
+      <div className="space-y-3" data-quote-source="Instructions">
         {blocks.map((block, i) => (
           <InstructionBlock
             key={block.id}
@@ -66,7 +130,14 @@ export default function InstructionsSection() {
             isFirst={i === 0}
             isLast={i === blocks.length - 1}
             onChange={(text) => update(block.id, text)}
-            onToggleEdit={() => setEditingId(editingId === block.id ? null : block.id)}
+            onToggleEdit={() => {
+              const nextId = editingId === block.id ? null : block.id;
+              setEditingId(nextId);
+              if (!nextId) activeSelRef.current = null;
+            }}
+            onSelectionChange={(start, end) => {
+              activeSelRef.current = { blockId: block.id, start, end };
+            }}
             onMove={(dir) => move(i, dir)}
             onDelete={() => remove(block.id)}
           />

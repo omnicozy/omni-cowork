@@ -1,5 +1,6 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
+import { directPushPayload } from "./assistant";
 import { memoryKind } from "./knowledge";
 import { runTrace } from "./test_chat";
 
@@ -97,6 +98,8 @@ export const roomTables = {
         status: v.union(v.literal("pending"), v.literal("applied"), v.literal("dismissed")),
       }),
     ),
+    directPush: v.optional(directPushPayload),
+    canPushToCenterPane: v.optional(v.boolean()),
   })
     .index("by_room", ["roomId"])
     .index("by_room_and_thread", ["roomId", "threadId"]),

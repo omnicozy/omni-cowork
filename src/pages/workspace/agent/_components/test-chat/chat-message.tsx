@@ -1,6 +1,10 @@
 import type { Doc } from "@/convex/_generated/dataModel.d.ts";
 import AgentAvatar from "@/components/agent-avatar.tsx";
+import HumanAvatar from "@/components/human-avatar.tsx";
 import MarkdownContent from "@/components/markdown-content.tsx";
+import SentMessageQuotes from "@/components/sent-message-quotes.tsx";
+import { useAuth } from "@/hooks/use-auth.ts";
+import { parseQuotedMessage } from "../../../_lib/workspace-editor-bridge.tsx";
 import MessageTrace from "./message-trace.tsx";
 
 function TypingDots() {
@@ -24,10 +28,16 @@ type ChatMessageProps = {
 };
 
 export default function ChatMessage({ message, agentName, agentColor }: ChatMessageProps) {
+  const { user } = useAuth();
+  const userName = user?.profile?.name?.trim() || "You";
+
   if (message.role === "user") {
+    const { quotes, displayText } = parseQuotedMessage(message.content);
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[85%] space-y-2 rounded-2xl rounded-br-sm bg-primary px-3 py-2 text-sm text-primary-foreground">
+      <div className="flex gap-2.5" data-quote-source={userName}>
+        <HumanAvatar name={userName} seed={userName} size="md" className="mt-0.5" />
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <p className="text-xs font-medium">{userName}</p>
           {message.imageDataUrl && (
             <img
               src={message.imageDataUrl}
@@ -35,7 +45,8 @@ export default function ChatMessage({ message, agentName, agentColor }: ChatMess
               className="max-h-48 w-auto rounded-lg object-contain"
             />
           )}
-          <p className="whitespace-pre-wrap">{message.content}</p>
+          <SentMessageQuotes quotes={quotes} variant="flat" />
+          {displayText && <p className="whitespace-pre-wrap text-sm">{displayText}</p>}
         </div>
       </div>
     );
@@ -43,7 +54,7 @@ export default function ChatMessage({ message, agentName, agentColor }: ChatMess
 
   const isLive = message.status === "pending" || message.status === "streaming";
   return (
-    <div className="flex gap-2.5">
+    <div className="flex gap-2.5" data-quote-source={agentName}>
       <AgentAvatar
         name={agentName}
         color={agentColor}

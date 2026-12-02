@@ -527,4 +527,53 @@ describe("project isolation, docs, memory, and lifecycle", () => {
     expect(itemsAfterRevisit).toHaveLength(1);
     expect(itemsAfterRevisit[0]?.content).toContain("Updated living goal: launch Q4 brand.");
   });
+
+  it("routes doc canvas tool calls with messageId into roomMessages.directPush instead of canvasProposals", async () => {
+    const { t, owner, workspaceId, projectA } = await setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("data: [DONE]\n\n", { status: 200 })),
+    );
+    await owner.mutation(api.rooms.send, { roomId: projectA, content: "Write a brief" });
+    const msgs = await owner.query(api.rooms.listMessages, { roomId: projectA });
+    const msgId = msgs[0]!._id;
+
+    const createRes = await t.mutation(internal.projects.runCreateCanvasItem, {
+      roomId: projectA,
+      workspaceId,
+      agentName: "Strategist",
+      messageId: msgId,
+      kind: "doc",
+      title: "Launch Plan",
+      content: "## Phase 1\nKickoff",
+    });
+    expect(createRes).toContain("center pane");
+
+    const afterCreate = await owner.query(api.rooms.listMessages, { roomId: projectA });
+    expect(afterCreate[0]?.directPush).toMatchObject({
+      title: "Launch Plan",
+      content: "## Phase 1\nKickoff",
+      status: "pending",
+    });
+    expect(await owner.query(api.projects.listCanvasProposals, { roomId: projectA })).toHaveLength(0);
+
+    const updateRes = await t.mutation(internal.projects.runUpdateCanvasItem, {
+      roomId: projectA,
+      workspaceId,
+      agentName: "Strategist",
+      messageId: msgId,
+      title: "Launch Plan v2",
+      content: "## Phase 1\nUpdated Kickoff",
+      mode: "replace",
+    });
+    expect(updateRes).toContain("center pane");
+
+    const afterUpdate = await owner.query(api.rooms.listMessages, { roomId: projectA });
+    expect(afterUpdate[0]?.directPush).toMatchObject({
+      title: "Launch Plan v2",
+      content: "## Phase 1\nUpdated Kickoff",
+      status: "pending",
+    });
+    expect(await owner.query(api.projects.listCanvasProposals, { roomId: projectA })).toHaveLength(0);
+  });
 });

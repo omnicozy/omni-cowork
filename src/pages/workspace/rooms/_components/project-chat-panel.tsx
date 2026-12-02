@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { ArchiveRestore, Check, FilePlus2, FileText, FolderKanban, History, Layers, Navigation, Sparkles, SquarePen, X } from "lucide-react";
+import type { FunctionReference } from "convex/server";
+import { ArchiveRestore, FolderKanban, History, Navigation, Sparkles, SquarePen, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
-import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import ProjectThreadList from "@/components/project-thread-list.tsx";
@@ -14,11 +14,28 @@ import { getErrorMessage } from "@/lib/errors.ts";
 import { cn } from "@/lib/utils.ts";
 import { summarizeForMemory } from "@/sidepanel/browser-actions.ts";
 import { captureBoardSnapshot, captureWorkspaceSnapshot } from "@/pages/workspace/meeting/_lib/capture-board.ts";
-import { useOptionalAgentDraft } from "@/pages/workspace/agent/_lib/use-agent-draft.ts";
-import { parseBlocks } from "@/pages/workspace/agent/_lib/instruction-blocks.ts";
-import InstructionDraftPreviewDialog from "@/pages/workspace/agent/_components/instructions/instruction-draft-preview-dialog.tsx";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
 import RoomComposer, { type RoomComposerPayload } from "./room-composer.tsx";
 import RoomMessage from "./room-message.tsx";
+
+type DirectPushField = {
+  id?: string;
+  content?: string;
+  markdown?: string;
+  title?: string;
+  status: "pending" | "applied" | "fallback";
+};
+
+const markRoomDirectPushAppliedRef = (
+  api.rooms as unknown as {
+    markDirectPushApplied: FunctionReference<
+      "mutation",
+      "public",
+      { messageId: Id<"roomMessages">; status?: "applied" | "fallback" },
+      unknown
+    >;
+  }
+).markDirectPushApplied;
 
 type Participant = {
   _id: Id<"agents">;
@@ -35,8 +52,6 @@ type ProjectChatPanelProps = {
   onSelectThread: (threadId: Id<"projectThreads"> | undefined) => void;
   activeCanvasItemId?: Id<"projectCanvasItems">;
   onBeforeSend?: () => Promise<boolean>;
-  selectedSnippet?: { title: string; text: string } | null;
-  onClearSnippet?: () => void;
   participants: Participant[];
   participantUserIds?: Id<"users">[];
   currentPresenter?: PresenterActor;
@@ -61,8 +76,6 @@ export default function ProjectChatPanel({
   onSelectThread,
   activeCanvasItemId,
   onBeforeSend,
-  selectedSnippet,
-  onClearSnippet,
   participants,
   participantUserIds = [],
   currentPresenter,
@@ -81,28 +94,20 @@ export default function ProjectChatPanel({
   const setCurrentPresenter = useMutation(api.rooms.setCurrentPresenter);
   const threads = useQuery(api.projects.listThreads, { roomId });
   const messages = useQuery(api.rooms.listMessages, { roomId, threadId: activeThreadId });
-  const canvasProposals = useQuery(api.projects.listCanvasProposals, { roomId });
   const send = useMutation(api.rooms.send);
   const stop = useMutation(api.rooms.stop);
   const createThread = useMutation(api.projects.createThread);
   const setThreadArchived = useMutation(api.projects.setThreadArchived);
-  const resolveCanvasProposal = useMutation(api.projects.resolveCanvasProposal);
-  const [resolvingProposalId, setResolvingProposalId] = useState<Id<"canvasProposals"> | null>(null);
   const addMemory = useMutation(api.projects.addMemory);
   const addDoc = useMutation(api.projects.addDoc);
+  const markDirectPushApplied = useMutation(markRoomDirectPushAppliedRef);
+  const bridge = useOptionalWorkspaceEditorBridge();
 
   const [showThreads, setShowThreads] = useState(false);
   const [creatingThread, setCreatingThread] = useState(false);
   const [canAct, setCanAct] = useState(false);
-  const resolveInstructionDraft = useMutation(api.rooms.resolveInstructionDraft);
-  const draftCtx = useOptionalAgentDraft();
-  const [resolvingDraftId, setResolvingDraftId] = useState<Id<"roomMessages"> | null>(null);
-  const [previewDraft, setPreviewDraft] = useState<{
-    messageId: Id<"roomMessages">;
-    title: string;
-    markdown: string;
-  } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const fallbackMarkedIdsRef = useRef<Set<string>>(new Set());
 
   const last = messages?.at(-1);
   const live = messages?.filter((m) => m.status === "pending" || m.status === "streaming") ?? [];
@@ -114,6 +119,35 @@ export default function ProjectChatPanel({
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages?.length, last?.content]);
+
+  useEffect(() => {
+    if (!bridge || !messages) return;
+    for (const m of messages) {
+      const dp = (m as unknown as { directPush?: DirectPushField }).directPush;
+      const pushText = dp?.content?.trim() || dp?.markdown?.trim();
+      if (dp?.status === "pending" && pushText) {
+        if (bridge.hasCenterPaneTarget()) {
+          void bridge
+            .pushToCenterPane({
+              pushId: dp.id ?? `room:${m._id}`,
+              markdown: pushText,
+              title: dp.title,
+              sourceLabel: m.senderName,
+            })
+            .then((applied) => {
+              if (applied) {
+                void markDirectPushApplied({ messageId: m._id, status: "applied" }).catch(() => {});
+              }
+            });
+        } else if (!fallbackMarkedIdsRef.current.has(m._id)) {
+          fallbackMarkedIdsRef.current.add(m._id);
+          void markDirectPushApplied({ messageId: m._id, status: "fallback" }).catch(() => {
+            fallbackMarkedIdsRef.current.delete(m._id);
+          });
+        }
+      }
+    }
+  }, [bridge, messages, markDirectPushApplied]);
 
   const handleSend = async (payload: RoomComposerPayload): Promise<boolean> => {
     try {
@@ -127,14 +161,6 @@ export default function ProjectChatPanel({
         toast.success(`Saved "${payload.referenceFile.name}" to Source Docs`);
         const refTag = `[Attached reference saved to Source Docs: ${payload.referenceFile.name}]`;
         messageContent = messageContent ? `${messageContent}\n\n${refTag}` : refTag;
-      }
-      if (selectedSnippet) {
-        const quoted = selectedSnippet.text
-          .split("\n")
-          .map((line) => `> ${line}`)
-          .join("\n");
-        const snippetHeader = `[Selected excerpt from "${selectedSnippet.title}":\n${quoted}]`;
-        messageContent = messageContent ? `${snippetHeader}\n\n${messageContent}` : snippetHeader;
       }
       if (!messageContent && payload.imageDataUrl) {
         messageContent = "Please review the attached screenshot.";
@@ -186,8 +212,8 @@ export default function ProjectChatPanel({
         activeCanvasItemId,
         userEditedCanvas: userEditedCanvas || undefined,
         imageDataUrl: payload.imageDataUrl || autoSnapshot,
+        canPushToCenterPane: bridge?.hasCenterPaneTarget() ?? false,
       });
-      onClearSnippet?.();
       return true;
     } catch (error) {
       toast.error(getErrorMessage(error, "Could not send your message"));
@@ -223,7 +249,7 @@ export default function ProjectChatPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-sidebar">
+    <div data-right-pane className="flex h-full min-h-0 flex-col bg-sidebar">
       <header className="flex h-12 shrink-0 items-center gap-1 border-b px-3">
         <h2 className="min-w-0 flex-1 truncate text-xs font-semibold">
           {activeThread?.title ?? (isMeeting ? "Main meeting chat" : "Main project chat")}
@@ -349,181 +375,15 @@ export default function ProjectChatPanel({
           </div>
         ) : (
           <div className="space-y-4 p-4" aria-live="polite">
-            {messages.map((m) => {
-              const msgProposals = (canvasProposals ?? []).filter((p) => p.messageId === m._id);
-              return (
-                <div key={m._id} className="space-y-2">
-                  <RoomMessage
-                    message={m}
-                    names={names}
-                    onPinMemory={isArchived ? undefined : handlePinMemory}
-                  />
-                  {m.instructionDraft && (() => {
-                    const draftCard = m.instructionDraft;
-                    const blockCount = parseBlocks(draftCard.markdown).length;
-                    const matchesOpenAgent = Boolean(draftCtx && draftCtx.agent._id === draftCard.agentId);
-                    return (
-                      <div className="ml-8 space-y-2 rounded-lg border border-primary/25 bg-card p-3 text-xs shadow-2xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5 font-medium">
-                            <Layers className="size-3.5 shrink-0 text-primary" />
-                            <span className="truncate">{draftCard.title}</span>
-                          </div>
-                          {draftCard.status !== "pending" ? (
-                            <Badge
-                              variant={draftCard.status === "applied" ? "secondary" : "outline"}
-                              className="shrink-0 text-[10px]"
-                            >
-                              {draftCard.status === "applied" ? "Applied to draft" : "Dismissed"}
-                            </Badge>
-                          ) : (
-                            <Badge variant="outline" className="shrink-0 text-[10px]">
-                              {blockCount} {blockCount === 1 ? "block" : "blocks"}
-                            </Badge>
-                          )}
-                        </div>
-                        <p className="line-clamp-3 whitespace-pre-wrap text-[11px] text-muted-foreground">
-                          {draftCard.markdown}
-                        </p>
-                        {draftCard.status === "pending" && !isArchived && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                            {matchesOpenAgent ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={resolvingDraftId === m._id}
-                                onClick={() =>
-                                  setPreviewDraft({
-                                    messageId: m._id,
-                                    title: draftCard.title,
-                                    markdown: draftCard.markdown,
-                                  })
-                                }
-                                className="h-7 cursor-pointer gap-1 px-2.5 text-[11px]"
-                              >
-                                <Check className="size-3" /> Preview &amp; Apply
-                              </Button>
-                            ) : (
-                              <span className="text-[11px] text-muted-foreground">
-                                Open this agent&apos;s Instructions tab to apply.
-                              </span>
-                            )}
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              disabled={resolvingDraftId === m._id}
-                              onClick={async () => {
-                                setResolvingDraftId(m._id);
-                                try {
-                                  await resolveInstructionDraft({
-                                    messageId: m._id,
-                                    decision: "dismissed",
-                                  });
-                                } catch (err) {
-                                  toast.error(getErrorMessage(err, "Could not dismiss instruction draft"));
-                                } finally {
-                                  setResolvingDraftId(null);
-                                }
-                              }}
-                              className="h-7 cursor-pointer gap-1 px-2 text-[11px] text-muted-foreground"
-                            >
-                              <X className="size-3" /> Dismiss
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-                  {msgProposals.map((proposal) => (
-                    <div
-                      key={proposal._id}
-                      className="ml-8 space-y-2 rounded-lg border border-primary/25 bg-card p-3 text-xs shadow-2xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5 font-medium">
-                          <FileText className="size-3.5 shrink-0 text-primary" />
-                          <span className="truncate">Proposed edit: {proposal.title}</span>
-                        </div>
-                        {proposal.status !== "pending" && (
-                          <Badge
-                            variant={proposal.status === "applied" ? "secondary" : "outline"}
-                            className="shrink-0 text-[10px]"
-                          >
-                            {proposal.status === "applied" ? "Applied" : "Dismissed"}
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="line-clamp-3 whitespace-pre-wrap text-[11px] text-muted-foreground">
-                        {proposal.content}
-                      </p>
-                      {proposal.status === "pending" && !isArchived && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={resolvingProposalId === proposal._id}
-                            onClick={async () => {
-                              setResolvingProposalId(proposal._id);
-                              try {
-                                await resolveCanvasProposal({ proposalId: proposal._id, action: "dismiss" });
-                              } catch (err) {
-                                toast.error(getErrorMessage(err, "Could not reject proposal"));
-                              } finally {
-                                setResolvingProposalId(null);
-                              }
-                            }}
-                            className="h-7 cursor-pointer px-2.5 text-[11px]"
-                          >
-                            Reject
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={resolvingProposalId === proposal._id}
-                            onClick={async () => {
-                              setResolvingProposalId(proposal._id);
-                              try {
-                                await resolveCanvasProposal({ proposalId: proposal._id, action: "apply" });
-                                toast.success("Accepted edits to document");
-                              } catch (err) {
-                                toast.error(getErrorMessage(err, "Could not accept edit"));
-                              } finally {
-                                setResolvingProposalId(null);
-                              }
-                            }}
-                            className="h-7 cursor-pointer gap-1 px-2.5 text-[11px]"
-                          >
-                            <Check className="size-3" /> Accept
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            disabled={resolvingProposalId === proposal._id}
-                            onClick={async () => {
-                              setResolvingProposalId(proposal._id);
-                              try {
-                                await resolveCanvasProposal({ proposalId: proposal._id, action: "apply_new" });
-                                toast.success("Saved as new document tab");
-                              } catch (err) {
-                                toast.error(getErrorMessage(err, "Could not save new tab"));
-                              } finally {
-                                setResolvingProposalId(null);
-                              }
-                            }}
-                            className="h-7 cursor-pointer gap-1 px-2 text-[11px] text-muted-foreground"
-                          >
-                            <FilePlus2 className="size-3" /> New Tab
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              );
-            })}
+            {messages.map((m) => (
+              <div key={m._id} className="space-y-2">
+                <RoomMessage
+                  message={m}
+                  names={names}
+                  onPinMemory={isArchived ? undefined : handlePinMemory}
+                />
+              </div>
+            ))}
             <div ref={endRef} />
           </div>
         )}
@@ -563,8 +423,6 @@ export default function ProjectChatPanel({
           <RoomComposer
             participants={participants}
             busy={live.length > 0}
-            selectedSnippet={selectedSnippet}
-            onClearSnippet={onClearSnippet}
             onSend={handleSend}
             onStop={() => live.forEach((m) => void stop({ messageId: m._id }))}
             renderParticipantBar={(mention) =>
@@ -602,30 +460,6 @@ export default function ProjectChatPanel({
           />
         )}
       </div>
-
-      {previewDraft && draftCtx && (
-        <InstructionDraftPreviewDialog
-          open={true}
-          onOpenChange={(open) => {
-            if (!open) setPreviewDraft(null);
-          }}
-          title={previewDraft.title}
-          existingMarkdown={draftCtx.draft.instructions}
-          draftMarkdown={previewDraft.markdown}
-          onConfirm={async (nextMarkdown, mode) => {
-            draftCtx.setField("instructions", nextMarkdown);
-            await resolveInstructionDraft({
-              messageId: previewDraft.messageId,
-              decision: "applied",
-            });
-            toast.success(
-              mode === "replace"
-                ? "Replaced instruction blocks in your editable draft"
-                : "Added draft to instruction blocks",
-            );
-          }}
-        />
-      )}
     </div>
   );
 }

@@ -7,6 +7,12 @@ import AgentAvatar from "@/components/agent-avatar.tsx";
 import HumanAvatar from "@/components/human-avatar.tsx";
 import MarkdownContent from "@/components/markdown-content.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
+import SentMessageQuotes from "@/components/sent-message-quotes.tsx";
+import DirectPushFallback from "@/components/direct-push-fallback.tsx";
+import {
+  parseQuotedMessage,
+  useOptionalWorkspaceEditorBridge,
+} from "../../_lib/workspace-editor-bridge.tsx";
 import MessageTrace from "../../agent/_components/test-chat/message-trace.tsx";
 
 export type RoomMessageView = FunctionReturnType<typeof api.rooms.listMessages>[number];
@@ -106,10 +112,24 @@ export default function RoomMessage({
       </p>
     );
   }
+  const bridge = useOptionalWorkspaceEditorBridge();
   const isLive = message.status === "pending" || message.status === "streaming";
   const isAgent = message.senderType === "agent";
+  const parsedHuman = !isAgent ? parseQuotedMessage(message.content) : null;
+  const renderedContent = parsedHuman ? parsedHuman.displayText : message.content;
+  const dp = (
+    message as unknown as {
+      directPush?: { content?: string; markdown?: string; status?: string };
+    }
+  ).directPush;
+  const fallbackText = dp?.content?.trim() || dp?.markdown?.trim();
+  const showFallback =
+    isAgent &&
+    Boolean(fallbackText) &&
+    (dp?.status === "fallback" ||
+      (dp?.status === "pending" && !bridge?.canPushToCenterPane));
   return (
-    <div className="flex gap-2.5">
+    <div className="flex gap-2.5" data-quote-source={message.senderName}>
       {isAgent ? (
         <AgentAvatar
           name={message.senderName}
@@ -128,9 +148,10 @@ export default function RoomMessage({
             <span className="font-normal text-muted-foreground">hand-off step {message.depth - 1}</span>
           )}
         </p>
-        {message.content ? (
+        {parsedHuman && <SentMessageQuotes quotes={parsedHuman.quotes} variant="flat" />}
+        {renderedContent ? (
           <MarkdownContent
-            text={message.content}
+            text={renderedContent}
             highlightNames={names}
             streaming={message.status === "streaming"}
             className={message.status === "error" ? "text-destructive" : undefined}
@@ -138,6 +159,7 @@ export default function RoomMessage({
         ) : (
           isLive && <TypingDots />
         )}
+        {showFallback && fallbackText && <DirectPushFallback content={fallbackText} />}
         {message.status === "error" && (
           <p className="text-sm text-destructive">{message.error ?? "Something went wrong."}</p>
         )}

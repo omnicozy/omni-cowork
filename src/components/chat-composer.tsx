@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   ArrowUp,
   Camera,
@@ -7,6 +7,7 @@ import {
   Mic,
   MicOff,
   Plus,
+  Quote,
   Square,
   X,
 } from "lucide-react";
@@ -26,6 +27,10 @@ import {
   compressImageFileToDataUrl,
   readTextReferenceFile,
 } from "@/lib/chat-attachments.ts";
+import {
+  formatQuotesForMessage,
+  useOptionalWorkspaceEditorBridge,
+} from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
 
 export type ChatComposerSubmitPayload = {
   text: string;
@@ -81,11 +86,25 @@ export default function ChatComposer({
 
   const imgInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
+  const fallbackTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const activeTextareaRef = textareaRef ?? fallbackTextareaRef;
+  const composerId = useId();
+  const bridge = useOptionalWorkspaceEditorBridge();
+  const quotes = bridge?.quotes ?? [];
+
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.registerComposer({
+      id: `chat-composer-${composerId}`,
+      focus: () => activeTextareaRef.current?.focus(),
+    });
+  }, [bridge, composerId, activeTextareaRef]);
+
   const { listening, transcribing, toggleDictation, stopDictation } = useVoiceDictation({
     text,
     setText,
     maxLength,
-    textareaRef,
+    textareaRef: activeTextareaRef,
   });
 
   const attachImage = async (file: File) => {
@@ -139,7 +158,7 @@ export default function ChatComposer({
     }
   };
 
-  const hasContent = Boolean(text.trim() || imageDataUrl || referenceFile);
+  const hasContent = Boolean(text.trim() || imageDataUrl || referenceFile || quotes.length > 0);
   const canSend = hasContent && !disabled && !busy && !sending;
 
   const submit = async () => {
@@ -147,8 +166,9 @@ export default function ChatComposer({
     if (listening) stopDictation();
     setSending(true);
     try {
+      const combinedText = formatQuotesForMessage(quotes, text).slice(0, maxLength);
       const ok = await onSend({
-        text: text.trim(),
+        text: combinedText,
         imageDataUrl: imageDataUrl ?? undefined,
         referenceFile,
       });
@@ -156,6 +176,7 @@ export default function ChatComposer({
         setText("");
         setImageDataUrl(null);
         setReferenceFile(null);
+        bridge?.clearQuotes();
       }
     } finally {
       setSending(false);
@@ -163,9 +184,30 @@ export default function ChatComposer({
   };
 
   return (
-    <div className="space-y-2">
-      {(imageDataUrl || referenceFile || listening || transcribing) && (
+    <div data-chat-composer className="space-y-2">
+      {(quotes.length > 0 || imageDataUrl || referenceFile || listening || transcribing) && (
         <div className="flex flex-wrap items-center gap-1.5">
+          {quotes.map((q) => (
+            <div
+              key={q.id}
+              title={q.text}
+              className="flex max-w-full items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/8 px-2 py-1 text-xs"
+            >
+              <Quote className="size-3 shrink-0 text-primary" />
+              <span className="max-w-[200px] truncate text-[11px]">
+                <span className="font-medium text-foreground">{q.sourceLabel}:</span>{" "}
+                <span className="text-muted-foreground">{q.text.replace(/\s+/g, " ")}</span>
+              </span>
+              <button
+                type="button"
+                aria-label={`Remove quote from ${q.sourceLabel}`}
+                onClick={() => bridge?.removeQuote(q.id)}
+                className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          ))}
           {imageDataUrl && (
             <div className="flex items-center gap-1.5 rounded-lg border bg-card px-2 py-1 text-xs">
               <img
@@ -247,7 +289,7 @@ export default function ChatComposer({
           {ariaLabel}
         </label>
         <Textarea
-          ref={textareaRef}
+          ref={activeTextareaRef}
           id={inputId}
           value={text}
           maxLength={maxLength}

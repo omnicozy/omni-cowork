@@ -21,6 +21,7 @@ export const ASSISTANT_TOOL_NAMES = {
   proposeAgentUpdate: "propose_agent_update",
   proposeAgentSkill: "propose_agent_skill",
   rememberUserPreference: "remember_user_preference",
+  pushToCenterPane: "push_to_center_pane",
 } as const;
 
 const AVAILABLE_INTEGRATION_SLUGS = INTEGRATIONS.filter((i) => i.available).map((i) => i.slug);
@@ -52,165 +53,23 @@ export const ASSISTANT_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     type: "function",
     function: {
-      name: ASSISTANT_TOOL_NAMES.proposeSop,
+      name: ASSISTANT_TOOL_NAMES.pushToCenterPane,
       description:
-        "Stage a draft Standard Operating Procedure (SOP) for the user to review and save.",
+        "Push text or Markdown directly into the user's open center pane (Agent Instructions, Document, Board, or Code). Use # or ## headings to separate top-level sections (### stays inside the same block). Applied immediately—no approval card.",
       parameters: {
         type: "object",
         properties: {
-          title: { type: "string", description: "Clear SOP title (max 120 chars)." },
-          department: { type: "string", description: "Optional department name (max 100 chars)." },
-          body: {
+          title: {
+            type: "string",
+            description: "Optional short label for this pushed content (max 120 chars).",
+          },
+          content: {
             type: "string",
             description:
-              "Structured plain-text procedure with Purpose, Scope, Roles, numbered Steps, Escalation, and Review.",
+              "Text or Markdown content to push directly into the open center pane.",
           },
         },
-        required: ["title", "body"],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: ASSISTANT_TOOL_NAMES.proposeRule,
-      description:
-        "Stage a mandatory company-wide rule / guardrail for the user to review and save.",
-      parameters: {
-        type: "object",
-        properties: {
-          title: { type: "string", description: "Short rule title (max 100 chars)." },
-          rule: { type: "string", description: "Clear instruction all AI agents must follow (max 1000 chars)." },
-        },
-        required: ["title", "rule"],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: ASSISTANT_TOOL_NAMES.proposeAgent,
-      description:
-        "Stage a new specialist AI agent draft for the user to review and hire.",
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string", description: "Agent role name (max 60 chars)." },
-          description: { type: "string", description: "One-line summary of the agent's job (max 500 chars)." },
-          instructions: {
-            type: "string",
-            description: "Actionable markdown instructions for how this agent performs its work.",
-          },
-        },
-        required: ["name", "description", "instructions"],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: ASSISTANT_TOOL_NAMES.proposeAgentSkill,
-      description:
-        "Add, update, toggle, or remove a Skill in the open agent's Skills tab. Always use this (never propose_agent_update instructions) when creating or editing a Skill.",
-      parameters: {
-        type: "object",
-        properties: {
-          action: {
-            type: "string",
-            enum: ["add", "update", "toggle", "remove"],
-            description: "Whether to add a new skill, update an existing skill, toggle it on/off, or remove it.",
-          },
-          targetName: {
-            type: "string",
-            description: "Existing skill name when updating, toggling, or removing a skill.",
-          },
-          name: {
-            type: "string",
-            description: `Skill name (max ${SKILL_LIMITS.name} chars).`,
-          },
-          description: {
-            type: "string",
-            description: `One-line summary of when the agent should use this skill (max ${SKILL_LIMITS.description} chars).`,
-          },
-          instructions: {
-            type: "string",
-            description: `Full repeatable method / steps for this skill (max ${SKILL_LIMITS.instructions} chars).`,
-          },
-          enabled: {
-            type: "boolean",
-            description: "Whether the skill is enabled (defaults to true).",
-          },
-        },
-        required: ["action", "name"],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: ASSISTANT_TOOL_NAMES.proposeAgentUpdate,
-      description:
-        "Stage an update to one section of the currently open agent in the center pane (instructions, description, guardrail, personality, integrations, or settings/more). Call once per section being updated.",
-      parameters: {
-        type: "object",
-        properties: {
-          instructions: {
-            type: "string",
-            description: "Full updated markdown instructions for the Instructions tab (separate sections with blank lines).",
-          },
-          description: {
-            type: "string",
-            description: "Updated one-line role description (max 500 chars).",
-          },
-          guardrailName: {
-            type: "string",
-            description: "Title for a new role-specific guardrail in the Guardrails tab (max 80 chars).",
-          },
-          guardrailRule: {
-            type: "string",
-            description: "Rule text for the new role-specific guardrail in the Guardrails tab (max 500 chars).",
-          },
-          personality: {
-            type: "object",
-            description: "Updates for the Personality tab (tone sliders, cadence tags, memory, knowledge boundaries).",
-            properties: {
-              formality: { type: "number", description: "0 (casual) to 100 (formal)." },
-              assertiveness: { type: "number", description: "0 (low) to 100 (high)." },
-              empathy: { type: "number", description: "0 (analytical) to 100 (supportive)." },
-              cadenceTags: {
-                type: "array",
-                items: { type: "string" },
-                description: `Up to ${TRAIT_LIMITS.maxCadenceTags} cadence style tags.`,
-              },
-              memory: { type: "string", description: "What the agent should remember (max 2000 chars)." },
-              knowledgeBoundaries: { type: "string", description: "Topics outside its scope (max 2000 chars)." },
-            },
-            additionalProperties: false,
-          },
-          integrations: {
-            type: "array",
-            items: { type: "string", enum: AVAILABLE_INTEGRATION_SLUGS },
-            description: `Full list of enabled integration slugs for the Integrations tab. Available: ${AVAILABLE_INTEGRATION_SLUGS.join(", ")}.`,
-          },
-          settings: {
-            type: "object",
-            description: "Updates for the More tab (model, tags, starterPrompts, run limits, enabled status).",
-            properties: {
-              model: { type: "string", enum: ["lite", "pro"] },
-              tags: { type: "array", items: { type: "string" } },
-              starterPrompts: { type: "array", items: { type: "string" } },
-              maxRunsPerDay: { type: "number" },
-              maxStepsPerRun: { type: "number" },
-              useWorkspaceDefaults: { type: "boolean" },
-              enabled: { type: "boolean" },
-            },
-            additionalProperties: false,
-          },
-        },
+        required: ["content"],
         additionalProperties: false,
       },
     },
@@ -548,6 +407,7 @@ export function buildAssistantSystemPrompt({
   existingTitles,
   userPreferences = [],
   activeAgent,
+  canPushToCenterPane = true,
 }: {
   workspaceName: string;
   cosName?: string;
@@ -564,6 +424,7 @@ export function buildAssistantSystemPrompt({
   };
   userPreferences?: string[];
   activeAgent?: ActiveAgentPromptInfo;
+  canPushToCenterPane?: boolean;
 }): string {
   const listOrNone = (items: string[]) => (items.length > 0 ? items.join(", ") : "None yet");
 
@@ -599,13 +460,19 @@ export function buildAssistantSystemPrompt({
             : "- (none)"
         }`,
         `More / Settings:\n${formatSettingsSummary(activeAgent)}`,
-        [
-          "### Editing Rules for the Open Agent",
-          "- ALWAYS match the user's intent and the currently open tab. If the user says 'on the open tab', 'here', or asks for a change without naming a tab, apply it to the currently open tab.",
-          "- To add, update, toggle, or remove a Skill in the **Skills** tab, ALWAYS call `propose_agent_skill` (NEVER put skills into `instructions`).",
-          "- To update **Instructions**, **Description**, **Personality**, **Integrations**, **Guardrails**, or **More/Settings**, call `propose_agent_update` with the matching parameter.",
-          "- Every proposal shows a Before/After diff card in chat so the user can review and click **Apply to draft**.",
-        ].join("\n"),
+        canPushToCenterPane
+          ? [
+              "### Editing Rules for the Open Agent",
+              "- ALWAYS match the user's intent and the currently open tab.",
+              "- Whenever the user asks to write, add, insert, rewrite, refine, or push content into the open center pane or block (including when they quote text with `[Quoted from ...]` or `[Quote from ...]`), YOU MUST CALL `push_to_center_pane` with the exact Markdown content.",
+              "- Use `#` or `##` headings to separate top-level sections (`###` stays inside the same block). Each `#` or `##` heading automatically creates its own block in the center pane.",
+              '- CRITICAL: There are NO approval cards, change cards, or "Apply to draft" buttons. NEVER say you "staged" changes, NEVER mention a "change card" or "Apply to draft" (even if older messages in chat history used those words). Calling `push_to_center_pane` pushes directly into the center pane immediately; simply confirm in 1 short sentence that it was pushed directly into the center pane.',
+            ].join("\n")
+          : [
+              "### Editing Rules for the Open Agent",
+              "- ALWAYS match the user's intent and the currently open tab.",
+              "- There is currently NO editable text-block open in the center pane on this page/tab. Present your suggestions, drafts, or recommended field values cleanly right inside your chat reply in Markdown. NEVER say you filled in, updated, or pushed anything to the center pane.",
+            ].join("\n"),
       ]
         .filter(Boolean)
         .join("\n")
@@ -633,7 +500,9 @@ export function buildAssistantSystemPrompt({
     "## How to Help",
     "- Ask 1–2 focused questions at a time before drafting when key business details are missing.",
     "- Whenever the user shares a personal preference or asks you to remember how they like replies, IMMEDIATELY call `remember_user_preference` to save it right away.",
-    "- Whenever you draft a concrete Playbook/SOP, Rule & Guardrail, new AI Agent, a Skill, or an update to the currently open agent, ALWAYS call the matching proposal tool (`propose_sop`, `propose_rule`, `propose_agent`, `propose_agent_skill`, or `propose_agent_update`) so the user sees an interactive review card.",
+    canPushToCenterPane
+      ? '- Whenever the user asks you to write, add, insert, rewrite, or push text/Markdown into their open center pane or block (including when the user quotes text with `[Quoted from ...]` or `[Quote from ...]`), YOU MUST CALL `push_to_center_pane` so the text is pushed directly into the center pane immediately. NEVER mention "staged", "change card", or "Apply to draft" — there are no cards; simply confirm in 1 short sentence that it was pushed directly.'
+      : "- There is currently NO editable text-block open in the center pane on this page/tab. Present any suggestions, drafts, or recommended field values cleanly right inside your chat reply in Markdown, and NEVER claim that you filled in or pushed anything to the center pane.",
     "- Never invent facts about the user's company that they didn't tell you, and never duplicate an item that already exists above.",
     "- Keep replies concise, structured, and easy to act on.",
   ]

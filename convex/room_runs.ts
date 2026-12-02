@@ -80,6 +80,7 @@ export const getRunContext = internalQuery({
       agentName: selfAgent?.name ?? "Agent",
       isLounge: room?.roomKind === "lounge",
       instructionAgentId: message.trace.project?.instructionAgentId,
+      canPushToCenterPane: message.canPushToCenterPane !== false,
     };
     return { trace: message.trace, context, canvasImageDataUrl, integrationConfig, boardContext };
   },
@@ -225,26 +226,25 @@ const PRESENT_ON_BOARD_TOOL: ToolDefinition = {
   },
 };
 
-const PROPOSE_INSTRUCTION_DRAFT_TOOL: ToolDefinition = {
+const PUSH_TO_CENTER_PANE_TOOL: ToolDefinition = {
   type: "function",
   function: {
-    name: "propose_instruction_draft",
+    name: "push_to_center_pane",
     description:
-      "Propose structured Markdown instructions (split by # or ## headings) for the agent currently open on the Instructions page so the user can preview and append/replace them into the editable draft blocks.",
+      "Push text or Markdown directly into the user's open center pane (Agent Instructions, Document, Board, or Code). Use # or ## headings to separate top-level sections (### stays inside the same block). Applied immediately—no approval card.",
     parameters: {
       type: "object",
       properties: {
         title: {
           type: "string",
-          description: "Short label for this instruction draft (3-8 words).",
+          description: "Optional short label for this pushed content (max 120 chars).",
         },
-        markdown: {
+        content: {
           type: "string",
-          description:
-            "Full Markdown instructions to transfer into instruction blocks. Use # or ## headings for each section.",
+          description: "Text or Markdown content to push directly into the open center pane.",
         },
       },
-      required: ["title", "markdown"],
+      required: ["content"],
     },
   },
 };
@@ -269,8 +269,12 @@ export const run = internalAction({
         )
       : undefined;
     const extraBoardTools: ToolDefinition[] = [];
-    if (!boardContext.isLounge) extraBoardTools.push(PRESENT_ON_BOARD_TOOL);
-    if (boardContext.instructionAgentId) extraBoardTools.push(PROPOSE_INSTRUCTION_DRAFT_TOOL);
+    if (!boardContext.isLounge) {
+      extraBoardTools.push(PRESENT_ON_BOARD_TOOL);
+      if (boardContext.canPushToCenterPane) {
+        extraBoardTools.push(PUSH_TO_CENTER_PANE_TOOL);
+      }
+    }
 
     const integrations =
       extraBoardTools.length === 0
@@ -278,23 +282,26 @@ export const run = internalAction({
         : {
           definitions: [...extraBoardTools, ...(baseIntegrations?.definitions ?? [])],
           run: async (name: string, rawArguments: string) => {
-            if (name === "propose_instruction_draft" && boardContext.instructionAgentId) {
-              let parsed: { title?: string; markdown?: string } = {};
+            if (name === "push_to_center_pane") {
+              let parsed: { title?: unknown; content?: unknown } = {};
               try {
-                parsed = JSON.parse(rawArguments) as { title?: string; markdown?: string };
+                parsed = JSON.parse(rawArguments) as { title?: unknown; content?: unknown };
               } catch {
-                return "Invalid JSON arguments for propose_instruction_draft.";
+                return "Invalid JSON arguments for push_to_center_pane.";
               }
-              const markdown = (parsed.markdown ?? "").trim();
-              if (!markdown) return "Error: markdown cannot be empty.";
-              const title = (parsed.title ?? "").trim() || "Instruction draft";
-              await ctx.runMutation(internal.rooms.setInstructionDraft, {
+              const content =
+                typeof parsed.content === "string" ? parsed.content.trim().slice(0, 30_000) : "";
+              if (!content) return "Error: content cannot be empty.";
+              const title =
+                typeof parsed.title === "string"
+                  ? parsed.title.trim().slice(0, 120) || undefined
+                  : undefined;
+              await ctx.runMutation(internal.rooms.setDirectPush, {
                 messageId: args.messageId,
-                agentId: boardContext.instructionAgentId,
                 title,
-                markdown,
+                content,
               });
-              return `Prepared instruction draft "${title}" for the user to preview and apply (Append or Replace) in the card below.`;
+              return "Pushed directly into the user's center pane.";
             }
             if (name === "present_on_board") {
               let parsed: { title?: string; kind?: string; content?: string } = {};

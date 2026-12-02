@@ -51,6 +51,7 @@ export async function dispatchRuns(
     userEditedCanvas,
     imageDataUrl,
     ambientLounge,
+    canPushToCenterPane: canPushParam,
   }: {
     room: Doc<"rooms">;
     parent: Doc<"roomMessages">;
@@ -60,8 +61,10 @@ export async function dispatchRuns(
     userEditedCanvas?: boolean;
     imageDataUrl?: string;
     ambientLounge?: boolean;
+    canPushToCenterPane?: boolean;
   },
 ): Promise<void> {
+  const canPushToCenterPane = canPushParam ?? parent.canPushToCenterPane;
   const selfId = parent.sender.type === "agent" ? parent.sender.agentId : null;
   const targets = [...new Set(targetAgentIds)].filter(
     (id) => id !== selfId && room.participantAgentIds.includes(id),
@@ -230,6 +233,10 @@ export async function dispatchRuns(
     }
     const pageBlock = buildPageContextBlock(pageContext);
     const appSkillsBlock = buildMatchedAppSkillsBlock(config.skills, pageContext?.url);
+    const noBlockFallbackNote =
+      canPushToCenterPane === false
+        ? "## Center Pane Status\nThere is currently NO editable text-block open in the center pane on this tab. Present any suggestions, drafts, or recommended edits cleanly right inside your chat reply in Markdown. NEVER say you filled in, updated, or pushed anything to the center pane."
+        : "";
     const systemPrompt = [
       buildSystemPrompt({
         agentName: agent.name,
@@ -248,6 +255,7 @@ export async function dispatchRuns(
       ...(projectBlock ? [projectBlock] : []),
       ...(appSkillsBlock ? [appSkillsBlock] : []),
       ...(pageBlock ? [pageBlock] : []),
+      ...(noBlockFallbackNote ? [noBlockFallbackNote] : []),
     ].join("\n\n");
     const messageId = await ctx.db.insert("roomMessages", {
       roomId: room._id,
@@ -257,6 +265,7 @@ export async function dispatchRuns(
       mentionedAgentIds: [],
       status: "pending",
       depth,
+      ...(canPushToCenterPane !== undefined ? { canPushToCenterPane } : {}),
       trace: {
         model: MODEL_IDS[effective.model],
         systemPrompt,

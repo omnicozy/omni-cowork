@@ -54,7 +54,6 @@ export default function RoomPage() {
   const [showSettings, setShowSettings] = useState(false);
   const [openingBrief, setOpeningBrief] = useState(false);
   const [archiving, setArchiving] = useState(false);
-  const [selectedSnippet, setSelectedSnippet] = useState<{ title: string; text: string } | null>(null);
   const flushCanvasRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const isArchived = room?.status === "archived";
@@ -175,8 +174,6 @@ export default function RoomPage() {
           onSelectThread={handleSelectThread}
           activeCanvasItemId={canvasVisible ? (effectiveCanvasId ?? undefined) : undefined}
           onBeforeSend={handleBeforeSend}
-          selectedSnippet={selectedSnippet}
-          onClearSnippet={() => setSelectedSnippet(null)}
           participants={participants}
           participantUserIds={room?.participantUserIds}
           currentPresenter={room?.currentPresenter}
@@ -348,7 +345,6 @@ export default function RoomPage() {
               onOpenProjectBrief={() => void handleOpenProjectBrief()}
               liveAgentName={liveAgentName}
               onRegisterFlush={registerCanvasFlush}
-              onAskAboutSelection={setSelectedSnippet}
             />
           )}
         </div>

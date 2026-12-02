@@ -17,6 +17,7 @@ import OnboardingAssistantPanel from "./_components/onboarding-assistant-panel.t
 import ResizableRightPane from "./_components/resizable-right-pane.tsx";
 import { RightPaneProvider } from "./_lib/right-pane-context.tsx";
 import { useRightPane } from "./_lib/use-right-pane.ts";
+import { WorkspaceEditorBridgeProvider } from "./_lib/workspace-editor-bridge.tsx";
 
 function WorkspaceShell() {
   const { workspaceId, agentId, roomId } = useParams();
@@ -193,7 +194,9 @@ export default function WorkspaceLayout() {
       </Unauthenticated>
       <Authenticated>
         <RightPaneProvider>
-          <WorkspaceShell />
+          <WorkspaceEditorBridgeProvider>
+            <WorkspaceShell />
+          </WorkspaceEditorBridgeProvider>
         </RightPaneProvider>
       </Authenticated>
     </>

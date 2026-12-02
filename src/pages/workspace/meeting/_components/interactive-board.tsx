@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import {
   ArrowUp,
@@ -25,7 +25,9 @@ import type { Doc, Id } from "@/convex/_generated/dataModel.d.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
+import { splitByTopHeadings } from "@/lib/center-pane-insert.ts";
 import { cn } from "@/lib/utils.ts";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
 import BoardBlock, { type BoardAnnotation, type BoardTool, type GenericBoardBlock } from "./board-block.tsx";
 
 const PALETTE_COLORS = [
@@ -80,12 +82,30 @@ export default function InteractiveBoard({
   const meetingAddBlock = useMutation(api.meeting.addBlock);
   const meetingUploadUrl = useMutation(api.meeting.generateUploadUrl);
   const meetingUpdateMarkings = useMutation(api.meeting.updateBlockMarkings);
+  const meetingDeleteBlock = useMutation(api.meeting.deleteBlock);
 
   const projectAddBlock = useMutation(api.project_board.addBlock);
   const projectUploadUrl = useMutation(api.project_board.generateUploadUrl);
   const projectUpdateMarkings = useMutation(api.project_board.updateBlockMarkings);
   const projectUpdateContent = useMutation(api.project_board.updateBlockContent);
   const projectDeleteBlock = useMutation(api.project_board.deleteBlock);
+
+  const boardId = useId();
+  const bridge = useOptionalWorkspaceEditorBridge();
+  const activeBlockIdRef = useRef<string | null>(null);
+  const blockApplyMapRef = useRef<Map<string, (markdown: string) => () => void>>(new Map());
+
+  const handleActiveBlock = useCallback((blockId: string) => {
+    activeBlockIdRef.current = blockId;
+  }, []);
+
+  const handleRegisterBlockApply = useCallback(
+    (blockId: string, fn: ((markdown: string) => () => void) | null) => {
+      if (fn) blockApplyMapRef.current.set(blockId, fn);
+      else blockApplyMapRef.current.delete(blockId);
+    },
+    [],
+  );
 
   const isProjectMode = Boolean(projectBoardCanvasId);
   const activeWorkspaceId = workspaceId ?? meeting?.workspaceId;
@@ -123,6 +143,96 @@ export default function InteractiveBoard({
     }
     prevBlockCountRef.current = blocks.length;
   }, [blocks.length]);
+
+  // Clear active board block when clicking empty space outside any board block,
+  // while preserving it when clicking into the right-pane chat or quote overlay.
+  useEffect(() => {
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (
+        target.closest("[data-board-block]") ||
+        target.closest("[data-right-pane]") ||
+        target.closest("[data-chat-composer]") ||
+        target.closest("[data-quote-overlay]") ||
+        target.closest("[role='dialog']") ||
+        target.closest("[role='alertdialog']")
+      ) {
+        return;
+      }
+      activeBlockIdRef.current = null;
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, []);
+
+  // Register InteractiveBoard as the active center-pane target for direct AI pushes.
+  useEffect(() => {
+    if (!bridge || disabled) return;
+    return bridge.registerCenterPane({
+      id: `interactive-board-${projectBoardCanvasId ?? meeting?._id ?? boardId}`,
+      label: "Board",
+      applyPush: async (payload) => {
+        const activeId = activeBlockIdRef.current;
+        if (activeId) {
+          const applyFn = blockApplyMapRef.current.get(activeId);
+          if (applyFn) {
+            return applyFn(payload.markdown);
+          }
+        }
+
+        const chunks = splitByTopHeadings(payload.markdown);
+        if (chunks.length === 0) return;
+
+        const createdIds: string[] = [];
+        for (const chunk of chunks) {
+          const firstLine = chunk.split("\n").find((l) => l.trim()) ?? "";
+          const headingTitle = firstLine.replace(/^#{1,6}\s+/, "").trim().slice(0, 80);
+          const blockTitle = headingTitle || payload.title || "AI Section";
+          if (isProjectMode && projectBoardCanvasId) {
+            const newId = await projectAddBlock({
+              canvasItemId: projectBoardCanvasId,
+              title: blockTitle,
+              kind: "markdown",
+              content: chunk,
+            });
+            if (typeof newId === "string") createdIds.push(newId);
+          } else if (meeting) {
+            const newId = await meetingAddBlock({
+              meetingId: meeting._id,
+              title: blockTitle,
+              kind: "markdown",
+              content: chunk,
+            });
+            if (typeof newId === "string") createdIds.push(newId);
+          }
+        }
+
+        if (createdIds.length > 0) {
+          return () => {
+            for (const id of createdIds) {
+              if (isProjectMode) {
+                void projectDeleteBlock({ blockId: id as Id<"projectBoardBlocks"> }).catch(() => {});
+              } else {
+                void meetingDeleteBlock({ blockId: id as Id<"meetingBlocks"> }).catch(() => {});
+              }
+            }
+          };
+        }
+      },
+    });
+  }, [
+    bridge,
+    disabled,
+    boardId,
+    isProjectMode,
+    projectBoardCanvasId,
+    meeting,
+    projectAddBlock,
+    meetingAddBlock,
+    projectDeleteBlock,
+    meetingDeleteBlock,
+  ]);
 
   const handleAnnotationAdded = (blockId: string, item: BoardAnnotation) => {
     setUndoStack((prev) => [...prev, { blockId, item }]);
@@ -595,6 +705,8 @@ export default function InteractiveBoard({
                 boardFullWidth={fullWidth}
                 onAnnotationAdded={handleAnnotationAdded}
                 onUpdateMarkings={saveMarkings}
+                onActiveBlock={handleActiveBlock}
+                onRegisterApplyPush={handleRegisterBlockApply}
                 onUpdateContent={
                   isProjectMode
                     ? (id, patch) => projectUpdateContent({ blockId: id as Id<"projectBoardBlocks">, ...patch })

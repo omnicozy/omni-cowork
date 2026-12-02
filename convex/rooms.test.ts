@@ -334,4 +334,73 @@ describe("shared rooms", () => {
     expect(afterAgent?.latestVersion).toBe(beforeAgent?.latestVersion);
     expect(afterAgent?.hasUnpublishedChanges).toBe(beforeAgent?.hasUnpublishedChanges);
   });
+
+  it("supports push_to_center_pane direct push, markDirectPushApplied auth, and strips Quote blocks from auto-titles", async () => {
+    const { owner, outsider, roomId, settle } = await setup(["Writer"]);
+    const threadId = await owner.mutation(api.projects.createThread, { roomId });
+
+    let callCount = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          const frames = [
+            JSON.stringify({
+              type: "response.output_item.added",
+              output_index: 0,
+              item: { type: "function_call", call_id: "c1", name: "push_to_center_pane" },
+            }),
+            JSON.stringify({
+              type: "response.function_call_arguments.delta",
+              output_index: 0,
+              delta: JSON.stringify({
+                title: "Revised Intro",
+                content: "## Intro\nCrisp opening paragraph.",
+              }),
+            }),
+          ];
+          return new Response(
+            frames.map((f) => `data: ${f}\n\n`).join("") + "data: [DONE]\n\n",
+            { status: 200, headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+        const frame = JSON.stringify({
+          type: "response.output_text.delta",
+          delta: "Updated the intro in your center pane.",
+        });
+        return new Response(`data: ${frame}\n\ndata: [DONE]\n\n`, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }),
+    );
+
+    await owner.mutation(api.rooms.send, {
+      roomId,
+      threadId,
+      content: '[Quote from "Intro":\nOld opening\n]\n@Writer tighten the intro',
+    });
+    await settle();
+
+    const threads = await owner.query(api.projects.listThreads, { roomId });
+    const thread = threads.find((th) => th._id === threadId);
+    expect(thread?.title).not.toContain("Quote from");
+
+    const msgs = await owner.query(api.rooms.listMessages, { roomId, threadId });
+    const agentMsg = msgs.find((m) => m.senderType === "agent");
+    expect(agentMsg?.directPush).toMatchObject({
+      title: "Revised Intro",
+      content: "## Intro\nCrisp opening paragraph.",
+      status: "pending",
+    });
+
+    await expect(
+      outsider.mutation(api.rooms.markDirectPushApplied, { messageId: agentMsg!._id }),
+    ).rejects.toThrow(/access/);
+
+    await owner.mutation(api.rooms.markDirectPushApplied, { messageId: agentMsg!._id });
+    const updatedMsgs = await owner.query(api.rooms.listMessages, { roomId, threadId });
+    expect(updatedMsgs.find((m) => m._id === agentMsg!._id)?.directPush?.status).toBe("applied");
+  });
 });

@@ -479,8 +479,58 @@ export const listMessages = query({
           mentionedAgentIds: m.mentionedAgentIds,
           trace: m.trace,
           instructionDraft: m.instructionDraft,
+          directPush: m.directPush,
         };
       });
+  },
+});
+
+export const setDirectPush = internalMutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    title: v.optional(v.string()),
+    content: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) return null;
+    const content = args.content.trim().slice(0, 30_000);
+    if (!content) return null;
+    const title = args.title?.trim().slice(0, 120) || undefined;
+    await ctx.db.patch("roomMessages", args.messageId, {
+      directPush: {
+        id: crypto.randomUUID(),
+        ...(title ? { title } : {}),
+        content,
+        status: "pending",
+      },
+    });
+    return null;
+  },
+});
+
+export const markDirectPushApplied = mutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    status: v.optional(v.union(v.literal("applied"), v.literal("fallback"))),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Message not found" });
+    }
+    await requireRoomAccess(ctx, message.roomId);
+    const nextStatus = args.status ?? "applied";
+    if (!message.directPush || message.directPush.status !== "pending") {
+      return null;
+    }
+    await ctx.db.patch("roomMessages", args.messageId, {
+      directPush: {
+        ...message.directPush,
+        status: nextStatus,
+      },
+    });
+    return null;
   },
 });
 
@@ -542,6 +592,7 @@ export const send = mutation({
     activeCanvasItemId: v.optional(v.id("projectCanvasItems")),
     userEditedCanvas: v.optional(v.boolean()),
     imageDataUrl: v.optional(v.string()),
+    canPushToCenterPane: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const { room, user } = await requireRoomAccess(ctx, args.roomId);
@@ -607,6 +658,7 @@ export const send = mutation({
       if (thread) {
         const cleanedSnippet = content
           .replace(/^\[Selected excerpt from "[^"]*":[\s\S]*?\]\s*/i, "")
+          .replace(/\[Quote from [\s\S]*?\]\s*/gi, "")
           .replace(/@[a-z0-9_-]+/gi, "")
           .replace(/\s+/g, " ")
           .trim();
@@ -693,6 +745,7 @@ export const send = mutation({
       activeCanvasItemId: args.activeCanvasItemId,
       userEditedCanvas: args.userEditedCanvas,
       imageDataUrl: safeImageDataUrl,
+      canPushToCenterPane: args.canPushToCenterPane,
     });
     return null;
   },

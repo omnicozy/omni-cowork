@@ -26,6 +26,7 @@ type Props = {
   onToggleEdit: () => void;
   onMove: (direction: -1 | 1) => void;
   onDelete: () => void;
+  onSelectionChange?: (start: number, end: number) => void;
 };
 
 type Format = { before: string; after: string; placeholder: string; linePrefix?: boolean };
@@ -47,8 +48,13 @@ export default function InstructionBlock({
   onToggleEdit,
   onMove,
   onDelete,
+  onSelectionChange,
 }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
+
+  const reportSelection = (el: HTMLTextAreaElement) => {
+    onSelectionChange?.(el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length);
+  };
 
   const apply = (f: Format) => {
     const el = ref.current;
@@ -68,7 +74,11 @@ export default function InstructionBlock({
   };
 
   return (
-    <div className="group relative rounded-xl border bg-card transition-colors hover:border-primary/40">
+    <div
+      data-instruction-block
+      data-quote-source="Instructions"
+      className="group relative rounded-xl border bg-card transition-colors hover:border-primary/40"
+    >
       <div
         className={cn(
           "absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-lg border bg-popover p-0.5 shadow-sm transition-opacity",
@@ -129,7 +139,14 @@ export default function InstructionBlock({
           value={text}
           maxLength={maxLength}
           placeholder="# HEADING&#10;Write the section here. Markdown is supported."
-          onChange={(e) => onChange(e.target.value)}
+          onFocus={(e) => reportSelection(e.currentTarget)}
+          onSelect={(e) => reportSelection(e.currentTarget)}
+          onKeyUp={(e) => reportSelection(e.currentTarget)}
+          onClick={(e) => reportSelection(e.currentTarget)}
+          onChange={(e) => {
+            onChange(e.target.value);
+            reportSelection(e.currentTarget);
+          }}
           className="field-sizing-content min-h-32 resize-none border-0 bg-transparent p-5 pt-12 font-mono text-[13px] leading-relaxed shadow-none focus-visible:ring-0"
         />
       ) : (

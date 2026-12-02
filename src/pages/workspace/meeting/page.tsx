@@ -87,7 +87,6 @@ export default function MeetingPage() {
     picked: boolean;
     id: Id<"projectThreads"> | undefined;
   }>({ picked: false, id: undefined });
-  const [selectedSnippet, setSelectedSnippet] = useState<{ title: string; text: string } | null>(null);
   const flushCanvasRef = useRef<(() => Promise<boolean>) | null>(null);
 
   const activeThreads = useMemo(
@@ -191,8 +190,6 @@ export default function MeetingPage() {
       onSelectThread={(nextId) => setThreadState({ picked: true, id: nextId })}
       activeCanvasItemId={!showSettings ? (effectiveCanvasId ?? undefined) : undefined}
       onBeforeSend={handleBeforeSend}
-      selectedSnippet={selectedSnippet}
-      onClearSnippet={() => setSelectedSnippet(null)}
       participants={room.participants}
       participantUserIds={room.participantUserIds}
       currentPresenter={room.currentPresenter}
@@ -328,7 +325,6 @@ export default function MeetingPage() {
               onSelectId={handleSelectCanvasId}
               onOpenSettings={() => setShowSettings(true)}
               onRegisterFlush={registerCanvasFlush}
-              onAskAboutSelection={setSelectedSnippet}
             />
           )}
         </div>

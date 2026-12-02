@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -12,7 +12,6 @@ import {
   ListOrdered,
   Plus,
   Quote,
-  Sparkles,
   Table as TableIcon,
   Trash2,
   Type,
@@ -23,12 +22,17 @@ import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { compressImageFileToDataUrl } from "@/lib/chat-attachments.ts";
 import {
+  insertIntoDocBlocks,
+  type DocBlockSelection,
+} from "@/lib/center-pane-insert.ts";
+import {
   docBlocksToMarkdown,
   markdownToDocBlocks,
   newDocBlockId,
   type DocBlock,
 } from "@/lib/doc-blocks.ts";
 import { cn } from "@/lib/utils.ts";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
 
 type SlashCommandDef = {
   id: string;
@@ -186,29 +190,76 @@ type NotionBlockEditorProps = {
   value: string;
   disabled?: boolean;
   header?: React.ReactNode;
+  quoteSourceLabel?: string;
+  registerBridge?: boolean;
+  onRegisterApplyPush?: (fn: ((markdown: string) => () => void) | null) => void;
+  onSelectionActive?: () => void;
   onChange: (nextMarkdown: string) => void;
-  onAskAboutSelection?: (snippet: string) => void;
 };
 
 export default function NotionBlockEditor({
   value,
   disabled = false,
   header,
+  quoteSourceLabel,
+  registerBridge = false,
+  onRegisterApplyPush,
+  onSelectionActive,
   onChange,
-  onAskAboutSelection,
 }: NotionBlockEditorProps) {
+  const editorId = useId();
+  const bridge = useOptionalWorkspaceEditorBridge();
   const [blocks, setBlocks] = useState<DocBlock[]>(() => markdownToDocBlocks(value));
   const [lastSyncedValue, setLastSyncedValue] = useState(value);
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [slashTarget, setSlashTarget] = useState<{ blockId: string; query: string } | null>(null);
-  const [selectedText, setSelectedText] = useState("");
   const [slashIndex, setSlashIndex] = useState(0);
   const [gutterMenu, setGutterMenu] = useState<{ blockId: string; mode: "add" | "actions" } | null>(null);
   const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ blockId: string; position: "before" | "after" } | null>(null);
   const [editingListItem, setEditingListItem] = useState<{ blockId: string; idx: number } | null>(null);
+  const activeSelRef = useRef<DocBlockSelection | null>(null);
   const imgUploadTargetRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const recordSelection = (
+    blockId: string,
+    el: HTMLInputElement | HTMLTextAreaElement,
+    listItemIndex?: number,
+  ) => {
+    activeSelRef.current = {
+      blockId,
+      start: el.selectionStart ?? el.value.length,
+      end: el.selectionEnd ?? el.value.length,
+      ...(listItemIndex !== undefined ? { listItemIndex } : {}),
+    };
+    onSelectionActive?.();
+  };
+
+  // Clear silent selection when clicking empty space outside any doc block,
+  // while preserving selection when clicking into the right-pane chat or quote overlay.
+  useEffect(() => {
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (
+        target.closest("[data-doc-block]") ||
+        target.closest("[data-right-pane]") ||
+        target.closest("[data-chat-composer]") ||
+        target.closest("[data-quote-overlay]") ||
+        target.closest("[data-block-menu]") ||
+        target.closest("[role='dialog']") ||
+        target.closest("[role='alertdialog']")
+      ) {
+        return;
+      }
+      activeSelRef.current = null;
+      setFocusedBlockId(null);
+      setEditingListItem(null);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, []);
 
   // Close floating menus (gutter add/actions, slash commands) when clicking anywhere else.
   const menuOpen = gutterMenu !== null || slashTarget !== null;
@@ -246,6 +297,46 @@ export default function NotionBlockEditor({
     setLastSyncedValue(md);
     onChange(md);
   };
+
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+
+  const applyDirectPush = (incomingMarkdown: string): (() => void) => {
+    const prevBlocks = blocksRef.current;
+    const nextBlocks = insertIntoDocBlocks(
+      prevBlocks,
+      activeSelRef.current,
+      incomingMarkdown,
+    );
+    commitRef.current(nextBlocks);
+    return () => {
+      commitRef.current(prevBlocks);
+    };
+  };
+
+  const applyDirectPushRef = useRef(applyDirectPush);
+  applyDirectPushRef.current = applyDirectPush;
+
+  useEffect(() => {
+    if (!onRegisterApplyPush) return;
+    if (disabled) {
+      onRegisterApplyPush(null);
+      return;
+    }
+    onRegisterApplyPush((md) => applyDirectPushRef.current(md));
+    return () => onRegisterApplyPush(null);
+  }, [onRegisterApplyPush, disabled]);
+
+  useEffect(() => {
+    if (!registerBridge || disabled || !bridge) return;
+    return bridge.registerCenterPane({
+      id: `doc-editor-${editorId}`,
+      label: quoteSourceLabel || "Document",
+      applyPush: (payload) => applyDirectPushRef.current(payload.markdown),
+    });
+  }, [registerBridge, disabled, bridge, editorId, quoteSourceLabel]);
 
   const updateBlock = (id: string, updater: (b: DocBlock) => DocBlock) => {
     commit(blocks.map((b) => (b.id === id ? updater(b) : b)));
@@ -382,47 +473,12 @@ export default function NotionBlockEditor({
     }
   };
 
-  const captureSelection = () => {
-    if (!onAskAboutSelection) return;
-    const activeEl = document.activeElement;
-    if (
-      activeEl instanceof HTMLTextAreaElement ||
-      activeEl instanceof HTMLInputElement
-    ) {
-      const start = activeEl.selectionStart ?? 0;
-      const end = activeEl.selectionEnd ?? 0;
-      const picked = activeEl.value.slice(start, end).trim();
-      setSelectedText(picked);
-      return;
-    }
-    const sel = window.getSelection()?.toString().trim() ?? "";
-    setSelectedText(sel);
-  };
-
   return (
-    <div className="relative mx-auto flex h-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-card">
+    <div
+      data-quote-source={quoteSourceLabel ?? "Document"}
+      className="relative mx-auto flex h-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-card"
+    >
       {header}
-
-      {onAskAboutSelection && selectedText && (
-        <div className="flex items-center justify-between gap-2 border-b bg-primary/8 px-3 py-1 text-xs">
-          <span className="truncate text-muted-foreground">
-            Selected: <span className="font-medium text-foreground">“{selectedText.slice(0, 80)}{selectedText.length > 80 ? "…" : ""}”</span>
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              onAskAboutSelection(selectedText.slice(0, 1200));
-              setSelectedText("");
-            }}
-            className="h-6 shrink-0 cursor-pointer gap-1 px-2 text-[11px] font-medium text-primary"
-          >
-            <Sparkles className="size-3" /> Ask Agent
-          </Button>
-        </div>
-      )}
 
       <input
         ref={fileInputRef}
@@ -436,11 +492,7 @@ export default function NotionBlockEditor({
         }}
       />
 
-      <div
-        className="flex-1 space-y-1.5 overflow-y-auto px-4 py-4"
-        onMouseUp={captureSelection}
-        onKeyUp={captureSelection}
-      >
+      <div className="flex-1 space-y-1.5 overflow-y-auto px-4 py-4">
         {blocks.map((block, index) => {
           const isEditing = !disabled && focusedBlockId === block.id;
           const activeGutter = gutterMenu?.blockId === block.id ? gutterMenu.mode : null;
@@ -452,6 +504,7 @@ export default function NotionBlockEditor({
           return (
             <div
               key={block.id}
+              data-doc-block
               onDragOver={(e) => {
                 if (disabled || !draggedBlockId || draggedBlockId === block.id) return;
                 e.preventDefault();
@@ -616,19 +669,6 @@ export default function NotionBlockEditor({
                   >
                     <ArrowDown className="size-3.5" /> Move down
                   </button>
-                  {onAskAboutSelection && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const snippet = docBlocksToMarkdown([block]).trim();
-                        if (snippet) onAskAboutSelection(snippet.slice(0, 1200));
-                        setGutterMenu(null);
-                      }}
-                      className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-primary hover:bg-accent"
-                    >
-                      <Sparkles className="size-3.5" /> Ask Agent about block
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -648,8 +688,15 @@ export default function NotionBlockEditor({
                   <input
                     autoFocus
                     value={block.text}
+                    onFocus={(e) => recordSelection(block.id, e.currentTarget)}
+                    onSelect={(e) => recordSelection(block.id, e.currentTarget)}
+                    onKeyUp={(e) => recordSelection(block.id, e.currentTarget)}
+                    onClick={(e) => recordSelection(block.id, e.currentTarget)}
                     onBlur={() => setFocusedBlockId(null)}
-                    onChange={(e) => handleTextChange(block.id, e.target.value)}
+                    onChange={(e) => {
+                      handleTextChange(block.id, e.target.value);
+                      recordSelection(block.id, e.currentTarget);
+                    }}
                     onKeyDown={(e) => handleKeyDown(e, block)}
                     placeholder={`Heading ${block.type.slice(1)}`}
                     className={cn(
@@ -687,10 +734,17 @@ export default function NotionBlockEditor({
                     autoFocus
                     rows={Math.max(1, block.text.split("\n").length)}
                     value={block.text}
+                    onFocus={(e) => recordSelection(block.id, e.currentTarget)}
+                    onSelect={(e) => recordSelection(block.id, e.currentTarget)}
+                    onKeyUp={(e) => recordSelection(block.id, e.currentTarget)}
+                    onClick={(e) => recordSelection(block.id, e.currentTarget)}
                     onBlur={() => {
                       setTimeout(() => setFocusedBlockId((cur) => (cur === block.id ? null : cur)), 150);
                     }}
-                    onChange={(e) => handleTextChange(block.id, e.target.value)}
+                    onChange={(e) => {
+                      handleTextChange(block.id, e.target.value);
+                      recordSelection(block.id, e.currentTarget);
+                    }}
                     onKeyDown={(e) => handleKeyDown(e, block)}
                     placeholder="Type '/' for commands (table, heading, callout, image)..."
                     className="field-sizing-content w-full resize-none bg-transparent text-sm leading-relaxed outline-none"
@@ -734,8 +788,15 @@ export default function NotionBlockEditor({
                         autoFocus
                         rows={Math.max(1, block.text.split("\n").length)}
                         value={block.text}
+                        onFocus={(e) => recordSelection(block.id, e.currentTarget)}
+                        onSelect={(e) => recordSelection(block.id, e.currentTarget)}
+                        onKeyUp={(e) => recordSelection(block.id, e.currentTarget)}
+                        onClick={(e) => recordSelection(block.id, e.currentTarget)}
                         onBlur={() => setFocusedBlockId(null)}
-                        onChange={(e) => handleTextChange(block.id, e.target.value)}
+                        onChange={(e) => {
+                          handleTextChange(block.id, e.target.value);
+                          recordSelection(block.id, e.currentTarget);
+                        }}
                         placeholder={block.type === "callout" ? "Callout note..." : "Quote..."}
                         className="field-sizing-content w-full resize-none bg-transparent text-sm leading-relaxed not-italic outline-none"
                       />
@@ -781,7 +842,13 @@ export default function NotionBlockEditor({
                             autoFocus
                             rows={1}
                             value={itemText}
-                            onFocus={() => setFocusedBlockId(block.id)}
+                            onFocus={(e) => {
+                              setFocusedBlockId(block.id);
+                              recordSelection(block.id, e.currentTarget, itemIdx);
+                            }}
+                            onSelect={(e) => recordSelection(block.id, e.currentTarget, itemIdx)}
+                            onKeyUp={(e) => recordSelection(block.id, e.currentTarget, itemIdx)}
+                            onClick={(e) => recordSelection(block.id, e.currentTarget, itemIdx)}
                             onBlur={() =>
                               setEditingListItem((cur) =>
                                 cur?.blockId === block.id && cur.idx === itemIdx ? null : cur,
@@ -791,6 +858,7 @@ export default function NotionBlockEditor({
                               const nextItems = [...block.items];
                               nextItems[itemIdx] = e.target.value.replace(/\n/g, " ");
                               setItems(nextItems);
+                              recordSelection(block.id, e.currentTarget, itemIdx);
                             }}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" && !e.shiftKey) {

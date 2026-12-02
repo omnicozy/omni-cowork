@@ -1,6 +1,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
+import { parseAssistantToolCall } from "./lib/assistant_prompt";
 import schema from "./schema";
 import { modules } from "./test.setup";
 
@@ -52,36 +53,16 @@ describe("setup assistant", () => {
     await outsider.mutation(api.users.updateCurrentUser, {});
     const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
 
-    let callCount = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => {
-        callCount += 1;
-        if (callCount === 1) {
-          return sseResponse([
-            JSON.stringify({
-              type: "response.output_item.added",
-              output_index: 0,
-              item: { type: "function_call", call_id: "c1", name: "propose_sop" },
-            }),
-            JSON.stringify({
-              type: "response.function_call_arguments.delta",
-              output_index: 0,
-              delta: JSON.stringify({
-                title: "Refund Handling",
-                department: "Support",
-                body: "Purpose: Handle refund requests clearly.",
-              }),
-            }),
-          ]);
-        }
-        return sseResponse([
+      vi.fn(async () =>
+        sseResponse([
           JSON.stringify({
             type: "response.output_text.delta",
             delta: "I drafted a Refund Handling SOP for your review.",
           }),
-        ]);
-      }),
+        ]),
+      ),
     );
 
     const assistantId = await owner.mutation(api.assistant.send, {
@@ -90,6 +71,22 @@ describe("setup assistant", () => {
       pageContext: "Company SOPs",
     });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const parsedProposal = parseAssistantToolCall(
+      "propose_sop",
+      JSON.stringify({
+        title: "Refund Handling",
+        department: "Support",
+        body: "Purpose: Handle refund requests clearly.",
+      }),
+    );
+    expect(parsedProposal).toBeTruthy();
+    await t.mutation(internal.assistant.writeProgress, {
+      messageId: assistantId,
+      content: "I drafted a Refund Handling SOP for your review.",
+      status: "done",
+      proposals: [parsedProposal!],
+    });
 
     // Nothing written to sops until user explicitly approves.
     expect(await owner.query(api.sops.list, { workspaceId })).toHaveLength(0);
@@ -135,29 +132,13 @@ describe("setup assistant", () => {
     await owner.mutation(api.users.updateCurrentUser, {});
     const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
 
-    let callCount = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => {
-        callCount += 1;
-        if (callCount === 1) {
-          return sseResponse([
-            JSON.stringify({
-              type: "response.output_item.added",
-              output_index: 0,
-              item: { type: "function_call", call_id: "c1", name: "propose_rule" },
-            }),
-            JSON.stringify({
-              type: "response.function_call_arguments.delta",
-              output_index: 0,
-              delta: JSON.stringify({ title: "No PII", rule: "Never output personal data." }),
-            }),
-          ]);
-        }
-        return sseResponse([
+      vi.fn(async () =>
+        sseResponse([
           JSON.stringify({ type: "response.output_text.delta", delta: "Here is a rule." }),
-        ]);
-      }),
+        ]),
+      ),
     );
 
     const assistantId = await owner.mutation(api.assistant.send, {
@@ -165,6 +146,18 @@ describe("setup assistant", () => {
       content: "Suggest a rule",
     });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const parsedProposal = parseAssistantToolCall(
+      "propose_rule",
+      JSON.stringify({ title: "No PII", rule: "Never output personal data." }),
+    );
+    expect(parsedProposal).toBeTruthy();
+    await t.mutation(internal.assistant.writeProgress, {
+      messageId: assistantId,
+      content: "Here is a rule.",
+      status: "done",
+      proposals: [parsedProposal!],
+    });
 
     const messages = await owner.query(api.assistant.listMessages, { workspaceId });
     const proposalId = messages[1]?.proposals?.[0]?.id;
@@ -192,31 +185,13 @@ describe("setup assistant", () => {
       instructions: "Old instructions.",
     });
 
-    let callCount = 0;
     let seenSystemPrompt = "";
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-        callCount += 1;
-        if (callCount === 1 && typeof init?.body === "string") {
+        if (typeof init?.body === "string") {
           const parsed = JSON.parse(init.body) as { instructions?: string };
           seenSystemPrompt = parsed.instructions ?? "";
-        }
-        if (callCount === 1) {
-          return sseResponse([
-            JSON.stringify({
-              type: "response.output_item.added",
-              output_index: 0,
-              item: { type: "function_call", call_id: "c1", name: "propose_agent_update" },
-            }),
-            JSON.stringify({
-              type: "response.function_call_arguments.delta",
-              output_index: 0,
-              delta: JSON.stringify({
-                instructions: "## Role\nVerify every source and cite URLs.",
-              }),
-            }),
-          ]);
         }
         return sseResponse([
           JSON.stringify({ type: "response.output_text.delta", delta: "Ready to update." }),
@@ -234,6 +209,19 @@ describe("setup assistant", () => {
 
     expect(seenSystemPrompt).toContain("Currently Open Agent (Center Pane): Research Analyst");
     expect(seenSystemPrompt).toContain("Old instructions.");
+
+    const parsedProposal = parseAssistantToolCall(
+      "propose_agent_update",
+      JSON.stringify({ instructions: "## Role\nVerify every source and cite URLs." }),
+      { id: agentId, name: "Research Analyst" },
+    );
+    expect(parsedProposal).toBeTruthy();
+    await t.mutation(internal.assistant.writeProgress, {
+      messageId: assistantId,
+      content: "Ready to update.",
+      status: "done",
+      proposals: [parsedProposal!],
+    });
 
     const messages = await owner.query(api.assistant.listMessages, { workspaceId });
     const proposal = messages[1]?.proposals?.[0];
@@ -311,34 +299,12 @@ describe("setup assistant", () => {
     });
 
     let seenSystemPrompt = "";
-    let callCount = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-        callCount += 1;
-        if (callCount === 1 && typeof init?.body === "string") {
+        if (typeof init?.body === "string") {
           const parsed = JSON.parse(init.body) as { instructions?: string };
           seenSystemPrompt = parsed.instructions ?? "";
-        }
-        if (callCount === 1) {
-          return sseResponse([
-            JSON.stringify({
-              type: "response.output_item.added",
-              output_index: 0,
-              item: { type: "function_call", call_id: "c1", name: "propose_agent_skill" },
-            }),
-            JSON.stringify({
-              type: "response.function_call_arguments.delta",
-              output_index: 0,
-              delta: JSON.stringify({
-                action: "add",
-                name: "Action Plan Builder",
-                description: "Turn any goal into a practical step-by-step plan.",
-                instructions: "1. Restate goal\n2. List steps\n3. Suggest next action",
-                enabled: true,
-              }),
-            }),
-          ]);
         }
         return sseResponse([
           JSON.stringify({
@@ -364,6 +330,25 @@ describe("setup assistant", () => {
     expect(seenSystemPrompt).toContain("**Currently Open Tab**: Skills (`skills`)");
     expect(seenSystemPrompt).toContain("Description: Unsaved draft description");
 
+    const parsedProposal = parseAssistantToolCall(
+      "propose_agent_skill",
+      JSON.stringify({
+        action: "add",
+        name: "Action Plan Builder",
+        description: "Turn any goal into a practical step-by-step plan.",
+        instructions: "1. Restate goal\n2. List steps\n3. Suggest next action",
+        enabled: true,
+      }),
+      { id: agentId, name: "COZ" },
+    );
+    expect(parsedProposal).toBeTruthy();
+    await t.mutation(internal.assistant.writeProgress, {
+      messageId: assistantId,
+      content: "I staged the Action Plan Builder skill for your Skills tab.",
+      status: "done",
+      proposals: [parsedProposal!],
+    });
+
     const messages = await owner.query(api.assistant.listMessages, { workspaceId });
     const proposal = messages[1]?.proposals?.[0];
     expect(proposal?.kind).toBe("update_agent");
@@ -379,5 +364,69 @@ describe("setup assistant", () => {
     });
     const afterDraftOnly = await owner.query(api.agents.get, { agentId });
     expect(afterDraftOnly.skills ?? []).toHaveLength(0);
+  });
+
+  it("handles push_to_center_pane direct push and enforces BOLA on markDirectPushApplied", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({ subject: "a", tokenIdentifier: "test|a", name: "Nico" });
+    const outsider = t.withIdentity({ subject: "b", tokenIdentifier: "test|b" });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    await outsider.mutation(api.users.updateCurrentUser, {});
+    const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
+
+    let callCount = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return sseResponse([
+            JSON.stringify({
+              type: "response.output_item.added",
+              output_index: 0,
+              item: { type: "function_call", call_id: "c1", name: "push_to_center_pane" },
+            }),
+            JSON.stringify({
+              type: "response.function_call_arguments.delta",
+              output_index: 0,
+              delta: JSON.stringify({
+                title: "Escalation Rules",
+                content: "## Escalation\nEscalate billing disputes to finance.",
+              }),
+            }),
+          ]);
+        }
+        return sseResponse([
+          JSON.stringify({
+            type: "response.output_text.delta",
+            delta: "Pushed the escalation section into your center pane.",
+          }),
+        ]);
+      }),
+    );
+
+    const assistantId = await owner.mutation(api.assistant.send, {
+      workspaceId,
+      content: '[Quote from "Role":\nHandle tickets\n]\nAdd an escalation section.',
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const messages = await owner.query(api.assistant.listMessages, { workspaceId });
+    const assistantMsg = messages.find((m) => m._id === assistantId);
+    expect(assistantMsg?.directPush).toMatchObject({
+      title: "Escalation Rules",
+      content: "## Escalation\nEscalate billing disputes to finance.",
+      status: "pending",
+    });
+    expect(assistantMsg?.directPush?.id).toBeTruthy();
+
+    // Outsider cannot mark applied (BOLA guard).
+    await expect(
+      outsider.mutation(api.assistant.markDirectPushApplied, { messageId: assistantId }),
+    ).rejects.toThrow();
+
+    await owner.mutation(api.assistant.markDirectPushApplied, { messageId: assistantId });
+    const afterApplied = await owner.query(api.assistant.listMessages, { workspaceId });
+    expect(afterApplied.find((m) => m._id === assistantId)?.directPush?.status).toBe("applied");
   });
 });

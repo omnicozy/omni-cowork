@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { ArrowUp, Camera, FileText, Image as ImageIcon, Mic, MicOff, Plus, Square, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ArrowUp, Camera, FileText, Image as ImageIcon, Mic, MicOff, Plus, Quote, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { ROOM_LIMITS } from "@/convex/lib/room_limits.ts";
 import { Button } from "@/components/ui/button.tsx";
@@ -17,6 +17,10 @@ import {
   compressImageFileToDataUrl,
   readTextReferenceFile,
 } from "@/lib/chat-attachments.ts";
+import {
+  formatQuotesForMessage,
+  useOptionalWorkspaceEditorBridge,
+} from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
 
 type Participant = { _id: string; name: string; color: string; systemRole?: string | null };
 
@@ -29,8 +33,6 @@ export type RoomComposerPayload = {
 type RoomComposerProps = {
   participants: Participant[];
   busy: boolean;
-  selectedSnippet?: { title: string; text: string } | null;
-  onClearSnippet?: () => void;
   onSend: (payload: RoomComposerPayload) => Promise<boolean>;
   onStop: () => void;
   renderParticipantBar?: (insertMention: (name: string) => void) => React.ReactNode;
@@ -39,8 +41,6 @@ type RoomComposerProps = {
 export default function RoomComposer({
   participants,
   busy,
-  selectedSnippet,
-  onClearSnippet,
   onSend,
   onStop,
   renderParticipantBar,
@@ -52,14 +52,29 @@ export default function RoomComposer({
 
   const docInputRef = useRef<HTMLInputElement>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerId = useId();
+  const bridge = useOptionalWorkspaceEditorBridge();
+  const quotes = bridge?.quotes ?? [];
+
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.registerComposer({
+      id: `room-composer-${composerId}`,
+      focus: () => textareaRef.current?.focus(),
+    });
+  }, [bridge, composerId]);
+
   const { listening, toggleDictation, stopDictation } = useVoiceDictation({
     text,
     setText,
     maxLength: ROOM_LIMITS.messageLength,
+    textareaRef,
   });
 
   const canSend =
-    (text.trim().length > 0 || Boolean(imageDataUrl) || Boolean(referenceFile)) && !sending;
+    (text.trim().length > 0 || quotes.length > 0 || Boolean(imageDataUrl) || Boolean(referenceFile)) &&
+    !sending;
 
   const attachImage = async (file: File) => {
     try {
@@ -101,8 +116,9 @@ export default function RoomComposer({
     if (!canSend) return;
     if (listening) stopDictation();
     setSending(true);
+    const combinedText = formatQuotesForMessage(quotes, text).slice(0, ROOM_LIMITS.messageLength);
     const sent = await onSend({
-      text: text.trim(),
+      text: combinedText,
       imageDataUrl: imageDataUrl ?? undefined,
       referenceFile: referenceFile ?? undefined,
     });
@@ -111,6 +127,7 @@ export default function RoomComposer({
       setText("");
       setImageDataUrl(null);
       setReferenceFile(null);
+      bridge?.clearQuotes();
     }
   };
 
@@ -118,7 +135,7 @@ export default function RoomComposer({
     setText((t) => `${t}${t && !t.endsWith(" ") ? " " : ""}@${name} `);
 
   return (
-    <div className="space-y-2">
+    <div data-chat-composer className="space-y-2">
       {renderParticipantBar ? (
         renderParticipantBar(mention)
       ) : (
@@ -143,26 +160,29 @@ export default function RoomComposer({
         </div>
       )}
 
-      {(imageDataUrl || referenceFile || selectedSnippet || listening) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {selectedSnippet && (
-            <div className="flex max-w-full items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/8 px-2 py-1 text-xs">
-              <FileText className="size-3.5 shrink-0 text-primary" />
-              <span className="max-w-[200px] truncate text-[11px] font-medium">
-                Selection from {selectedSnippet.title}
+      {(quotes.length > 0 || imageDataUrl || referenceFile || listening) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {quotes.map((q) => (
+            <div
+              key={q.id}
+              title={q.text}
+              className="flex max-w-full items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/8 px-2 py-1 text-xs"
+            >
+              <Quote className="size-3 shrink-0 text-primary" />
+              <span className="max-w-[200px] truncate text-[11px]">
+                <span className="font-medium text-foreground">{q.sourceLabel}:</span>{" "}
+                <span className="text-muted-foreground">{q.text.replace(/\s+/g, " ")}</span>
               </span>
-              {onClearSnippet && (
-                <button
-                  type="button"
-                  aria-label="Remove selection"
-                  onClick={onClearSnippet}
-                  className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3" />
-                </button>
-              )}
+              <button
+                type="button"
+                aria-label={`Remove quote from ${q.sourceLabel}`}
+                onClick={() => bridge?.removeQuote(q.id)}
+                className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3" />
+              </button>
             </div>
-          )}
+          ))}
           {imageDataUrl && (
             <div className="flex items-center gap-1.5 rounded-lg border bg-card p-1 pr-2 text-xs">
               <img
@@ -238,6 +258,7 @@ export default function RoomComposer({
           Message the room
         </label>
         <Textarea
+          ref={textareaRef}
           id="room-input"
           value={text}
           maxLength={ROOM_LIMITS.messageLength}

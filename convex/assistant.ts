@@ -23,7 +23,12 @@ import { MODEL_IDS, type ChatMessage } from "./lib/gateway";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { cleanText } from "./lib/validation";
 import { loadWorkspaceSettings } from "./lib/workspace_settings";
-import { assistantProposal, type AssistantProposal } from "./schema/assistant";
+import {
+  assistantProposal,
+  directPushPayload,
+  type AssistantProposal,
+  type DirectPushPayload,
+} from "./schema/assistant";
 import { SOP_LIMITS } from "./sops";
 
 const MAX_MESSAGES_LISTED = 50;
@@ -258,6 +263,7 @@ export const send = mutation({
     draftSnapshot: v.optional(v.string()),
     imageDataUrl: v.optional(v.string()),
     imageAutoCaptured: v.optional(v.boolean()),
+    canPushToCenterPane: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<Id<"assistantMessages">> => {
     const { user, membership } = await requireMember(ctx, args.workspaceId);
@@ -303,6 +309,9 @@ export const send = mutation({
       agentId: validAgentId,
       agentTab,
       draftSnapshot,
+      ...(args.canPushToCenterPane !== undefined
+        ? { canPushToCenterPane: args.canPushToCenterPane }
+        : {}),
     });
 
     await ctx.scheduler.runAfter(0, internal.assistant.run, { messageId: assistantId });
@@ -469,6 +478,34 @@ export const dismissProposal = mutation({
   },
 });
 
+export const markDirectPushApplied = mutation({
+  args: {
+    messageId: v.id("assistantMessages"),
+    status: v.optional(v.union(v.literal("applied"), v.literal("fallback"))),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("assistantMessages", args.messageId);
+    if (!message) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Assistant message not found" });
+    }
+    const { user } = await requireMember(ctx, message.workspaceId);
+    if (message.userId !== user._id) {
+      throw new ConvexError({ code: "FORBIDDEN", message: "This setup thread belongs to someone else" });
+    }
+    const nextStatus = args.status ?? "applied";
+    if (!message.directPush || message.directPush.status !== "pending") {
+      return null;
+    }
+    await ctx.db.patch("assistantMessages", message._id, {
+      directPush: {
+        ...message.directPush,
+        status: nextStatus,
+      },
+    });
+    return null;
+  },
+});
+
 export const getRunContext = internalQuery({
   args: { messageId: v.id("assistantMessages") },
   handler: async (ctx, args) => {
@@ -536,6 +573,7 @@ export const getRunContext = internalQuery({
         ? userMemories.filter((m) => !m.supersededAt).map((m) => m.text)
         : [];
 
+    const canPushToCenterPane = message.canPushToCenterPane !== false;
     const systemPrompt = buildAssistantSystemPrompt({
       workspaceName: workspace?.name ?? "Company",
       cosName: cosAgent?.name ?? "Chief of Staff",
@@ -552,6 +590,7 @@ export const getRunContext = internalQuery({
       },
       userPreferences,
       activeAgent: activeAgentInfo,
+      canPushToCenterPane,
     });
 
     const context: ChatMessage[] = history
@@ -567,6 +606,7 @@ export const getRunContext = internalQuery({
       workspaceId: message.workspaceId,
       userId: message.userId,
       cosAgentId: cosAgent?._id,
+      canPushToCenterPane,
       systemPrompt,
       context,
       activeAgent:
@@ -604,6 +644,7 @@ export const writeProgress = internalMutation({
     status: v.union(v.literal("streaming"), v.literal("done"), v.literal("error")),
     error: v.optional(v.string()),
     proposals: v.optional(v.array(assistantProposal)),
+    directPush: v.optional(directPushPayload),
   },
   handler: async (ctx, args): Promise<boolean> => {
     const message = await ctx.db.get("assistantMessages", args.messageId);
@@ -613,6 +654,7 @@ export const writeProgress = internalMutation({
       status: args.status,
       error: args.error,
       ...(args.proposals !== undefined ? { proposals: args.proposals } : {}),
+      ...(args.directPush !== undefined ? { directPush: args.directPush } : {}),
     });
     return true;
   },
@@ -627,6 +669,7 @@ export const run = internalAction({
     if (!runContext) return null;
 
     const staged: AssistantProposal[] = [];
+    let directPush: DirectPushPayload | undefined;
     const state = newStreamState();
     const flush = (status: "streaming" | "done" | "error", error?: string) =>
       ctx.runMutation(internal.assistant.writeProgress, {
@@ -635,7 +678,14 @@ export const run = internalAction({
         status,
         error,
         proposals: staged.length > 0 ? staged : undefined,
+        directPush,
       });
+
+    const toolDefinitions = runContext.canPushToCenterPane
+      ? ASSISTANT_TOOL_DEFINITIONS
+      : ASSISTANT_TOOL_DEFINITIONS.filter(
+          (t) => t.function.name !== ASSISTANT_TOOL_NAMES.pushToCenterPane,
+        );
 
     try {
       const completed = await streamReply({
@@ -643,7 +693,7 @@ export const run = internalAction({
         model: MODEL_IDS.lite,
         messages: [{ role: "system", content: runContext.systemPrompt }, ...runContext.context],
         knowledge: {
-          definitions: ASSISTANT_TOOL_DEFINITIONS,
+          definitions: toolDefinitions,
           run: async (name, rawArgs) => {
             if (name === ASSISTANT_TOOL_NAMES.rememberUserPreference) {
               try {
@@ -660,6 +710,27 @@ export const run = internalAction({
                 return "Could not parse preference.";
               }
             }
+            if (name === ASSISTANT_TOOL_NAMES.pushToCenterPane) {
+              try {
+                const parsed = JSON.parse(rawArgs) as { title?: unknown; content?: unknown };
+                const content =
+                  typeof parsed.content === "string" ? parsed.content.trim().slice(0, 30_000) : "";
+                if (!content) return "Content cannot be empty.";
+                const title =
+                  typeof parsed.title === "string"
+                    ? parsed.title.trim().slice(0, 120) || undefined
+                    : undefined;
+                directPush = {
+                  id: crypto.randomUUID(),
+                  ...(title ? { title } : {}),
+                  content,
+                  status: "pending",
+                };
+                return "Pushed directly to the user's center pane.";
+              } catch {
+                return "Could not parse push_to_center_pane arguments.";
+              }
+            }
             const proposal = parseAssistantToolCall(name, rawArgs, runContext.activeAgent);
             if (!proposal) return "Could not parse proposal fields. Check required fields and try again.";
             staged.push(proposal);
@@ -669,7 +740,9 @@ export const run = internalAction({
         onFlush: () => flush("streaming"),
       });
       if (completed) {
-        if (!state.content.trim() && staged.length > 0) {
+        if (!state.content.trim() && directPush) {
+          state.content = "Pushed directly to your center pane.";
+        } else if (!state.content.trim() && staged.length > 0) {
           state.content = "Here is a draft you can review and save below:";
         }
         await flush("done");

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
+import type { FunctionReference } from "convex/server";
 import { Link, useLocation, useParams } from "react-router-dom";
 import {
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -12,7 +12,6 @@ import {
   ListChecks,
   PanelRightClose,
   RotateCcw,
-  Sparkles,
   X,
 } from "lucide-react";
 import {
@@ -27,41 +26,43 @@ import { captureWorkspaceSnapshot } from "@/pages/workspace/meeting/_lib/capture
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
-import { applyAgentProposalToConfig } from "@/convex/lib/assistant_agent_patch.ts";
-import type { AssistantProposal, AssistantProposalKind, AssistantTargetField } from "@/convex/schema/assistant.ts";
 import { findSection } from "@/lib/agent-nav.ts";
 import { ALL_SECTIONS } from "@/lib/company-nav.ts";
 import { useOptionalAgentDraft } from "../agent/_lib/use-agent-draft.ts";
-import InstructionDraftPreviewDialog from "../agent/_components/instructions/instruction-draft-preview-dialog.tsx";
+import {
+  parseQuotedMessage,
+  useOptionalWorkspaceEditorBridge,
+} from "../_lib/workspace-editor-bridge.tsx";
+import SentMessageQuotes from "@/components/sent-message-quotes.tsx";
+import DirectPushFallback from "@/components/direct-push-fallback.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
-import { Spinner } from "@/components/ui/spinner.tsx";
-import { Textarea } from "@/components/ui/textarea.tsx";
 import AgentAvatar from "@/components/agent-avatar.tsx";
+import HumanAvatar from "@/components/human-avatar.tsx";
+import { useAuth } from "@/hooks/use-auth.ts";
 import { CHIEF_OF_STAFF_BADGE_CLASSES } from "@/lib/badge-styles.ts";
 import MarkdownContent from "@/components/markdown-content.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
 
-const PROPOSAL_META: Record<
-  AssistantProposalKind,
-  { label: string; routeSegment: string; linkLabel: string }
-> = {
-  create_sop: { label: "SOP Draft", routeSegment: "/sops", linkLabel: "View Playbooks & SOPs" },
-  create_rule: { label: "Company Rule", routeSegment: "/rules", linkLabel: "View Rules & Guardrails" },
-  create_agent: { label: "New Agent", routeSegment: "", linkLabel: "View Agents Roster" },
-  update_agent: { label: "Agent Update", routeSegment: "", linkLabel: "Updated live in builder" },
+type DirectPushField = {
+  id?: string;
+  content?: string;
+  markdown?: string;
+  title?: string;
+  status: "pending" | "applied" | "fallback";
 };
 
-const TARGET_FIELD_TAB: Record<AssistantTargetField, { slug: string; label: string }> = {
-  instructions: { slug: "instructions", label: "Instructions" },
-  description: { slug: "more", label: "More" },
-  guardrail: { slug: "guardrails", label: "Guardrails" },
-  skill: { slug: "skills", label: "Skills" },
-  personality: { slug: "personality", label: "Personality" },
-  integrations: { slug: "integrations", label: "Integrations" },
-  settings: { slug: "more", label: "More" },
-};
+const markAssistantDirectPushAppliedRef = (
+  api.assistant as unknown as {
+    markDirectPushApplied: FunctionReference<
+      "mutation",
+      "public",
+      { messageId: Id<"assistantMessages">; status?: "applied" | "fallback" },
+      unknown
+    >;
+  }
+).markDirectPushApplied;
 
 function extractAgentTabSlug(pathname: string): string | undefined {
   const parts = pathname.split("/").filter(Boolean);
@@ -231,236 +232,6 @@ function TypingDots() {
   );
 }
 
-function ProposalCard({
-  workspaceId,
-  messageId,
-  proposal,
-  currentAgentTab,
-}: {
-  workspaceId: Id<"workspaces">;
-  messageId: Id<"assistantMessages">;
-  proposal: AssistantProposal;
-  currentAgentTab?: string;
-}) {
-  const applyProposal = useMutation(api.assistant.applyProposal);
-  const dismissProposal = useMutation(api.assistant.dismissProposal);
-  const draftCtx = useOptionalAgentDraft();
-  const [busy, setBusy] = useState<"apply" | "dismiss" | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
-
-  const meta = PROPOSAL_META[proposal.kind];
-  const isLiveAgentDraft =
-    proposal.kind === "update_agent" && Boolean(draftCtx && proposal.agentId === draftCtx.agent._id);
-  const isInstructionDraft = isLiveAgentDraft && proposal.targetField === "instructions";
-  const targetTab = proposal.targetField ? TARGET_FIELD_TAB[proposal.targetField] : undefined;
-  const isDifferentTab = Boolean(
-    isLiveAgentDraft && targetTab && currentAgentTab && targetTab.slug !== currentAgentTab,
-  );
-
-  const handleApply = async () => {
-    if (isInstructionDraft && draftCtx) {
-      setPreviewOpen(true);
-      return;
-    }
-    setBusy("apply");
-    try {
-      if (isLiveAgentDraft && draftCtx) {
-        const nextConfig = applyAgentProposalToConfig(draftCtx.draft, proposal);
-        draftCtx.replaceDraft(nextConfig);
-        await applyProposal({ messageId, proposalId: proposal.id, draftOnly: true });
-        toast.success(`Applied "${proposal.title}" to your unsaved draft`);
-      } else {
-        await applyProposal({ messageId, proposalId: proposal.id });
-        toast.success(`Saved "${proposal.title}"`);
-      }
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Could not apply proposal"));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleDismiss = async () => {
-    setBusy("dismiss");
-    try {
-      await dismissProposal({ messageId, proposalId: proposal.id });
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Could not dismiss proposal"));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const hasDiff = proposal.kind === "update_agent" && proposal.beforeText !== undefined;
-  const longContent =
-    proposal.body.length > 180 || (proposal.beforeText !== undefined && proposal.beforeText.length > 180);
-
-  return (
-    <div className="space-y-2 rounded-lg border bg-card p-3 text-xs">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant="secondary" className="text-[10px]">
-              {meta.label}
-            </Badge>
-            {targetTab && (
-              <Badge variant="outline" className="text-[10px]">
-                {targetTab.label} tab
-              </Badge>
-            )}
-            {proposal.status === "applied" && (
-              <Badge className="gap-1 bg-emerald-600 text-[10px] text-white hover:bg-emerald-600">
-                <Check className="size-2.5" /> {isLiveAgentDraft ? "Applied to draft" : "Saved"}
-              </Badge>
-            )}
-            {proposal.status === "dismissed" && (
-              <Badge variant="outline" className="text-[10px] text-muted-foreground">
-                Dismissed
-              </Badge>
-            )}
-          </div>
-          <p className="pt-0.5 text-sm font-medium">{proposal.title}</p>
-          {proposal.subtitle && (
-            <p className="text-[11px] text-muted-foreground">{proposal.subtitle}</p>
-          )}
-        </div>
-      </div>
-
-      {hasDiff ? (
-        <div className="space-y-1.5">
-          <div className="rounded-md border border-destructive/20 bg-destructive/5 p-2">
-            <p className="pb-1 text-[10px] font-semibold uppercase tracking-wide text-destructive/80">
-              Before
-            </p>
-            <p
-              className={
-                expanded
-                  ? "whitespace-pre-wrap text-muted-foreground"
-                  : "line-clamp-3 whitespace-pre-wrap text-muted-foreground"
-              }
-            >
-              {proposal.beforeText}
-            </p>
-          </div>
-          <div className="rounded-md border border-emerald-500/25 bg-emerald-500/5 p-2">
-            <p className="pb-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
-              After
-            </p>
-            <p
-              className={
-                expanded
-                  ? "whitespace-pre-wrap text-foreground"
-                  : "line-clamp-4 whitespace-pre-wrap text-foreground"
-              }
-            >
-              {proposal.body}
-            </p>
-          </div>
-          {longContent && (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              className="cursor-pointer text-[11px] font-medium text-primary hover:underline"
-            >
-              {expanded ? "Show less" : "Show full diff"}
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="rounded-md border bg-background p-2">
-          <p
-            className={
-              expanded
-                ? "whitespace-pre-wrap text-muted-foreground"
-                : "line-clamp-4 whitespace-pre-wrap text-muted-foreground"
-            }
-          >
-            {proposal.body}
-          </p>
-          {proposal.body.length > 180 && (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              className="mt-1 cursor-pointer text-[11px] font-medium text-primary hover:underline"
-            >
-              {expanded ? "Show less" : "Show full draft"}
-            </button>
-          )}
-        </div>
-      )}
-
-      {proposal.status === "pending" ? (
-        <div className="flex items-center gap-2 pt-0.5">
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy !== null}
-            onClick={() => void handleApply()}
-            className="h-7 cursor-pointer gap-1 text-xs"
-          >
-            {busy === "apply" ? <Spinner className="size-3" /> : <Check className="size-3" />}
-            {isInstructionDraft ? "Preview & Apply" : isLiveAgentDraft ? "Apply to draft" : "Approve & Save"}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={busy !== null}
-            onClick={() => void handleDismiss()}
-            className="h-7 cursor-pointer gap-1 text-xs text-muted-foreground"
-          >
-            <X className="size-3" />
-            Dismiss
-          </Button>
-        </div>
-      ) : proposal.status === "applied" ? (
-        proposal.kind === "update_agent" ? (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-              {isLiveAgentDraft ? "In unsaved draft — click Save in top bar" : meta.linkLabel}
-            </p>
-            {isDifferentTab && targetTab && proposal.agentId && (
-              <Link
-                to={`/w/${workspaceId}/agents/${proposal.agentId}/${targetTab.slug}`}
-                className="text-[11px] font-medium text-primary hover:underline"
-              >
-                Open {targetTab.label} tab &rarr;
-              </Link>
-            )}
-          </div>
-        ) : (
-          <Link
-            to={`/w/${workspaceId}${meta.routeSegment}`}
-            className="inline-block text-[11px] font-medium text-primary hover:underline"
-          >
-            {meta.linkLabel} &rarr;
-          </Link>
-        )
-      ) : null}
-
-      {isInstructionDraft && draftCtx && (
-        <InstructionDraftPreviewDialog
-          open={previewOpen}
-          onOpenChange={setPreviewOpen}
-          title={proposal.title}
-          existingMarkdown={draftCtx.draft.instructions}
-          draftMarkdown={proposal.body}
-          onConfirm={async (nextMarkdown, mode) => {
-            draftCtx.setField("instructions", nextMarkdown);
-            await applyProposal({ messageId, proposalId: proposal.id, draftOnly: true });
-            toast.success(
-              mode === "replace"
-                ? "Replaced instruction blocks in your editable draft"
-                : "Added draft to instruction blocks",
-            );
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
 type OnboardingAssistantPanelProps = {
   agentId?: Id<"agents">;
   agentName?: string;
@@ -484,8 +255,12 @@ export default function OnboardingAssistantPanel({
   const clearHistory = useMutation(api.assistant.clearHistory);
   const renameAgent = useMutation(api.agents.rename);
   const setOnboardingStepState = useMutation(api.assistant.setOnboardingStepState);
+  const markDirectPushApplied = useMutation(markAssistantDirectPushAppliedRef);
 
+  const { user } = useAuth();
+  const userName = user?.profile?.name?.trim() || "You";
   const draftCtx = useOptionalAgentDraft();
+  const bridge = useOptionalWorkspaceEditorBridge();
   const cos = agents?.find((a) => a.systemRole === "chief_of_staff");
   const cosName = cos?.name ?? "Chief of Staff";
 
@@ -520,6 +295,7 @@ export default function OnboardingAssistantPanel({
   const [cosNameInput, setCosNameInput] = useState("");
   const [renamingCos, setRenamingCos] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
+  const fallbackMarkedIdsRef = useRef<Set<string>>(new Set());
 
   const page = describePageContext(pathname, agentName);
   const last = messages?.at(-1);
@@ -530,6 +306,35 @@ export default function OnboardingAssistantPanel({
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages?.length, last?.content]);
+
+  useEffect(() => {
+    if (!bridge || !messages) return;
+    for (const m of messages) {
+      const dp = (m as unknown as { directPush?: DirectPushField }).directPush;
+      const pushText = dp?.content?.trim() || dp?.markdown?.trim();
+      if (dp?.status === "pending" && pushText) {
+        if (bridge.hasCenterPaneTarget()) {
+          void bridge
+            .pushToCenterPane({
+              pushId: dp.id ?? `assistant:${m._id}`,
+              markdown: pushText,
+              title: dp.title,
+              sourceLabel: cosName,
+            })
+            .then((applied) => {
+              if (applied) {
+                void markDirectPushApplied({ messageId: m._id, status: "applied" }).catch(() => {});
+              }
+            });
+        } else if (!fallbackMarkedIdsRef.current.has(m._id)) {
+          fallbackMarkedIdsRef.current.add(m._id);
+          void markDirectPushApplied({ messageId: m._id, status: "fallback" }).catch(() => {
+            fallbackMarkedIdsRef.current.delete(m._id);
+          });
+        }
+      }
+    }
+  }, [bridge, messages, cosName, markDirectPushApplied]);
 
   const handleSendPayload = async (payload: ChatComposerSubmitPayload): Promise<boolean> => {
     const trimmed = payload.text.trim();
@@ -556,6 +361,7 @@ export default function OnboardingAssistantPanel({
         draftSnapshot: draftCtx ? JSON.stringify(draftCtx.draft) : undefined,
         imageDataUrl: payload.imageDataUrl || autoSnapshot,
         imageAutoCaptured: !payload.imageDataUrl && autoSnapshot ? true : undefined,
+        canPushToCenterPane: bridge?.hasCenterPaneTarget() ?? false,
       });
       return true;
     } catch (error) {
@@ -625,7 +431,7 @@ export default function OnboardingAssistantPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-sidebar">
+    <div data-right-pane className="flex h-full min-h-0 flex-col bg-sidebar">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
         {allFinished ? (
           <DropdownMenu>
@@ -910,22 +716,35 @@ export default function OnboardingAssistantPanel({
           </div>
         ) : (
           <div className="space-y-4 p-4" aria-live="polite">
-            {messages.map((m) =>
-              m.role === "user" ? (
-                <div key={m._id} className="flex justify-end">
-                  <div className="max-w-[85%] space-y-2 rounded-2xl rounded-br-sm bg-primary px-3 py-2 text-sm text-primary-foreground">
-                    {m.imageDataUrl && !m.imageAutoCaptured && (
-                      <img
-                        src={m.imageDataUrl}
-                        alt="Attached screenshot"
-                        className="max-h-48 w-auto rounded-lg object-contain"
-                      />
-                    )}
-                    <p className="whitespace-pre-wrap">{m.content}</p>
+            {messages.map((m) => {
+              if (m.role === "user") {
+                const { quotes, displayText } = parseQuotedMessage(m.content);
+                return (
+                  <div key={m._id} className="flex gap-2.5" data-quote-source={userName}>
+                    <HumanAvatar name={userName} seed={userName} size="md" className="mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <p className="text-xs font-medium">{userName}</p>
+                      {m.imageDataUrl && !m.imageAutoCaptured && (
+                        <img
+                          src={m.imageDataUrl}
+                          alt="Attached screenshot"
+                          className="max-h-48 w-auto rounded-lg object-contain"
+                        />
+                      )}
+                      <SentMessageQuotes quotes={quotes} variant="flat" />
+                      {displayText && <p className="whitespace-pre-wrap text-sm">{displayText}</p>}
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <div key={m._id} className="flex gap-2.5">
+                );
+              }
+              const dp = (m as unknown as { directPush?: DirectPushField }).directPush;
+              const fallbackText = dp?.content?.trim() || dp?.markdown?.trim();
+              const showFallback =
+                Boolean(fallbackText) &&
+                (dp?.status === "fallback" ||
+                  (dp?.status === "pending" && !bridge?.canPushToCenterPane));
+              return (
+                <div key={m._id} className="flex gap-2.5" data-quote-source={cosName}>
                   <AgentAvatar name={cosName} color="indigo" isChiefOfStaff size="md" className="mt-0.5" />
                   <div className="min-w-0 flex-1 space-y-2">
                     <p className="text-xs font-medium">{cosName}</p>
@@ -938,26 +757,14 @@ export default function OnboardingAssistantPanel({
                     ) : (
                       (m.status === "pending" || m.status === "streaming") && <TypingDots />
                     )}
+                    {showFallback && fallbackText && <DirectPushFallback content={fallbackText} />}
                     {m.status === "error" && (
                       <p className="text-xs text-destructive">{m.error ?? "Something went wrong."}</p>
                     )}
-                    {m.proposals && m.proposals.length > 0 && (
-                      <div className="space-y-2 pt-1">
-                        {m.proposals.map((p) => (
-                          <ProposalCard
-                            key={p.id}
-                            workspaceId={wsId}
-                            messageId={m._id}
-                            proposal={p}
-                            currentAgentTab={page.agentTab}
-                          />
-                        ))}
-                      </div>
-                    )}
                   </div>
                 </div>
-              ),
-            )}
+              );
+            })}
             <div ref={endRef} />
           </div>
         )}

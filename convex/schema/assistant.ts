@@ -34,6 +34,14 @@ export const assistantProposal = v.object({
 });
 export type AssistantProposal = Infer<typeof assistantProposal>;
 
+export const directPushPayload = v.object({
+  id: v.string(),
+  title: v.optional(v.string()),
+  content: v.string(),
+  status: v.union(v.literal("pending"), v.literal("applied"), v.literal("fallback")),
+});
+export type DirectPushPayload = Infer<typeof directPushPayload>;
+
 export const assistantTables = {
   assistantMessages: defineTable({
     workspaceId: v.id("workspaces"),
@@ -54,6 +62,8 @@ export const assistantTables = {
     imageDataUrl: v.optional(v.string()),
     imageAutoCaptured: v.optional(v.boolean()),
     proposals: v.optional(v.array(assistantProposal)),
+    directPush: v.optional(directPushPayload),
+    canPushToCenterPane: v.optional(v.boolean()),
   }).index("by_workspace_and_user", ["workspaceId", "userId"]),
   onboardingProgress: defineTable({
     workspaceId: v.id("workspaces"),

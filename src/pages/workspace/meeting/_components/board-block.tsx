@@ -87,6 +87,8 @@ export default function BoardBlock({
   onUpdateMarkings,
   onUpdateContent,
   onDelete,
+  onActiveBlock,
+  onRegisterApplyPush,
 }: {
   block: GenericBoardBlock;
   index: number;
@@ -100,6 +102,8 @@ export default function BoardBlock({
   onUpdateMarkings?: (blockId: string, annotationsJson: string) => Promise<unknown>;
   onUpdateContent?: (blockId: string, patch: { title?: string; content?: string }) => Promise<unknown>;
   onDelete?: (blockId: string) => Promise<unknown>;
+  onActiveBlock?: (blockId: string) => void;
+  onRegisterApplyPush?: (blockId: string, fn: ((markdown: string) => () => void) | null) => void;
 }) {
   const meetingUpdateMarkings = useMutation(api.meeting.updateBlockMarkings);
   const meetingUpdateContent = useMutation(api.meeting.updateBlockContent);
@@ -405,6 +409,8 @@ export default function BoardBlock({
   return (
     <div
       id={`board-block-${block._id}`}
+      data-board-block
+      data-quote-source={block.title || "Board"}
       className="group relative rounded-xl border border-border/70 bg-card/60 transition-colors hover:border-border"
     >
       {/* Surface + Interactive Annotation Overlay */}
@@ -413,6 +419,13 @@ export default function BoardBlock({
           <NotionBlockEditor
             value={docContent}
             header={topBanner}
+            quoteSourceLabel={block.title || "Board"}
+            onSelectionActive={() => onActiveBlock?.(block._id)}
+            onRegisterApplyPush={
+              onRegisterApplyPush
+                ? (fn) => onRegisterApplyPush(block._id, fn)
+                : undefined
+            }
             onChange={handleDocChange}
           />
         ) : (
