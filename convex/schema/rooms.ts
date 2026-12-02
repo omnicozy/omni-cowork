@@ -89,6 +89,14 @@ export const roomTables = {
     // 0 for human messages; +1 for every agent hand-off step.
     depth: v.number(),
     trace: v.optional(runTrace),
+    instructionDraft: v.optional(
+      v.object({
+        agentId: v.id("agents"),
+        title: v.string(),
+        markdown: v.string(),
+        status: v.union(v.literal("pending"), v.literal("applied"), v.literal("dismissed")),
+      }),
+    ),
   })
     .index("by_room", ["roomId"])
     .index("by_room_and_thread", ["roomId", "threadId"]),

@@ -164,6 +164,10 @@ export default function AgentPage() {
             isArchived={projectRoom?.status === "archived"}
             archiving={false}
             onToggleArchive={() => {}}
+            pageContext={{
+              title: `Project Build · ${agent.name} · ${section.label}`,
+              url: typeof window !== "undefined" ? window.location.href : undefined,
+            }}
           />
         ) : (
           <OnboardingAssistantPanel agentId={agent._id} agentName={agent.name} compactHeader />

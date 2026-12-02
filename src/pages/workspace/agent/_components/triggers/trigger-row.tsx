@@ -1,5 +1,5 @@
-import { Clock, Trash2, Webhook } from "lucide-react";
-import { Button } from "@/components/ui/button.tsx";
+import { Clock, Webhook } from "lucide-react";
+import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { Switch } from "@/components/ui/switch.tsx";
 import type { MockTrigger } from "../../_lib/trigger-catalog.ts";
 
@@ -26,9 +26,11 @@ export default function TriggerRow({ trigger, onToggle, onDelete }: Props) {
         aria-label={`${trigger.enabled ? "Pause" : "Resume"} ${trigger.name}`}
         className="cursor-pointer"
       />
-      <Button size="icon" variant="ghost" aria-label={`Delete ${trigger.name}`} onClick={onDelete}>
-        <Trash2 className="size-4" />
-      </Button>
+      <ConfirmDeleteButton
+        itemName={trigger.name}
+        itemType="trigger"
+        onConfirm={onDelete}
+      />
     </li>
   );
 }

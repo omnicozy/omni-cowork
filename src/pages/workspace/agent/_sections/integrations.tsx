@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { Cable, CheckCircle2, Plus, RotateCcw, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Cable, CheckCircle2, Plus, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
   Dialog,
@@ -225,14 +226,12 @@ export default function IntegrationsSection() {
                       </Button>
                     )
                   )}
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label={`Remove ${def?.name ?? slug}`}
-                    onClick={() => setField("integrations", added.filter((s) => s !== slug))}
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
+                  <ConfirmDeleteButton
+                    itemName={def?.name ?? slug}
+                    itemType="integration"
+                    ariaLabel={`Remove ${def?.name ?? slug}`}
+                    onConfirm={() => setField("integrations", added.filter((s) => s !== slug))}
+                  />
                 </li>
               );
             })}

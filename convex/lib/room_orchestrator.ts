@@ -127,11 +127,23 @@ export async function dispatchRuns(
     .reverse()
     .filter((m) => !m.supersededAt)
     .map((m) => ({ text: m.text, kind: m.kind }));
-  const resolvedActiveId =
-    activeCanvasItemId ?? parent.trace?.project?.activeCanvasItemId;
-  const activeCanvasItem =
-    (resolvedActiveId ? canvasItems.find((ci) => ci._id === resolvedActiveId) : undefined) ??
-    canvasItems[0];
+  const hasNonCanvasScreen = Boolean(pageContext && !activeCanvasItemId);
+  let instructionAgentId: Id<"agents"> | undefined;
+  const instrMatch = pageContext?.url?.match(/\/agents\/([^/?#]+)\/instructions(?:[?#]|$)/);
+  if (instrMatch?.[1]) {
+    const candidateId = instrMatch[1] as Id<"agents">;
+    const targetAgent = await ctx.db.get("agents", candidateId).catch(() => null);
+    if (targetAgent && targetAgent.workspaceId === room.workspaceId) {
+      instructionAgentId = targetAgent._id;
+    }
+  }
+  const resolvedActiveId = hasNonCanvasScreen
+    ? undefined
+    : activeCanvasItemId ?? parent.trace?.project?.activeCanvasItemId;
+  const activeCanvasItem = hasNonCanvasScreen
+    ? undefined
+    : (resolvedActiveId ? canvasItems.find((ci) => ci._id === resolvedActiveId) : undefined) ??
+      canvasItems[0];
   const canEditCanvas = canEditShared && room.status !== "archived";
   const projectBlock = buildProjectContextBlock({
     brief: room.description,
@@ -261,6 +273,7 @@ export async function dispatchRuns(
           memory: canEditShared,
           canvas: canEditCanvas,
           activeCanvasItemId: activeCanvasItem?._id,
+          instructionAgentId,
         },
       },
     });

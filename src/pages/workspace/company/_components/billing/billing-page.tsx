@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
+import CustomerBillingAddons from "@/saas/components/customer-billing-addons.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -147,6 +148,8 @@ export default function BillingPage() {
               </CardContent>
             </Card>
           </div>
+
+          <CustomerBillingAddons workspaceId={wsId} isOwner={isOwner} />
 
           <section className="space-y-4">
             <h2 className="font-serif text-xl font-semibold">Change plan</h2>

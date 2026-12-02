@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useMutation } from "convex/react";
-import { Archive, Check, Copy, Trash2 } from "lucide-react";
+import { Archive, Check, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Doc } from "@/convex/_generated/dataModel.d.ts";
+import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
@@ -84,16 +85,13 @@ export default function MeetingVaultSheet({
                     >
                       {copiedId === entry._id ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
                     </Button>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      className="size-7 text-muted-foreground hover:text-destructive"
-                      onClick={() => void deleteVaultEntry({ vaultId: entry._id })}
-                      title="Delete from Vault"
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
+                    <ConfirmDeleteButton
+                      itemName={entry.title || "vault entry"}
+                      itemType="vault entry"
+                      ariaLabel="Delete from Vault"
+                      onConfirm={() => deleteVaultEntry({ vaultId: entry._id })}
+                      className="size-7 cursor-pointer text-muted-foreground hover:text-destructive"
+                    />
                   </div>
                 </div>
 

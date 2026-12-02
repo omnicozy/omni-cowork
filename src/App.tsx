@@ -15,6 +15,7 @@ import LoungePage from "./pages/workspace/lounge/page.tsx";
 import CompanySectionPage from "./pages/workspace/company/page.tsx";
 import { PersonalSettingsPage } from "./pages/workspace/company/_components/workspace-settings-page.tsx";
 import PricingPage from "./pages/pricing/page.tsx";
+import SaasAdminPortal from "./saas/components/admin-portal.tsx";
 import { ALL_SECTIONS } from "./lib/company-nav.ts";
 
 export default function App() {
@@ -27,6 +28,7 @@ export default function App() {
           <Route path="/invite/:token" element={<InvitePage />} />
           <Route path="/handoff/:token" element={<HandoffClaimPage />} />
           <Route path="/pricing" element={<PricingPage />} />
+          <Route path="/admin" element={<SaasAdminPortal />} />
           <Route path="/w/:workspaceId" element={<WorkspaceLayout />}>
             <Route index element={<WorkspaceHome />} />
             <Route path="rooms" element={<RoomsPage />} />

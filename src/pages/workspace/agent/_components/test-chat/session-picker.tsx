@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { formatDistanceToNow } from "date-fns";
 import { History, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import { ConfirmDeleteDialog } from "@/components/confirm-delete.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import {
@@ -26,6 +28,7 @@ type SessionPickerProps = {
 export default function SessionPicker({ agentId, activeId, onSelect }: SessionPickerProps) {
   const sessions = useQuery(api.test_chat.listSessions, { agentId });
   const remove = useMutation(api.test_chat.deleteSession);
+  const [confirmTarget, setConfirmTarget] = useState<{ id: Id<"testSessions">; title: string } | null>(null);
 
   const handleDelete = async (id: Id<"testSessions">) => {
     try {
@@ -37,6 +40,7 @@ export default function SessionPicker({ agentId, activeId, onSelect }: SessionPi
   };
 
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button size="icon" variant="ghost" className="size-8" aria-label="Past test sessions">
@@ -71,7 +75,7 @@ export default function SessionPicker({ agentId, activeId, onSelect }: SessionPi
                 className="cursor-pointer rounded p-1 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus:opacity-100 hover:text-destructive focus-visible:opacity-100"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void handleDelete(s._id);
+                  setConfirmTarget({ id: s._id, title: s.title });
                 }}
               >
                 <Trash2 className="size-3.5" />
@@ -81,5 +85,21 @@ export default function SessionPicker({ agentId, activeId, onSelect }: SessionPi
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+    <ConfirmDeleteDialog
+      open={confirmTarget !== null}
+      onOpenChange={(open) => {
+        if (!open) setConfirmTarget(null);
+      }}
+      title="Delete test session?"
+      description={
+        confirmTarget
+          ? `Are you sure you want to delete "${confirmTarget.title}"? This cannot be undone.`
+          : "Are you sure you want to delete this test session? This cannot be undone."
+      }
+      onConfirm={() => {
+        if (confirmTarget) return handleDelete(confirmTarget.id);
+      }}
+    />
+    </>
   );
 }

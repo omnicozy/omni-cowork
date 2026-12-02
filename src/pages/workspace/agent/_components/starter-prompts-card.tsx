@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useAction } from "convex/react";
-import { GripVertical, MessageSquarePlus, Plus, Sparkles, Trash2 } from "lucide-react";
+import { GripVertical, MessageSquarePlus, Plus, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
+import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
@@ -73,14 +74,12 @@ export default function StarterPromptsCard() {
                   update(prompts.map((p, j) => (j === i ? e.target.value : p)))
                 }
               />
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={`Remove starter prompt ${i + 1}`}
-                onClick={() => update(prompts.filter((_, j) => j !== i))}
-              >
-                <Trash2 className="size-4" />
-              </Button>
+              <ConfirmDeleteButton
+                itemName={prompt.trim() || `Starter prompt ${i + 1}`}
+                itemType="starter prompt"
+                ariaLabel={`Remove starter prompt ${i + 1}`}
+                onConfirm={() => update(prompts.filter((_, j) => j !== i))}
+              />
             </li>
           ))}
           <p className="text-xs text-muted-foreground">

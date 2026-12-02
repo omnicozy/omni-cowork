@@ -17,6 +17,7 @@ import { discoveryTables } from "./schema/discovery";
 import { ontologyTables } from "./schema/ontology";
 import { connectionTables } from "./schema/connections";
 import { meetingTables } from "./schema/meeting";
+import { saasTables } from "./saas/schema";
 
 export default defineSchema({
   ...authTables,
@@ -49,4 +50,5 @@ export default defineSchema({
   ...ontologyTables,
   ...connectionTables,
   ...meetingTables,
+  ...saasTables,
 });

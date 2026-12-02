@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
@@ -45,11 +45,19 @@ export function AgentNameCard() {
   };
 
   const isCos = agent.systemRole === "chief_of_staff";
+  const setup = useQuery(api.assistant.getSetupStatus, isCos ? { workspaceId: agent.workspaceId } : "skip");
+  const cosLocked = isCos && setup !== undefined && !setup.isAdmin;
 
   return (
     <SectionCard
       title={isCos ? "Chief of Staff name" : "Agent name"}
-      hint={isCos ? "Give your Chief of Staff a personal name you like (for example: Agy, Mira, or Atlas)." : undefined}
+      hint={
+        isCos
+          ? cosLocked
+            ? "Only workspace admins can rename the Chief of Staff."
+            : "Set the workspace-wide name for your Chief of Staff (for example: Agy, Mira, or Atlas). Admins only."
+          : undefined
+      }
     >
       <div className="space-y-2">
         <Label htmlFor="agent-name">Name</Label>
@@ -58,10 +66,11 @@ export function AgentNameCard() {
             id="agent-name"
             maxLength={MAX_NAME}
             value={name}
+            disabled={cosLocked}
             onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && changed && handleSave()}
+            onKeyDown={(e) => e.key === "Enter" && changed && !cosLocked && handleSave()}
           />
-          <Button onClick={handleSave} disabled={!changed || saving} className="cursor-pointer">
+          <Button onClick={handleSave} disabled={!changed || saving || cosLocked} className="cursor-pointer">
             {saving ? "Saving..." : "Rename"}
           </Button>
         </div>

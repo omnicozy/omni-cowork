@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { requireAgentAccess, requireEditorRole, requireMember } from "./lib/auth";
+import { requireAdminRole, requireAgentAccess, requireEditorRole, requireMember } from "./lib/auth";
 import { cleanText } from "./lib/validation";
 import { cleanConfig, DEFAULT_CONFIG, pickConfig, sameConfig } from "./lib/agent_config";
 import {
@@ -348,7 +348,11 @@ export const rename = mutation({
   args: { agentId: v.id("agents"), name: v.string() },
   handler: async (ctx, args) => {
     const agent = await requireAgentAccess(ctx, args.agentId);
-    await requireEditorRole(ctx, agent.workspaceId);
+    if (isChiefOfStaff(agent)) {
+      await requireAdminRole(ctx, agent.workspaceId);
+    } else {
+      await requireEditorRole(ctx, agent.workspaceId);
+    }
     const name = cleanText(args.name, "Agent name", { min: 1, max: 60 });
     await ctx.db.patch("agents", args.agentId, { name });
     return null;

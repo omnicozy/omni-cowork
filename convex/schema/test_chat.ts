@@ -45,6 +45,7 @@ export const runTrace = v.object({
       memory: v.boolean(),
       canvas: v.optional(v.boolean()),
       activeCanvasItemId: v.optional(v.id("projectCanvasItems")),
+      instructionAgentId: v.optional(v.id("agents")),
     }),
   ),
   // Acting user & company ontology context for SOP lookup, user memory, and permission gates.

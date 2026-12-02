@@ -4,6 +4,7 @@ import { Check, Eraser, FilePlus2, Maximize2, Minimize2, Redo2, Trash2, Undo2 } 
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Doc, Id } from "@/convex/_generated/dataModel.d.ts";
+import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
@@ -376,16 +377,15 @@ export default function BoardBlock({
             <Eraser className="size-3.5" />
           </Button>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="size-6 text-muted-foreground hover:text-destructive"
-          onClick={() => void removeBlock()}
-          title="Delete"
+        <ConfirmDeleteButton
+          itemName={block.title || "this block"}
+          itemType="board block"
+          ariaLabel="Delete board block"
+          onConfirm={() => removeBlock()}
+          className="size-6 cursor-pointer text-muted-foreground hover:text-destructive"
         >
           <Trash2 className="size-3.5" />
-        </Button>
+        </ConfirmDeleteButton>
         {block.kind === "markdown" && (
           <span
             title={savingDoc ? "Saving..." : "Saved"}

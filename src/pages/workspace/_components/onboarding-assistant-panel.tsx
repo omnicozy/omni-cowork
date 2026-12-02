@@ -32,6 +32,7 @@ import type { AssistantProposal, AssistantProposalKind, AssistantTargetField } f
 import { findSection } from "@/lib/agent-nav.ts";
 import { ALL_SECTIONS } from "@/lib/company-nav.ts";
 import { useOptionalAgentDraft } from "../agent/_lib/use-agent-draft.ts";
+import InstructionDraftPreviewDialog from "../agent/_components/instructions/instruction-draft-preview-dialog.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
@@ -246,16 +247,22 @@ function ProposalCard({
   const draftCtx = useOptionalAgentDraft();
   const [busy, setBusy] = useState<"apply" | "dismiss" | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const meta = PROPOSAL_META[proposal.kind];
   const isLiveAgentDraft =
     proposal.kind === "update_agent" && Boolean(draftCtx && proposal.agentId === draftCtx.agent._id);
+  const isInstructionDraft = isLiveAgentDraft && proposal.targetField === "instructions";
   const targetTab = proposal.targetField ? TARGET_FIELD_TAB[proposal.targetField] : undefined;
   const isDifferentTab = Boolean(
     isLiveAgentDraft && targetTab && currentAgentTab && targetTab.slug !== currentAgentTab,
   );
 
   const handleApply = async () => {
+    if (isInstructionDraft && draftCtx) {
+      setPreviewOpen(true);
+      return;
+    }
     setBusy("apply");
     try {
       if (isLiveAgentDraft && draftCtx) {
@@ -393,7 +400,7 @@ function ProposalCard({
             className="h-7 cursor-pointer gap-1 text-xs"
           >
             {busy === "apply" ? <Spinner className="size-3" /> : <Check className="size-3" />}
-            {isLiveAgentDraft ? "Apply to draft" : "Approve & Save"}
+            {isInstructionDraft ? "Preview & Apply" : isLiveAgentDraft ? "Apply to draft" : "Approve & Save"}
           </Button>
           <Button
             type="button"
@@ -431,6 +438,25 @@ function ProposalCard({
           </Link>
         )
       ) : null}
+
+      {isInstructionDraft && draftCtx && (
+        <InstructionDraftPreviewDialog
+          open={previewOpen}
+          onOpenChange={setPreviewOpen}
+          title={proposal.title}
+          existingMarkdown={draftCtx.draft.instructions}
+          draftMarkdown={proposal.body}
+          onConfirm={async (nextMarkdown, mode) => {
+            draftCtx.setField("instructions", nextMarkdown);
+            await applyProposal({ messageId, proposalId: proposal.id, draftOnly: true });
+            toast.success(
+              mode === "replace"
+                ? "Replaced instruction blocks in your editable draft"
+                : "Added draft to instruction blocks",
+            );
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -843,7 +869,7 @@ export default function OnboardingAssistantPanel({
                 Your personal right-hand partner in {setup?.workspaceName ?? "GrowthAgents"}. Work directly with me anytime, or ask me to help hire specialists when you need them.
               </p>
             </div>
-            {cos && (
+            {cos && setup?.isAdmin && (
               <div className="flex w-full items-center gap-1.5 rounded-lg border bg-card p-2">
                 <Input
                   value={cosNameInput}

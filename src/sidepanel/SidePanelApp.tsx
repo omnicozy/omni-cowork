@@ -27,7 +27,6 @@ import {
   RefreshCw,
   Sparkles,
   Square,
-  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -35,6 +34,7 @@ import { toast } from "sonner";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import ChatComposer, { type ChatComposerSubmitPayload } from "@/components/chat-composer.tsx";
+import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import MarkdownContent from "@/components/markdown-content.tsx";
 import ProjectThreadList from "@/components/project-thread-list.tsx";
 import { cn } from "@/lib/utils.ts";
@@ -1278,15 +1278,13 @@ function SidePanelWorkspace() {
                   >
                     {s.title}
                   </button>
-                  <button
-                    type="button"
-                    title="Delete conversation"
-                    aria-label={`Delete ${s.title}`}
-                    onClick={() => void handleDeleteAgentSession(s._id)}
-                    className="shrink-0 rounded p-1 text-muted-foreground transition hover:text-destructive"
-                  >
-                    <Trash2 className="size-3" />
-                  </button>
+                  <ConfirmDeleteButton
+                    itemName={s.title}
+                    itemType="conversation"
+                    ariaLabel={`Delete ${s.title}`}
+                    onConfirm={() => handleDeleteAgentSession(s._id)}
+                    className="size-6 shrink-0 cursor-pointer text-muted-foreground hover:text-destructive"
+                  />
                 </div>
               ))}
             </div>

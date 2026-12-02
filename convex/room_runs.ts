@@ -67,14 +67,6 @@ export const getRunContext = internalQuery({
       if (activeCanvas?.roomId === message.roomId && activeCanvas.kind === "doc") {
         canvasImageDataUrl = extractFirstCanvasImage(activeCanvas.content);
       }
-    } else if (message.trace.project) {
-      const firstCanvas = await ctx.db
-        .query("projectCanvasItems")
-        .withIndex("by_room", (q) => q.eq("roomId", message.roomId))
-        .first();
-      if (firstCanvas?.kind === "doc") {
-        canvasImageDataUrl = extractFirstCanvasImage(firstCanvas.content);
-      }
     }
     const selfAgent = await ctx.db.get("agents", selfId);
     const room = await ctx.db.get("rooms", message.roomId);
@@ -87,6 +79,7 @@ export const getRunContext = internalQuery({
       agentId: selfId,
       agentName: selfAgent?.name ?? "Agent",
       isLounge: room?.roomKind === "lounge",
+      instructionAgentId: message.trace.project?.instructionAgentId,
     };
     return { trace: message.trace, context, canvasImageDataUrl, integrationConfig, boardContext };
   },
@@ -232,6 +225,30 @@ const PRESENT_ON_BOARD_TOOL: ToolDefinition = {
   },
 };
 
+const PROPOSE_INSTRUCTION_DRAFT_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "propose_instruction_draft",
+    description:
+      "Propose structured Markdown instructions (split by # or ## headings) for the agent currently open on the Instructions page so the user can preview and append/replace them into the editable draft blocks.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Short label for this instruction draft (3-8 words).",
+        },
+        markdown: {
+          type: "string",
+          description:
+            "Full Markdown instructions to transfer into instruction blocks. Use # or ## headings for each section.",
+        },
+      },
+      required: ["title", "markdown"],
+    },
+  },
+};
+
 export const run = internalAction({
   args: {
     messageId: v.id("roomMessages"),
@@ -251,11 +268,34 @@ export const run = internalAction({
           integrationConfig.agentId,
         )
       : undefined;
-    const integrations = boardContext.isLounge
-      ? baseIntegrations
-      : {
-          definitions: [PRESENT_ON_BOARD_TOOL, ...(baseIntegrations?.definitions ?? [])],
+    const extraBoardTools: ToolDefinition[] = [];
+    if (!boardContext.isLounge) extraBoardTools.push(PRESENT_ON_BOARD_TOOL);
+    if (boardContext.instructionAgentId) extraBoardTools.push(PROPOSE_INSTRUCTION_DRAFT_TOOL);
+
+    const integrations =
+      extraBoardTools.length === 0
+        ? baseIntegrations
+        : {
+          definitions: [...extraBoardTools, ...(baseIntegrations?.definitions ?? [])],
           run: async (name: string, rawArguments: string) => {
+            if (name === "propose_instruction_draft" && boardContext.instructionAgentId) {
+              let parsed: { title?: string; markdown?: string } = {};
+              try {
+                parsed = JSON.parse(rawArguments) as { title?: string; markdown?: string };
+              } catch {
+                return "Invalid JSON arguments for propose_instruction_draft.";
+              }
+              const markdown = (parsed.markdown ?? "").trim();
+              if (!markdown) return "Error: markdown cannot be empty.";
+              const title = (parsed.title ?? "").trim() || "Instruction draft";
+              await ctx.runMutation(internal.rooms.setInstructionDraft, {
+                messageId: args.messageId,
+                agentId: boardContext.instructionAgentId,
+                title,
+                markdown,
+              });
+              return `Prepared instruction draft "${title}" for the user to preview and apply (Append or Replace) in the card below.`;
+            }
             if (name === "present_on_board") {
               let parsed: { title?: string; kind?: string; content?: string } = {};
               try {

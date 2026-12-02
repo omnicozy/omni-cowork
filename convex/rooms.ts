@@ -478,8 +478,57 @@ export const listMessages = query({
           depth: m.depth,
           mentionedAgentIds: m.mentionedAgentIds,
           trace: m.trace,
+          instructionDraft: m.instructionDraft,
         };
       });
+  },
+});
+
+export const setInstructionDraft = internalMutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    agentId: v.id("agents"),
+    title: v.string(),
+    markdown: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) return null;
+    const markdown = args.markdown.trim().slice(0, 30_000);
+    if (!markdown) return null;
+    const title = cleanText(args.title || "Instruction draft", "Title", { min: 1, max: 120 });
+    await ctx.db.patch("roomMessages", args.messageId, {
+      instructionDraft: {
+        agentId: args.agentId,
+        title,
+        markdown,
+        status: "pending",
+      },
+    });
+    return null;
+  },
+});
+
+export const resolveInstructionDraft = mutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    decision: v.union(v.literal("applied"), v.literal("dismissed")),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message?.instructionDraft) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Instruction draft not found" });
+    }
+    await requireRoomAccess(ctx, message.roomId);
+    const agent = await requireAgentAccess(ctx, message.instructionDraft.agentId);
+    await requireEditorRole(ctx, agent.workspaceId);
+    await ctx.db.patch("roomMessages", args.messageId, {
+      instructionDraft: {
+        ...message.instructionDraft,
+        status: args.decision,
+      },
+    });
+    return null;
   },
 });
 

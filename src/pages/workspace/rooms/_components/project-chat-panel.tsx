@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { ArchiveRestore, Check, FilePlus2, FileText, FolderKanban, History, Navigation, Sparkles, SquarePen, X } from "lucide-react";
+import { ArchiveRestore, Check, FilePlus2, FileText, FolderKanban, History, Layers, Navigation, Sparkles, SquarePen, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
@@ -13,7 +13,10 @@ import { useAuth } from "@/hooks/use-auth.ts";
 import { getErrorMessage } from "@/lib/errors.ts";
 import { cn } from "@/lib/utils.ts";
 import { summarizeForMemory } from "@/sidepanel/browser-actions.ts";
-import { captureBoardSnapshot } from "@/pages/workspace/meeting/_lib/capture-board.ts";
+import { captureBoardSnapshot, captureWorkspaceSnapshot } from "@/pages/workspace/meeting/_lib/capture-board.ts";
+import { useOptionalAgentDraft } from "@/pages/workspace/agent/_lib/use-agent-draft.ts";
+import { parseBlocks } from "@/pages/workspace/agent/_lib/instruction-blocks.ts";
+import InstructionDraftPreviewDialog from "@/pages/workspace/agent/_components/instructions/instruction-draft-preview-dialog.tsx";
 import RoomComposer, { type RoomComposerPayload } from "./room-composer.tsx";
 import RoomMessage from "./room-message.tsx";
 
@@ -43,6 +46,11 @@ type ProjectChatPanelProps = {
   facilitatorMode?: boolean;
   onToggleFacilitator?: () => void;
   isMeeting?: boolean;
+  pageContext?: {
+    title: string;
+    url?: string;
+    text?: string;
+  };
 };
 
 export default function ProjectChatPanel({
@@ -64,6 +72,7 @@ export default function ProjectChatPanel({
   facilitatorMode,
   onToggleFacilitator,
   isMeeting = false,
+  pageContext,
 }: ProjectChatPanelProps) {
   const { user } = useAuth();
   const directory = useQuery(api.meeting.getWorkspaceDirectory, { workspaceId });
@@ -85,6 +94,14 @@ export default function ProjectChatPanel({
   const [showThreads, setShowThreads] = useState(false);
   const [creatingThread, setCreatingThread] = useState(false);
   const [canAct, setCanAct] = useState(false);
+  const resolveInstructionDraft = useMutation(api.rooms.resolveInstructionDraft);
+  const draftCtx = useOptionalAgentDraft();
+  const [resolvingDraftId, setResolvingDraftId] = useState<Id<"roomMessages"> | null>(null);
+  const [previewDraft, setPreviewDraft] = useState<{
+    messageId: Id<"roomMessages">;
+    title: string;
+    markdown: string;
+  } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   const last = messages?.at(-1);
@@ -123,9 +140,29 @@ export default function ProjectChatPanel({
         messageContent = "Please review the attached screenshot.";
       }
       const userEditedCanvas = onBeforeSend ? await onBeforeSend() : undefined;
+      const hasBoardStage = Boolean(document.getElementById("project-board-stage"));
       const autoSnapshot = !payload.imageDataUrl
-        ? await captureBoardSnapshot("project-board-stage").catch(() => undefined)
+        ? await (hasBoardStage
+            ? captureBoardSnapshot("project-board-stage")
+            : captureWorkspaceSnapshot("workspace-main-stage")
+          ).catch(() => undefined)
         : undefined;
+      const stageText = !hasBoardStage
+        ? (document.getElementById("workspace-main-stage")?.innerText ?? "").trim().slice(0, 4000) || undefined
+        : undefined;
+      const resolvedPageContext = pageContext
+        ? {
+            url: pageContext.url ?? (typeof window !== "undefined" ? window.location.href : ""),
+            title: pageContext.title,
+            text: pageContext.text ?? stageText,
+          }
+        : !hasBoardStage
+          ? {
+              url: typeof window !== "undefined" ? window.location.href : "",
+              title: roomName,
+              text: stageText,
+            }
+          : undefined;
       let finalContent = messageContent;
       if (facilitatorMode && finalContent) {
         const hasMention = participants.some((p) =>
@@ -145,6 +182,7 @@ export default function ProjectChatPanel({
         roomId,
         threadId: activeThreadId,
         content: finalContent,
+        pageContext: resolvedPageContext,
         activeCanvasItemId,
         userEditedCanvas: userEditedCanvas || undefined,
         imageDataUrl: payload.imageDataUrl || autoSnapshot,
@@ -320,6 +358,83 @@ export default function ProjectChatPanel({
                     names={names}
                     onPinMemory={isArchived ? undefined : handlePinMemory}
                   />
+                  {m.instructionDraft && (() => {
+                    const draftCard = m.instructionDraft;
+                    const blockCount = parseBlocks(draftCard.markdown).length;
+                    const matchesOpenAgent = Boolean(draftCtx && draftCtx.agent._id === draftCard.agentId);
+                    return (
+                      <div className="ml-8 space-y-2 rounded-lg border border-primary/25 bg-card p-3 text-xs shadow-2xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5 font-medium">
+                            <Layers className="size-3.5 shrink-0 text-primary" />
+                            <span className="truncate">{draftCard.title}</span>
+                          </div>
+                          {draftCard.status !== "pending" ? (
+                            <Badge
+                              variant={draftCard.status === "applied" ? "secondary" : "outline"}
+                              className="shrink-0 text-[10px]"
+                            >
+                              {draftCard.status === "applied" ? "Applied to draft" : "Dismissed"}
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="shrink-0 text-[10px]">
+                              {blockCount} {blockCount === 1 ? "block" : "blocks"}
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="line-clamp-3 whitespace-pre-wrap text-[11px] text-muted-foreground">
+                          {draftCard.markdown}
+                        </p>
+                        {draftCard.status === "pending" && !isArchived && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {matchesOpenAgent ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={resolvingDraftId === m._id}
+                                onClick={() =>
+                                  setPreviewDraft({
+                                    messageId: m._id,
+                                    title: draftCard.title,
+                                    markdown: draftCard.markdown,
+                                  })
+                                }
+                                className="h-7 cursor-pointer gap-1 px-2.5 text-[11px]"
+                              >
+                                <Check className="size-3" /> Preview &amp; Apply
+                              </Button>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">
+                                Open this agent&apos;s Instructions tab to apply.
+                              </span>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={resolvingDraftId === m._id}
+                              onClick={async () => {
+                                setResolvingDraftId(m._id);
+                                try {
+                                  await resolveInstructionDraft({
+                                    messageId: m._id,
+                                    decision: "dismissed",
+                                  });
+                                } catch (err) {
+                                  toast.error(getErrorMessage(err, "Could not dismiss instruction draft"));
+                                } finally {
+                                  setResolvingDraftId(null);
+                                }
+                              }}
+                              className="h-7 cursor-pointer gap-1 px-2 text-[11px] text-muted-foreground"
+                            >
+                              <X className="size-3" /> Dismiss
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {msgProposals.map((proposal) => (
                     <div
                       key={proposal._id}
@@ -487,6 +602,30 @@ export default function ProjectChatPanel({
           />
         )}
       </div>
+
+      {previewDraft && draftCtx && (
+        <InstructionDraftPreviewDialog
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setPreviewDraft(null);
+          }}
+          title={previewDraft.title}
+          existingMarkdown={draftCtx.draft.instructions}
+          draftMarkdown={previewDraft.markdown}
+          onConfirm={async (nextMarkdown, mode) => {
+            draftCtx.setField("instructions", nextMarkdown);
+            await resolveInstructionDraft({
+              messageId: previewDraft.messageId,
+              decision: "applied",
+            });
+            toast.success(
+              mode === "replace"
+                ? "Replaced instruction blocks in your editable draft"
+                : "Added draft to instruction blocks",
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

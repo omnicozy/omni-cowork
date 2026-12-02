@@ -21,12 +21,10 @@ export default function WorkspaceSwitcher({
       <Link
         to={`/w/${workspaceId}`}
         title={`Go to ${label} home`}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-2.5 py-1.5 text-left text-sm transition hover:bg-sidebar-accent hover:text-foreground"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-2.5 py-1.5 text-left text-sm text-blue-600 transition hover:bg-sidebar-accent dark:text-[#4d94ff]"
       >
-        <span className="flex size-5 shrink-0 items-center justify-center rounded bg-foreground text-background">
-          <Home className="size-3.5" />
-        </span>
-        <span className="flex-1 truncate font-medium">{label}</span>
+        <Home className="size-4 shrink-0" />
+        <span className="flex-1 truncate font-semibold">{label}</span>
       </Link>
       {workspaces.length > 1 && (
         <Link

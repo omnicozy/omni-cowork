@@ -160,4 +160,104 @@ http.route({
   }),
 });
 
+async function hmacSha256Hex(secret: string, payload: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+  ]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(payload));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function sha512Hex(payload: string): Promise<string> {
+  const sig = await crypto.subtle.digest("SHA-512", new TextEncoder().encode(payload));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+http.route({
+  path: "/webhooks/saas/stripe",
+  method: "POST",
+  handler: httpAction(async (ctx, req) => {
+    const rawBody = await req.text();
+    const webhookSecret = await ctx.runQuery(internal.saas.secrets.getResolvedSecret, {
+      key: "PAYMENT_WEBHOOK_SECRET",
+    });
+    if (!webhookSecret) return json({ error: "Webhook secret not configured" }, 503);
+
+    const sigHeader = req.headers.get("stripe-signature") ?? "";
+    const parts = Object.fromEntries(sigHeader.split(",").map((p) => p.split("=")));
+    if (!parts.t || !parts.v1) return json({ error: "Missing Stripe signature" }, 400);
+
+    const expected = await hmacSha256Hex(webhookSecret, `${parts.t}.${rawBody}`);
+    if (expected !== parts.v1) return json({ error: "Invalid signature" }, 401);
+
+    const event = JSON.parse(rawBody) as {
+      type?: string;
+      data?: { object?: { metadata?: { orderId?: string }; payment_status?: string } };
+    };
+    const orderId = event.data?.object?.metadata?.orderId;
+    if (!orderId) return json({ ok: true });
+
+    if (event.type === "checkout.session.completed" && event.data?.object?.payment_status === "paid") {
+      await ctx.runMutation(internal.saas.orders.fulfillGatewayOrder, {
+        orderId: orderId as Id<"saasOrders">,
+        outcome: "approved",
+        reviewNote: "Paid via Stripe Checkout",
+      });
+    } else if (event.type === "checkout.session.expired") {
+      await ctx.runMutation(internal.saas.orders.fulfillGatewayOrder, {
+        orderId: orderId as Id<"saasOrders">,
+        outcome: "rejected",
+        reviewNote: "Stripe Checkout expired",
+      });
+    }
+    return json({ ok: true });
+  }),
+});
+
+http.route({
+  path: "/webhooks/saas/midtrans",
+  method: "POST",
+  handler: httpAction(async (ctx, req) => {
+    const body = (await req.json()) as {
+      order_id?: string;
+      status_code?: string;
+      gross_amount?: string;
+      signature_key?: string;
+      transaction_status?: string;
+      payment_type?: string;
+    };
+    const serverKey = await ctx.runQuery(internal.saas.secrets.getResolvedSecret, {
+      key: "PAYMENT_SECRET_KEY",
+    });
+    if (!serverKey) return json({ error: "Gateway key not configured" }, 503);
+    if (!body.order_id || !body.status_code || !body.gross_amount || !body.signature_key) {
+      return json({ error: "Missing fields" }, 400);
+    }
+
+    const expected = await sha512Hex(`${body.order_id}${body.status_code}${body.gross_amount}${serverKey}`);
+    if (expected !== body.signature_key) return json({ error: "Invalid signature" }, 401);
+
+    const status = body.transaction_status;
+    if (status === "settlement" || status === "capture") {
+      await ctx.runMutation(internal.saas.orders.fulfillGatewayOrder, {
+        orderId: body.order_id as Id<"saasOrders">,
+        outcome: "approved",
+        reviewNote: `Paid via Midtrans (${body.payment_type ?? "online"})`,
+      });
+    } else if (status === "deny" || status === "cancel" || status === "expire") {
+      await ctx.runMutation(internal.saas.orders.fulfillGatewayOrder, {
+        orderId: body.order_id as Id<"saasOrders">,
+        outcome: "rejected",
+        reviewNote: `Midtrans ${status}`,
+      });
+    }
+    return json({ ok: true });
+  }),
+});
+
 export default http;

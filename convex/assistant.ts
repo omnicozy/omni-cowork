@@ -42,7 +42,7 @@ const ONBOARDING_STEP_KEYS = [
 export const getSetupStatus = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    const { user } = await requireMember(ctx, args.workspaceId);
+    const { user, membership } = await requireMember(ctx, args.workspaceId);
     const [
       workspace,
       sops,
@@ -176,6 +176,7 @@ export const getSetupStatus = query({
     return {
       workspaceName: workspace?.name ?? "Company",
       cosName,
+      isAdmin: membership.role === "owner" || membership.role === "admin",
       counts,
       steps,
       journey,
@@ -190,7 +191,7 @@ export const setOnboardingStepState = mutation({
     state: v.union(v.literal("done"), v.literal("skipped"), v.literal("reset")),
   },
   handler: async (ctx, args) => {
-    const { user } = await requireMember(ctx, args.workspaceId);
+    const { user, membership } = await requireMember(ctx, args.workspaceId);
     if (!(ONBOARDING_STEP_KEYS as readonly string[]).includes(args.stepKey)) {
       throw new ConvexError({ code: "BAD_REQUEST", message: "Unknown onboarding step" });
     }
@@ -235,7 +236,7 @@ export const setOnboardingStepState = mutation({
 export const listMessages = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    const { user } = await requireMember(ctx, args.workspaceId);
+    const { user, membership } = await requireMember(ctx, args.workspaceId);
     const messages = await ctx.db
       .query("assistantMessages")
       .withIndex("by_workspace_and_user", (q) =>
@@ -259,7 +260,7 @@ export const send = mutation({
     imageAutoCaptured: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<Id<"assistantMessages">> => {
-    const { user } = await requireMember(ctx, args.workspaceId);
+    const { user, membership } = await requireMember(ctx, args.workspaceId);
     const content = cleanText(args.content, "Message", { min: 1, max: MESSAGE_MAX_LEN });
     const pageContext = args.pageContext?.trim().slice(0, 200) || undefined;
     const agentTab = args.agentTab?.trim().slice(0, 60) || undefined;
@@ -312,7 +313,7 @@ export const send = mutation({
 export const clearHistory = mutation({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    const { user } = await requireMember(ctx, args.workspaceId);
+    const { user, membership } = await requireMember(ctx, args.workspaceId);
     const messages = await ctx.db
       .query("assistantMessages")
       .withIndex("by_workspace_and_user", (q) =>

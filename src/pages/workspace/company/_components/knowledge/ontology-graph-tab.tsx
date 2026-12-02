@@ -1,11 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { Archive, Building2, Bot, Brain, FolderKanban, FileText, Network, Trash2, User } from "lucide-react";
+import { Archive, Building2, Bot, Brain, FolderKanban, FileText, Network, RotateCcw, Trash2, User } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import type { GraphNode } from "@/convex/ontology.ts";
 import { MEMORY_KIND_LABELS, type MemoryKind } from "@/convex/lib/project_context.ts";
+import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Label } from "@/components/ui/label.tsx";
@@ -32,43 +33,77 @@ const NODE_STYLE: Record<
   sop: { fill: "#475569", stroke: "#94a3b8", badge: "SOP", label: "SOP" },
 };
 
-type PositionedNode = GraphNode & { x: number; y: number };
+type PositionedNode = GraphNode & {
+  x: number;
+  y: number;
+  ring: "center" | "inner" | "outer";
+  dimmed: boolean;
+};
 
-function layoutGraph(nodes: GraphNode[]): { positioned: PositionedNode[]; width: number; height: number } {
-  const width = 820;
-  const height = 460;
-  const cx = width / 2;
-  const cy = height / 2;
+const GRAPH_WIDTH = 820;
+const GRAPH_HEIGHT = 480;
+const GRAPH_CX = GRAPH_WIDTH / 2;
+const GRAPH_CY = GRAPH_HEIGHT / 2 - 10;
 
-  const company = nodes.filter((n) => n.type === "company");
-  const inner = nodes.filter((n) => n.type === "project" || n.type === "agent" || n.type === "sop");
-  const outer = nodes.filter((n) => n.type === "memory" || n.type === "contact");
+function computeTargets(
+  nodes: GraphNode[],
+  edges: { from: string; to: string }[],
+  focusedId: string | null,
+  phase: number,
+): PositionedNode[] {
+  const companyNode = nodes.find((n) => n.type === "company") ?? nodes[0] ?? null;
+  const centerId = focusedId && nodes.some((n) => n.id === focusedId) ? focusedId : companyNode?.id ?? null;
+
+  const neighborIds = new Set<string>();
+  if (centerId) {
+    for (const e of edges) {
+      if (e.from === centerId) neighborIds.add(e.to);
+      if (e.to === centerId) neighborIds.add(e.from);
+    }
+  }
+
+  const isDefaultCenter = !focusedId || (companyNode && centerId === companyNode.id);
+
+  const centerNodes = nodes.filter((n) => n.id === centerId);
+  const innerNodes = isDefaultCenter
+    ? nodes.filter((n) => n.id !== centerId && (n.type === "project" || n.type === "agent" || n.type === "sop"))
+    : nodes.filter((n) => n.id !== centerId && neighborIds.has(n.id));
+  const outerNodes = nodes.filter(
+    (n) => n.id !== centerId && !innerNodes.some((inner) => inner.id === n.id),
+  );
 
   const positioned: PositionedNode[] = [];
 
-  for (const n of company) {
-    positioned.push({ ...n, x: cx, y: cy });
+  for (const n of centerNodes) {
+    positioned.push({ ...n, x: GRAPH_CX, y: GRAPH_CY, ring: "center", dimmed: false });
   }
 
-  inner.forEach((n, idx) => {
-    const angle = (idx / Math.max(1, inner.length)) * Math.PI * 2 - Math.PI / 2;
+  innerNodes.forEach((n, idx) => {
+    const baseAngle = (idx / Math.max(1, innerNodes.length)) * Math.PI * 2 - Math.PI / 2;
+    const angle = baseAngle + phase;
     positioned.push({
       ...n,
-      x: cx + Math.cos(angle) * 145,
-      y: cy + Math.sin(angle) * 115,
+      x: GRAPH_CX + Math.cos(angle) * 155,
+      y: GRAPH_CY + Math.sin(angle) * 114,
+      ring: "inner",
+      dimmed: false,
     });
   });
 
-  outer.forEach((n, idx) => {
-    const angle = (idx / Math.max(1, outer.length)) * Math.PI * 2 - Math.PI / 4;
+  outerNodes.forEach((n, idx) => {
+    const baseAngle = (idx / Math.max(1, outerNodes.length)) * Math.PI * 2 - Math.PI / 4;
+    const angle = baseAngle - phase * 0.55;
+    const connected = isDefaultCenter || neighborIds.has(n.id);
     positioned.push({
       ...n,
-      x: cx + Math.cos(angle) * 290,
-      y: cy + Math.sin(angle) * 185,
+      x: GRAPH_CX + Math.cos(angle) * 298,
+      y: GRAPH_CY + Math.sin(angle) * 184,
+      ring: "outer",
+      dimmed: !connected,
     });
   });
 
-  return { positioned, width, height };
+  return positioned;
 }
 
 function NodeIcon({ type }: { type: GraphNode["type"] }) {
@@ -85,7 +120,32 @@ export default function OntologyGraphTab({ workspaceId }: { workspaceId: Id<"wor
   const [kindFilter, setKindFilter] = useState<string>("all");
   const [includeSuperseded, setIncludeSuperseded] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [orbitPhase, setOrbitPhase] = useState(0);
   const [busy, setBusy] = useState(false);
+
+  const smoothPosRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const hoveredRef = useRef(false);
+  hoveredRef.current = hoveredId !== null;
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
+    let frameId = 0;
+    let lastTime = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+      if (!hoveredRef.current) {
+        setOrbitPhase((prev) => (prev + dt * 0.065) % (Math.PI * 200));
+      }
+      frameId = window.requestAnimationFrame(tick);
+    };
+    frameId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(frameId);
+  }, []);
 
   const graph = useQuery(api.ontology.getKnowledgeGraph, {
     workspaceId,
@@ -95,17 +155,38 @@ export default function OntologyGraphTab({ workspaceId }: { workspaceId: Id<"wor
   });
   const supersedeOrDelete = useMutation(api.ontology.supersedeOrDeleteNode);
 
-  const { positioned, posMap, width, height } = useMemo(() => {
+  const { positioned, posMap, width, height, companyId } = useMemo(() => {
     const nodes = graph?.nodes ?? [];
-    const layout = layoutGraph(nodes);
-    const map = new Map(layout.positioned.map((n) => [n.id, n]));
-    return { ...layout, posMap: map };
-  }, [graph?.nodes]);
+    const edges = graph?.edges ?? [];
+    const targets = computeTargets(nodes, edges, focusedId, orbitPhase);
+    const cache = smoothPosRef.current;
+
+    const smoothed = targets.map((t) => {
+      const prev = cache.get(t.id);
+      if (!prev) {
+        cache.set(t.id, { x: t.x, y: t.y });
+        return t;
+      }
+      const nx = prev.x + (t.x - prev.x) * 0.14;
+      const ny = prev.y + (t.y - prev.y) * 0.14;
+      cache.set(t.id, { x: nx, y: ny });
+      return { ...t, x: nx, y: ny };
+    });
+
+    const map = new Map(smoothed.map((n) => [n.id, n]));
+    const comp = nodes.find((n) => n.type === "company")?.id ?? null;
+    return { positioned: smoothed, posMap: map, width: GRAPH_WIDTH, height: GRAPH_HEIGHT, companyId: comp };
+  }, [graph?.nodes, graph?.edges, focusedId, orbitPhase]);
 
   const selected = useMemo(
     () => positioned.find((n) => n.id === selectedId) ?? null,
     [positioned, selectedId],
   );
+
+  const selectedEdgeCount = useMemo(() => {
+    if (!selectedId || !graph?.edges) return 0;
+    return graph.edges.filter((e) => e.from === selectedId || e.to === selectedId).length;
+  }, [selectedId, graph?.edges]);
 
   const handleNodeAction = async (mode: "supersede" | "delete") => {
     if (!selected?.rawTable || !selected.rawId) return;
@@ -182,20 +263,82 @@ export default function OntologyGraphTab({ workspaceId }: { workspaceId: Id<"wor
               <Network className="size-3.5 text-primary" />
               {positioned.length} entities &middot; {graph.edges.length} links
             </span>
-            <span>Click any node to inspect</span>
+            <div className="flex items-center gap-2">
+              {focusedId && focusedId !== companyId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setFocusedId(null);
+                    setSelectedId(null);
+                  }}
+                  className="h-6 cursor-pointer gap-1 px-2 text-[11px] text-primary hover:text-primary"
+                >
+                  <RotateCcw className="size-3" /> Reset center
+                </Button>
+              )}
+              <span>Click any planet to center &amp; inspect</span>
+            </div>
           </div>
 
           <svg
             viewBox={`0 0 ${width} ${height}`}
-            className="h-[420px] w-full select-none"
+            className="h-[460px] w-full select-none"
             role="img"
             aria-label="Visual Knowledge Graph"
           >
+            <defs>
+              <filter id="planet-glow" x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="4.5" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+              {(Object.keys(NODE_STYLE) as GraphNode["type"][]).map((type) => (
+                <radialGradient key={type} id={`planet-grad-${type}`} cx="35%" cy="30%" r="70%">
+                  <stop offset="0%" stopColor={NODE_STYLE[type].stroke} stopOpacity="1" />
+                  <stop offset="60%" stopColor={NODE_STYLE[type].fill} stopOpacity="0.95" />
+                  <stop offset="100%" stopColor="#090d16" stopOpacity="0.9" />
+                </radialGradient>
+              ))}
+            </defs>
+
+            {/* Subtle Planetary Orbital Rings */}
+            <ellipse
+              cx={GRAPH_CX}
+              cy={GRAPH_CY}
+              rx={155}
+              ry={114}
+              fill="none"
+              stroke="currentColor"
+              strokeOpacity={0.12}
+              strokeWidth={1}
+              strokeDasharray="3 5"
+            />
+            <ellipse
+              cx={GRAPH_CX}
+              cy={GRAPH_CY}
+              rx={298}
+              ry={184}
+              fill="none"
+              stroke="currentColor"
+              strokeOpacity={0.08}
+              strokeWidth={1}
+              strokeDasharray="2 7"
+            />
+
             {graph.edges.map((e) => {
               const from = posMap.get(e.from);
               const to = posMap.get(e.to);
               if (!from || !to) return null;
-              const active = selectedId === e.from || selectedId === e.to;
+              const active =
+                selectedId === e.from ||
+                selectedId === e.to ||
+                focusedId === e.from ||
+                focusedId === e.to;
+              const dimmed = (from.dimmed || to.dimmed) && !active;
               return (
                 <g key={e.id}>
                   <line
@@ -204,8 +347,8 @@ export default function OntologyGraphTab({ workspaceId }: { workspaceId: Id<"wor
                     x2={to.x}
                     y2={to.y}
                     stroke={active ? "#60a5fa" : "currentColor"}
-                    strokeOpacity={active ? 0.85 : 0.18}
-                    strokeWidth={active ? 2 : 1}
+                    strokeOpacity={active ? 0.8 : dimmed ? 0.06 : 0.16}
+                    strokeWidth={active ? 1.8 : 1}
                   />
                 </g>
               );
@@ -214,32 +357,97 @@ export default function OntologyGraphTab({ workspaceId }: { workspaceId: Id<"wor
             {positioned.map((n) => {
               const style = NODE_STYLE[n.type];
               const isSelected = selectedId === n.id;
-              const radius = n.type === "company" ? 22 : n.type === "project" || n.type === "agent" ? 16 : 11;
+              const isCenter = n.ring === "center";
+              const isHovered = hoveredId === n.id;
+              const radius = isCenter ? 24 : n.ring === "inner" ? 16 : 11;
+              const opacity = n.supersededAt ? 0.35 : n.dimmed && !isHovered ? 0.35 : 0.96;
               return (
                 <g
                   key={n.id}
                   transform={`translate(${n.x}, ${n.y})`}
-                  onClick={() => setSelectedId(n.id)}
+                  onClick={() => {
+                    setSelectedId(n.id);
+                    setFocusedId(n.id === companyId ? null : n.id);
+                  }}
+                  onMouseEnter={() => setHoveredId(n.id)}
+                  onMouseLeave={() => setHoveredId((prev) => (prev === n.id ? null : prev))}
                   className="cursor-pointer"
+                  style={{ opacity }}
                 >
+                  {(isCenter || isSelected) && (
+                    <circle
+                      r={radius + 7}
+                      fill="none"
+                      stroke={style.stroke}
+                      strokeOpacity={isCenter ? 0.35 : 0.55}
+                      strokeWidth={1.25}
+                      strokeDasharray={isCenter ? "2 4" : undefined}
+                    />
+                  )}
                   <circle
-                    r={radius + (isSelected ? 4 : 0)}
-                    fill={style.fill}
-                    fillOpacity={n.supersededAt ? 0.35 : 0.92}
-                    stroke={isSelected ? "#ffffff" : style.stroke}
-                    strokeWidth={isSelected ? 2.5 : 1.5}
+                    r={radius + (isSelected || isHovered ? 2.5 : 0)}
+                    fill={`url(#planet-grad-${n.type})`}
+                    stroke={isSelected || isCenter ? "#ffffff" : style.stroke}
+                    strokeWidth={isSelected || isCenter ? 2 : 1.25}
+                    filter={isCenter || isSelected ? "url(#planet-glow)" : undefined}
                   />
                   <text
-                    y={radius + 13}
+                    y={radius + 14}
                     textAnchor="middle"
                     className="fill-foreground text-[10px] font-medium"
                   >
-                    {n.label.length > 20 ? `${n.label.slice(0, 19)}…` : n.label}
+                    {n.label.length > 22 ? `${n.label.slice(0, 21)}…` : n.label}
                   </text>
                 </g>
               );
             })}
           </svg>
+
+          {selected && (
+            <div className="pointer-events-auto absolute inset-x-3 bottom-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-background/85 px-3.5 py-2.5 shadow-lg backdrop-blur-md">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                <span
+                  className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/15 text-white"
+                  style={{ backgroundColor: NODE_STYLE[selected.type].fill }}
+                >
+                  <NodeIcon type={selected.type} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="truncate text-xs font-semibold text-foreground">{selected.label}</p>
+                    <Badge variant="secondary" className="text-[10px]">
+                      {NODE_STYLE[selected.type].badge}
+                    </Badge>
+                    <Badge variant="outline" className="text-[10px] capitalize">
+                      {selected.scope}
+                    </Badge>
+                    <span className="text-[10px] text-muted-foreground">
+                      {selectedEdgeCount} {selectedEdgeCount === 1 ? "link" : "links"}
+                    </span>
+                  </div>
+                  {selected.subtitle && (
+                    <p className="line-clamp-1 pt-0.5 text-[11px] text-muted-foreground">
+                      {selected.subtitle}
+                    </p>
+                  )}
+                </div>
+              </div>
+              {focusedId && focusedId !== companyId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setFocusedId(null);
+                    setSelectedId(null);
+                  }}
+                  className="h-7 shrink-0 cursor-pointer gap-1 px-2.5 text-[11px]"
+                >
+                  <RotateCcw className="size-3" /> Reset center
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
         <aside className="flex flex-col justify-between rounded-xl border bg-card p-4">
@@ -292,16 +500,17 @@ export default function OntologyGraphTab({ workspaceId }: { workspaceId: Id<"wor
                         <Archive className="size-3" /> Supersede
                       </Button>
                     )}
-                  <Button
-                    type="button"
+                  <ConfirmDeleteButton
+                    itemName={selected.label}
+                    itemType={NODE_STYLE[selected.type].badge.toLowerCase()}
                     size="sm"
                     variant="ghost"
                     disabled={busy}
-                    onClick={() => void handleNodeAction("delete")}
-                    className="h-7 cursor-pointer gap-1 text-xs text-destructive hover:text-destructive"
+                    onConfirm={() => handleNodeAction("delete")}
+                    className="h-7 cursor-pointer gap-1 px-2 text-xs text-destructive hover:text-destructive"
                   >
                     <Trash2 className="size-3" /> Delete
-                  </Button>
+                  </ConfirmDeleteButton>
                 </div>
               )}
             </div>

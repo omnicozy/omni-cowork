@@ -11,3 +11,6 @@ This repository follows **Secure-by-Design** engineering guardrails (OWASP ASVS 
 - **Architecture & Threat Review:** `/appsec-architect-review` ([SKILL.md](.agent/skills/appsec-architect-review/SKILL.md)) — rapid 4-question STRIDE + Agentic Attack Path check; saves threat models to `docs/threat-models/` when introducing new trust boundaries.
 - **Pre-Merge Security Gate:** `/appsec-premerge-gate` ([SKILL.md](.agent/skills/appsec-premerge-gate/SKILL.md)) — runs local scanners (`gitleaks`, `semgrep`, `trivy`, `osv-scanner`, `syft`) gracefully and prioritizes Critical/High vs. Advisory findings.
 - **CI/CD DevSecOps Pipeline:** [.github/workflows/appsec-ci.yml](.github/workflows/appsec-ci.yml)
+
+## UI Safety Rules
+- **Always Confirm Deletions:** Every delete, trash, or remove button in the UI must require an explicit confirmation dialog (`ConfirmDeleteButton` or `ConfirmDeleteDialog` from `src/components/confirm-delete.tsx`) to prevent accidental deletion.

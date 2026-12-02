@@ -1,6 +1,6 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 import { modules } from "./test.setup";
@@ -274,15 +274,64 @@ describe("shared rooms", () => {
     await owner.mutation(api.rooms.send, { roomId: loungeId, content: "Research, what are you drinking?" });
     await settle();
     const afterFirst = await owner.query(api.rooms.listMessages, { roomId: loungeId });
-    const firstResponder = afterFirst.filter((m) => m.senderType === "agent").at(-1)?.senderName;
+    const firstResponder = afterFirst.filter((m) => m.senderType === "agent").slice(-1)[0]?.senderName;
     expect(firstResponder).toBe("Research Analyst");
 
     // Next unmentioned message must NOT be answered by Research Analyst
     await owner.mutation(api.rooms.send, { roomId: loungeId, content: "Anyone up for a quick joke?" });
     await settle();
     const afterSecond = await owner.query(api.rooms.listMessages, { roomId: loungeId });
-    const secondResponder = afterSecond.filter((m) => m.senderType === "agent").at(-1)?.senderName;
+    const secondResponder = afterSecond.filter((m) => m.senderType === "agent").slice(-1)[0]?.senderName;
     expect(secondResponder).toBeDefined();
     expect(secondResponder).not.toBe("Research Analyst");
+  });
+
+  it("proposes and resolves an instruction draft without auto-saving, publishing, or pushing the agent", async () => {
+    const { t, owner, workspaceId, agentIds, settle } = await setup(["Builder"]);
+    const builderId = agentIds[0];
+    const beforeAgent = await owner.query(api.agents.get, { agentId: builderId });
+    const roomId = await owner.mutation(api.rooms.create, {
+      workspaceId,
+      name: "Agent Build Room",
+      participantAgentIds: [builderId],
+    });
+
+    mockGateway({
+      Builder: "Here is your instruction draft.",
+    });
+    await owner.mutation(api.rooms.send, {
+      roomId,
+      content: "@Builder draft instructions",
+      pageContext: {
+        url: `http://localhost:5173/w/${workspaceId}/rooms/${roomId}/agents/${builderId}/instructions`,
+        title: "Project Build · Builder · Instructions",
+      },
+    });
+    await settle();
+
+    const msgs = await owner.query(api.rooms.listMessages, { roomId });
+    const agentMsg = msgs.filter((m) => m.senderType === "agent").slice(-1)[0];
+    expect(agentMsg).toBeDefined();
+
+    await t.mutation(internal.rooms.setInstructionDraft, {
+      messageId: agentMsg._id,
+      agentId: builderId,
+      title: "Customer Support Draft",
+      markdown: "# Role\nHandle banking inquiries.\n\n## Escalation\nEscalate fraud immediately.",
+    });
+    await owner.mutation(api.rooms.resolveInstructionDraft, {
+      messageId: agentMsg._id,
+      decision: "applied",
+    });
+
+    const afterMsgs = await owner.query(api.rooms.listMessages, { roomId });
+    const updatedMsg = afterMsgs.find((m) => m._id === agentMsg._id);
+    expect(updatedMsg?.instructionDraft?.status).toBe("applied");
+
+    // Transferring a draft must NOT auto-save, publish, or push to client.
+    const afterAgent = await owner.query(api.agents.get, { agentId: builderId });
+    expect(afterAgent?.instructions).toBe(beforeAgent?.instructions);
+    expect(afterAgent?.latestVersion).toBe(beforeAgent?.latestVersion);
+    expect(afterAgent?.hasUnpublishedChanges).toBe(beforeAgent?.hasUnpublishedChanges);
   });
 });

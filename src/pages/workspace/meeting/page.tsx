@@ -189,7 +189,7 @@ export default function MeetingPage() {
       roomName={room.name}
       activeThreadId={threadId}
       onSelectThread={(nextId) => setThreadState({ picked: true, id: nextId })}
-      activeCanvasItemId={effectiveCanvasId ?? undefined}
+      activeCanvasItemId={!showSettings ? (effectiveCanvasId ?? undefined) : undefined}
       onBeforeSend={handleBeforeSend}
       selectedSnippet={selectedSnippet}
       onClearSnippet={() => setSelectedSnippet(null)}
@@ -202,6 +202,14 @@ export default function MeetingPage() {
       facilitatorMode={Boolean(room.facilitatorMode)}
       onToggleFacilitator={() => void handleToggleFacilitator()}
       isMeeting
+      pageContext={
+        showSettings
+          ? {
+              title: `${room.name} · Meeting Settings`,
+              url: typeof window !== "undefined" ? window.location.href : undefined,
+            }
+          : undefined
+      }
     />
   );
 

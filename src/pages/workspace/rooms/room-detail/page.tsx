@@ -163,6 +163,7 @@ export default function RoomPage() {
     toast.success(next ? "AI Facilitator ON" : "AI Facilitator OFF");
   };
 
+  const canvasVisible = !showSettings && roomMode === "canvas";
   const rightPanel = (
     <div className="flex h-full min-h-0 flex-col bg-sidebar">
       <div className="min-h-0 flex-1">
@@ -172,7 +173,7 @@ export default function RoomPage() {
           roomName={room?.name ?? "this project"}
           activeThreadId={threadId}
           onSelectThread={handleSelectThread}
-          activeCanvasItemId={effectiveCanvasId ?? undefined}
+          activeCanvasItemId={canvasVisible ? (effectiveCanvasId ?? undefined) : undefined}
           onBeforeSend={handleBeforeSend}
           selectedSnippet={selectedSnippet}
           onClearSnippet={() => setSelectedSnippet(null)}
@@ -184,6 +185,14 @@ export default function RoomPage() {
           onToggleArchive={() => void handleToggleArchive()}
           facilitatorMode={Boolean(room?.facilitatorMode)}
           onToggleFacilitator={() => void handleToggleFacilitator()}
+          pageContext={
+            canvasVisible
+              ? undefined
+              : {
+                  title: `${room?.name ?? "Project"} · ${showSettings ? "Project Settings" : "Agent Factory"}`,
+                  url: typeof window !== "undefined" ? window.location.href : undefined,
+                }
+          }
         />
       </div>
     </div>

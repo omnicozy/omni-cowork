@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Play, Plus, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, Play, Plus, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Checkbox } from "@/components/ui/checkbox.tsx";
@@ -226,16 +227,13 @@ export default function EvaluateSection() {
                         {busy ? <Spinner className="size-3" /> : <Play className="size-3" />}
                         Run check
                       </Button>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        aria-label="Delete check"
-                        onClick={() => void removeCheck({ checkId: c._id })}
-                        className="size-8 text-muted-foreground hover:text-destructive"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
+                      <ConfirmDeleteButton
+                        itemName={c.question}
+                        itemType="check"
+                        ariaLabel="Delete check"
+                        onConfirm={() => removeCheck({ checkId: c._id })}
+                        className="size-8 cursor-pointer text-muted-foreground hover:text-destructive"
+                      />
                     </div>
                   </div>
                   {(c.lastReason || c.lastAnswer) && (
