@@ -18,17 +18,16 @@ export type CompanySection = {
 
 /** Company Brain & Standards */
 export const BRAIN_SECTIONS: CompanySection[] = [
-  { slug: "knowledge", label: "Knowledge & Memory", icon: Brain, description: "Documents agents can search, and what they remember between conversations." },
-  { slug: "sops", label: "Playbooks & SOPs", icon: FileText, description: "Standard operating procedures your agents and team follow." },
-  { slug: "rules", label: "Rules & Guardrails", icon: ShieldAlert, description: "Brand voice and safety boundaries synced into agent guardrails." },
-  { slug: "governance", label: "Governance & Checks", icon: ShieldCheck, description: "Decision audit trail and accuracy checks against your SOPs." },
+  { slug: "knowledge", label: "Knowledge Base", icon: Brain, description: "Documents, memory, knowledge graph, and memory frameworks your agents use." },
+  { slug: "sops", label: "Playbooks & Rules", icon: FileText, description: "Standard operating procedures, brand voice, and safety boundaries." },
+  { slug: "governance", label: "Activity & Audits", icon: ShieldCheck, description: "Decision audit trail and accuracy checks against your SOPs." },
 ];
 
-/** Workspace & Human Access */
+/** Workspace & Admin */
 export const WORKSPACE_ADMIN_SECTIONS: CompanySection[] = [
-  { slug: "members", label: "Team & Access", icon: UserPlus, description: "Invite human team members and manage their access." },
-  { slug: "settings", label: "Settings", icon: SlidersHorizontal, description: "Workspace connections and company-wide agent defaults." },
-  { slug: "billing", label: "Billing & Usage", icon: CreditCard, description: "Your plan, usage and invoices." },
+  { slug: "members", label: "Team & Permissions", icon: UserPlus, description: "Invite human team members and manage their permissions." },
+  { slug: "settings", label: "Connections & Defaults", icon: SlidersHorizontal, description: "Workspace connections and company-wide agent defaults." },
+  { slug: "billing", label: "Billing & Plan", icon: CreditCard, description: "Your plan, usage and invoices." },
 ];
 
 export const ALL_SECTIONS: CompanySection[] = [

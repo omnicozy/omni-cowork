@@ -18,7 +18,7 @@ export default function KnowledgePage() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar title="Knowledge & Memory">
+      <TopBar title="Knowledge Base">
         <Button
           size="sm"
           variant="outline"
@@ -32,10 +32,9 @@ export default function KnowledgePage() {
       </TopBar>
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
-          <h1 className="font-serif text-3xl font-semibold tracking-tight">Knowledge & Memory</h1>
+          <h1 className="font-serif text-3xl font-semibold tracking-tight">Knowledge Base</h1>
           <p className="pt-1 pb-6 text-sm text-muted-foreground">
-            What your agents can look up, and what they remember between conversations. Applies to every agent in this
-            workspace.
+            Documents, memory, knowledge graph, and memory frameworks your agents use across this workspace.
           </p>
           <Tabs defaultValue="documents">
             <TabsList>
@@ -46,7 +45,7 @@ export default function KnowledgePage() {
                 Memory
               </TabsTrigger>
               <TabsTrigger value="graph" className="cursor-pointer">
-                Ontology &amp; Graph
+                Knowledge Graph
               </TabsTrigger>
               <TabsTrigger value="frameworks" className="cursor-pointer">
                 Frameworks

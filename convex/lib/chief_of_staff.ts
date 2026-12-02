@@ -1,4 +1,5 @@
 export const CHIEF_OF_STAFF_ROLE = "chief_of_staff" as const;
+export const LOUNGE_BARTENDER_ROLE = "lounge_bartender" as const;
 export const CHIEF_OF_STAFF_DEFAULT_NAME = "Chief of Staff";
 export const CHIEF_OF_STAFF_COLOR = "indigo";
 
@@ -23,4 +24,12 @@ export const CHIEF_OF_STAFF_STARTER_PROMPTS = [
 
 export function isChiefOfStaff(agent: { systemRole?: string | null } | null | undefined): boolean {
   return agent?.systemRole === CHIEF_OF_STAFF_ROLE;
+}
+
+export function isLoungeBartender(agent: { systemRole?: string | null } | null | undefined): boolean {
+  return agent?.systemRole === LOUNGE_BARTENDER_ROLE;
+}
+
+export function isSystemAgent(agent: { systemRole?: string | null } | null | undefined): boolean {
+  return isChiefOfStaff(agent) || isLoungeBartender(agent);
 }

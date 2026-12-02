@@ -592,6 +592,7 @@ export const send = mutation({
     activeCanvasItemId: v.optional(v.id("projectCanvasItems")),
     userEditedCanvas: v.optional(v.boolean()),
     imageDataUrl: v.optional(v.string()),
+    loungeLocale: v.optional(v.string()),
     canPushToCenterPane: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
@@ -745,6 +746,7 @@ export const send = mutation({
       activeCanvasItemId: args.activeCanvasItemId,
       userEditedCanvas: args.userEditedCanvas,
       imageDataUrl: safeImageDataUrl,
+      loungeLocale: args.loungeLocale?.trim().slice(0, 60) || undefined,
       canPushToCenterPane: args.canPushToCenterPane,
     });
     return null;
@@ -896,10 +898,41 @@ export const ensureMeetingRoom = mutation({
   },
 });
 
+async function ensureJaxxBartender(
+  ctx: MutationCtx,
+  workspaceId: Id<"workspaces">,
+): Promise<Id<"agents">> {
+  const existingAgents = await ctx.db
+    .query("agents")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .collect();
+  const existing = existingAgents.find((a) => a.systemRole === "lounge_bartender");
+  if (existing) return existing._id;
+
+  return await ctx.db.insert("agents", {
+    workspaceId,
+    name: "Jaxx",
+    color: "teal",
+    systemRole: "lounge_bartender",
+    description:
+      "The Lounge's resident AI Bartender — witty, warm, observant, and always down for casual banter.",
+    instructions:
+      "You are Jaxx, the resident AI Bartender of The Lounge. Keep your vibe warm, witty, observant, and relaxed—like a cool neighborhood bartender who knows everyone's go-to drink and loves sparking lighthearted banter.",
+    model: "lite",
+    tags: ["lounge", "bartender"],
+    starterPrompts: [],
+    enabled: true,
+    useWorkspaceDefaults: true,
+    maxRunsPerDay: 200,
+    maxStepsPerRun: 4,
+  });
+}
+
 export const ensureLoungeRoom = mutation({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
     const { user } = await requireEditorRole(ctx, args.workspaceId);
+    const jaxxId = await ensureJaxxBartender(ctx, args.workspaceId);
     const rooms = await ctx.db
       .query("rooms")
       .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
@@ -907,9 +940,13 @@ export const ensureLoungeRoom = mutation({
     const existing = rooms.find((r) => r.roomKind === "lounge");
     if (existing) {
       const currentUsers = existing.participantUserIds ?? [];
-      if (!currentUsers.includes(user._id)) {
+      const currentAgents = existing.participantAgentIds ?? [];
+      const needsUser = !currentUsers.includes(user._id);
+      const needsJaxx = !currentAgents.includes(jaxxId);
+      if (needsUser || needsJaxx) {
         await ctx.db.patch("rooms", existing._id, {
-          participantUserIds: [...currentUsers, user._id],
+          ...(needsUser ? { participantUserIds: [...currentUsers, user._id] } : {}),
+          ...(needsJaxx ? { participantAgentIds: [...currentAgents, jaxxId] } : {}),
         });
       }
       return existing._id;
@@ -920,8 +957,8 @@ export const ensureLoungeRoom = mutation({
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .collect();
     const workforceAgents = agents
-      .filter((a) => a.scope !== "project")
-      .slice(0, ROOM_LIMITS.maxParticipants);
+      .filter((a) => a.scope !== "project" && a._id !== jaxxId)
+      .slice(0, Math.max(0, ROOM_LIMITS.maxParticipants - 1));
     const nowIso = new Date().toISOString();
 
     const roomId = await ctx.db.insert("rooms", {
@@ -931,7 +968,7 @@ export const ensureLoungeRoom = mutation({
       description: "Casual coffee corner for teammates and AI agents to unwind and chat.",
       ownerType: "internal",
       facilitatorMode: false,
-      participantAgentIds: workforceAgents.map((a) => a._id),
+      participantAgentIds: [jaxxId, ...workforceAgents.map((a) => a._id)],
       participantUserIds: [user._id],
       createdBy: user._id,
       lastMessageAt: nowIso,
@@ -969,6 +1006,33 @@ export const resetLoungeRoom = mutation({
   },
 });
 
+/** Posts a short in-character bartender line from Jaxx directly into the Lounge chat window. */
+export const postBartenderNote = mutation({
+  args: {
+    roomId: v.id("rooms"),
+    threadId: v.optional(v.id("projectThreads")),
+    content: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    if (room.roomKind !== "lounge") {
+      throw new ConvexError({ code: "BAD_REQUEST", message: "Only available in The Lounge" });
+    }
+    const content = cleanText(args.content, "Bartender note", { min: 1, max: 600 });
+    const jaxxId = await ensureJaxxBartender(ctx, room.workspaceId);
+    await ctx.db.insert("roomMessages", {
+      roomId: room._id,
+      threadId: args.threadId,
+      sender: { type: "agent", agentId: jaxxId },
+      content,
+      mentionedAgentIds: [],
+      status: "done",
+      depth: 1,
+    });
+    return null;
+  },
+});
+
 const LOUNGE_AMBIENT_MIN_QUIET_MS = 20_000;
 const LOUNGE_AMBIENT_MAX_IDLE_STREAK = 5;
 
@@ -981,6 +1045,7 @@ export const sparkAmbientLoungeChitChat = mutation({
   args: {
     roomId: v.id("rooms"),
     threadId: v.optional(v.id("projectThreads")),
+    loungeLocale: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const { room } = await requireRoomAccess(ctx, args.roomId);
@@ -1058,6 +1123,7 @@ export const sparkAmbientLoungeChitChat = mutation({
       parent: virtualParent,
       targetAgentIds: [picked._id],
       ambientLounge: true,
+      loungeLocale: args.loungeLocale?.trim().slice(0, 60) || undefined,
     });
     return { sparked: true, agentId: picked._id };
   },

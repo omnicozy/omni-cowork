@@ -10,27 +10,9 @@ import ParticipantBadgesBar, { type PresenterActor } from "@/components/particip
 import { Button } from "@/components/ui/button.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { useAuth } from "@/hooks/use-auth.ts";
+import { getAgentNameTextClass, getHumanNameTextClass } from "@/lib/badge-styles.ts";
 import { cn } from "@/lib/utils.ts";
 import RoomComposer, { type RoomComposerPayload } from "@/pages/workspace/rooms/_components/room-composer.tsx";
-
-const SENDER_NAME_COLORS = [
-  "text-violet-400",
-  "text-rose-400",
-  "text-amber-400",
-  "text-sky-400",
-  "text-emerald-400",
-  "text-pink-400",
-  "text-cyan-400",
-  "text-orange-400",
-];
-
-function nameColorClass(name: string): string {
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) {
-    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-  }
-  return SENDER_NAME_COLORS[hash % SENDER_NAME_COLORS.length]!;
-}
 
 function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -146,7 +128,10 @@ export default function LoungeChatPanel({
               const isSelf =
                 m.senderType === "user" && (!user?.id || m.senderUserId === user.id);
               const isPending = m.status === "pending" || m.status === "streaming";
-              const nameColor = nameColorClass(m.senderName);
+              const nameColor =
+                m.senderType === "agent"
+                  ? getAgentNameTextClass(m.senderColor, m.senderName === "Chief of Staff")
+                  : getHumanNameTextClass(m.senderName);
 
               if (m.senderType === "system") {
                 return (

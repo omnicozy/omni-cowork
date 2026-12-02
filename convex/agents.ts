@@ -12,6 +12,8 @@ import {
   CHIEF_OF_STAFF_ROLE,
   CHIEF_OF_STAFF_STARTER_PROMPTS,
   isChiefOfStaff,
+  isLoungeBartender,
+  isSystemAgent,
 } from "./lib/chief_of_staff";
 import { agentConfig } from "./schema/agents";
 import { removeAgentFromRooms } from "./rooms";
@@ -88,7 +90,9 @@ export const list = query({
       .query("agents")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .take(MAX_AGENTS_LISTED);
-    const workforceAgents = agents.filter((a) => a.scope !== "project");
+    const workforceAgents = agents.filter(
+      (a) => a.scope !== "project" && !isLoungeBartender(a),
+    );
     const sorted = [...workforceAgents].sort((a, b) => {
       const aCos = isChiefOfStaff(a) ? 0 : 1;
       const bCos = isChiefOfStaff(b) ? 0 : 1;
@@ -201,7 +205,7 @@ export const create = mutation({
       .query("agents")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .take(MAX_AGENTS_LISTED);
-    const customCount = existing.filter((a) => !isChiefOfStaff(a) && a.scope !== "project").length;
+    const customCount = existing.filter((a) => !isSystemAgent(a) && a.scope !== "project").length;
     await assertWithinLimit(ctx, args.workspaceId, "agents", customCount);
     const settings = await loadWorkspaceSettings(ctx, args.workspaceId);
     const config = cleanConfig({

@@ -3,7 +3,7 @@ import { Hourglass } from "lucide-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty.tsx";
 import { ALL_SECTIONS } from "@/lib/company-nav.ts";
 import TopBar from "../_components/top-bar.tsx";
-import SopList from "./_components/sop-list.tsx";
+import PlaybooksRulesPage from "./_components/playbooks-rules-page.tsx";
 import RuleList from "./_components/rule-list.tsx";
 import KnowledgePage from "./_components/knowledge/knowledge-page.tsx";
 import GovernancePage from "./_components/governance/governance-page.tsx";
@@ -20,7 +20,7 @@ export default function CompanySectionPage({ slug }: { slug: string }) {
   if (slug === "members") return <MembersPage />;
   if (slug === "settings") return <WorkspaceSettingsPage />;
   if (slug === "billing") return <BillingPage />;
-  if (slug === "sops") return <SopList />;
+  if (slug === "sops") return <PlaybooksRulesPage />;
   if (slug === "rules") return <RuleList />;
   return (
     <div className="flex h-full flex-col">

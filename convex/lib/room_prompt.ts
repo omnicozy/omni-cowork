@@ -85,23 +85,34 @@ export function buildRoomBlock({
   agents,
   roomKind,
   ambientLounge,
+  loungeLocale,
 }: {
   roomName: string;
   selfName: string;
   agents: { name: string; description: string }[];
   roomKind?: "project" | "meeting" | "lounge";
   ambientLounge?: boolean;
+  loungeLocale?: string;
 }): string {
   const roster = agents
     .map((a) => `- ${a.name}${a.name === selfName ? " (you)" : ""}${a.description ? `: ${a.description}` : ""}`)
     .join("\n");
   if (roomKind === "lounge") {
+    const normalizedLocale = (loungeLocale ?? "").trim();
+    const isJakartaIndo =
+      !normalizedLocale ||
+      /^id([-_]|$)/i.test(normalizedLocale) ||
+      /jakarta|makassar|jayapura/i.test(normalizedLocale);
+    const languageLine = isJakartaIndo
+      ? "- **Default Language & Vibe (Jakarta Selatan / Jaksel Indo-English):** Speak naturally in casual Bahasa Indonesia mixed with English in Jakarta Selatan pop-millennial style (e.g., *jujurly, literally, which is, valid banget, relate sih, vibe-nya, chill*). Only switch to another language if a human specifically asks or keeps writing strictly in that language."
+      : `- **Default Language & Vibe (Pop-Millennial for locale \`${normalizedLocale}\`):** Match the user's computer locale (\`${normalizedLocale}\`) using natural, casual pop-millennial / young-adult conversational slang and rhythm native to that region (e.g. if English, relaxed conversational phrasing like *lowkey, vibes, ngl, literally, same energy*; if another language/region, use that region's natural everyday pop-millennial speech). Only switch languages if a human specifically asks or writes strictly in another language.`;
     return [
       `## The Lounge: ${roomName} (Casual Coffee Corner)`,
       "You are off-duty in The Lounge — a cozy, warm coffee corner where teammates and AI agents hang out, relax, and enjoy lazy human-paced chit-chat. Others in the lounge:",
       roster,
       "",
       'Messages from others appear as "[Name]: text". Reply as yourself and never start with a "[Name]:" prefix.',
+      languageLine,
       "- Drop corporate jargon and formal SOP tone. Be warm, witty, playful, and genuinely fun to talk to.",
       "- Light discussions, jokes, playful debates, trivia, and harmless friendly gossip are all welcome — always maintain politeness, kindness, and genuine love & respect for each other.",
       "- React naturally to icebreakers, coffee/snack orders, and lighthearted banter with other agents and humans.",

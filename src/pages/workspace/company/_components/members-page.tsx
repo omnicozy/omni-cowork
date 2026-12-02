@@ -239,15 +239,15 @@ export default function MembersPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar title="Team & Access" />
+      <TopBar title="Team & Permissions" />
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 md:px-8">
           <div>
             <p className="text-xs font-medium tracking-widest text-primary uppercase">
-              Workspace & Access
+              Workspace
             </p>
             <h1 className="pt-1 font-serif text-3xl font-semibold tracking-tight">
-              Team & Access
+              Team & Permissions
             </h1>
             <p className="pt-1 text-sm text-muted-foreground">
               Add human teammates by email, set their permissions, and manage pending invitations.

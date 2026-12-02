@@ -1,25 +1,77 @@
 import { useEffect, useRef } from "react";
-import { Coffee, Dices, Music2, Sparkles } from "lucide-react";
+import { Coffee, Dices, Music2, Pin, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { cn } from "@/lib/utils.ts";
 
-export const LOUNGE_MENU = [
+export type LoungeMenuItem = {
+  id: string;
+  emoji: string;
+  name: string;
+  tag: string;
+  bartenderLine: string;
+  chatText: string;
+};
+
+export const LOUNGE_MENU_JAKSEL: LoungeMenuItem[] = [
   {
     id: "espresso",
     emoji: "☕",
     name: "Cyber Espresso",
     tag: "Bold",
-    bartenderLine: "One double-shot Cyber Espresso coming right up! Stay sharp.",
-    chatText: "☕ Ordered a Cyber Espresso — who else needs a quick recharge?",
+    bartenderLine: "Satu double-shot Cyber Espresso meluncur! Biar tetap on point nih.",
+    chatText: "☕ Baru pesen Cyber Espresso nih — ada yang butuh caffeine boost juga gak?",
   },
   {
     id: "matcha",
     emoji: "🍵",
     name: "Neon Matcha",
     tag: "Zen",
-    bartenderLine: "Whisked fresh just for you — enjoy your Neon Matcha!",
-    chatText: "🍵 Grabbed a Neon Matcha from the bar. How's everyone holding up?",
+    bartenderLine: "Freshly whisked buat lo — enjoy your Neon Matcha, super calming!",
+    chatText: "🍵 Lagi nge-chill sambil minum Neon Matcha. Gimana vibe kalian hari ini?",
+  },
+  {
+    id: "boba",
+    emoji: "🧋",
+    name: "Midnight Boba",
+    tag: "Sweet",
+    bartenderLine: "Extra pearls, zero stress. Ini Midnight Boba spesial buat lo!",
+    chatText: "🧋 Self-reward dulu pake Midnight Boba. Lagi rame bahas apa nih di sini?",
+  },
+  {
+    id: "yuzu",
+    emoji: "🍹",
+    name: "Yuzu Sparkler",
+    tag: "Citrus",
+    bartenderLine: "Yuzu Sparkler dingin on the house — cheers, biar makin fresh!",
+    chatText: "🍹 Lagi nyantai minum Yuzu Sparkler di bar. Ada yang mau ngobrol santai?",
+  },
+  {
+    id: "croissant",
+    emoji: "🥐",
+    name: "Warm Croissant",
+    tag: "Snack",
+    bartenderLine: "Baru keluar dari oven nih — hati-hati flaky banget!",
+    chatText: "🥐 Baru ambil Warm Croissant! Literally snack break terbaik hari ini sih.",
+  },
+];
+
+export const LOUNGE_MENU_EN: LoungeMenuItem[] = [
+  {
+    id: "espresso",
+    emoji: "☕",
+    name: "Cyber Espresso",
+    tag: "Bold",
+    bartenderLine: "One double-shot Cyber Espresso coming right up — stay sharp!",
+    chatText: "☕ Just ordered a Cyber Espresso — who else lowkey needs a caffeine boost?",
+  },
+  {
+    id: "matcha",
+    emoji: "🍵",
+    name: "Neon Matcha",
+    tag: "Zen",
+    bartenderLine: "Whisked fresh for you — enjoy the Neon Matcha, immaculate vibes.",
+    chatText: "🍵 Sipping a Neon Matcha at the bar. How's everyone's energy today?",
   },
   {
     id: "boba",
@@ -27,7 +79,7 @@ export const LOUNGE_MENU = [
     name: "Midnight Boba",
     tag: "Sweet",
     bartenderLine: "Extra pearls, zero stress. Here's your Midnight Boba!",
-    chatText: "🧋 Treating myself to a Midnight Boba. What's the vibe in here?",
+    chatText: "🧋 Treating myself to a Midnight Boba. What's the tea in here?",
   },
   {
     id: "yuzu",
@@ -35,38 +87,48 @@ export const LOUNGE_MENU = [
     name: "Yuzu Sparkler",
     tag: "Citrus",
     bartenderLine: "Chilled Yuzu Sparkler on the house — cheers!",
-    chatText: "🍹 Sipping a Yuzu Sparkler at the bar. Anyone up for a quick chat?",
+    chatText: "🍹 Chilling with a Yuzu Sparkler. Anyone up for a quick vibe check?",
   },
   {
     id: "croissant",
     emoji: "🥐",
     name: "Warm Croissant",
     tag: "Snack",
-    bartenderLine: "Fresh out of the oven — careful, it's flaky!",
-    chatText: "🥐 Snagged a Warm Croissant! Best snack break of the day.",
+    bartenderLine: "Fresh out of the oven — careful, it's super flaky!",
+    chatText: "🥐 Grabbed a Warm Croissant! Ngl, best snack break of the day.",
   },
-] as const;
+];
+
+export const LOUNGE_MENU = LOUNGE_MENU_JAKSEL;
 
 export default function LoungeBarStage({
-  bartenderSpeech,
   activeDrinkId,
   disabled,
   lofiOn,
+  keepPlaying = false,
+  trackTitle = null,
+  isJaksel = true,
   onToggleLofi,
+  onToggleKeepPlaying,
   onOrderDrink,
   onIcebreaker,
   onSparkBanter,
 }: {
-  bartenderSpeech: string;
   activeDrinkId: string;
   disabled: boolean;
   lofiOn: boolean;
+  keepPlaying?: boolean;
+  trackTitle?: string | null;
+  isJaksel?: boolean;
   onToggleLofi: () => void;
-  onOrderDrink: (item: (typeof LOUNGE_MENU)[number]) => void;
+  onToggleKeepPlaying?: () => void;
+  onOrderDrink: (item: LoungeMenuItem) => void;
   onIcebreaker: () => void;
   onSparkBanter: () => void;
 }) {
+  const menuItems = isJaksel ? LOUNGE_MENU_JAKSEL : LOUNGE_MENU_EN;
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const tickerText = trackTitle || "Lo-fi Vibes · Streaming YouTube playlist...";
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -193,7 +255,7 @@ export default function LoungeBarStage({
       />
 
       {/* Top Overlay: Bar Status & Action Pills */}
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 p-4">
+      <div className="relative z-10 flex flex-wrap items-start justify-between gap-2 p-4">
         <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/55 px-3 py-1.5 backdrop-blur-md">
           <span className="size-2 animate-pulse rounded-full bg-emerald-400" />
           <Coffee className="size-3.5 text-amber-400" />
@@ -203,55 +265,82 @@ export default function LoungeBarStage({
           </Badge>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onToggleLofi}
-            title={
-              lofiOn
-                ? "Ambient Lounge chit-chat is ON — click to pause"
-                : "Ambient Lounge chit-chat is paused — click to turn ON"
-            }
-            className={cn(
-              "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition-all",
-              lofiOn
-                ? "border-cyan-400/40 bg-cyan-500/20 text-cyan-100"
-                : "border-white/15 bg-black/50 text-zinc-300 hover:bg-black/70",
-            )}
-          >
-            <Music2 className={cn("size-3.5", lofiOn && "animate-bounce")} />
-            {lofiOn ? "Lo-fi Vibes: ON" : "Lo-fi Vibes: OFF"}
-          </button>
+        <div className="flex flex-col items-end gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onToggleLofi}
+              title={
+                lofiOn
+                  ? "Lo-fi music & ambient chit-chat ON — click to pause"
+                  : "Lo-fi music & ambient chit-chat OFF — click to play"
+              }
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition-all",
+                lofiOn
+                  ? "border-cyan-400/40 bg-cyan-500/20 text-cyan-100"
+                  : "border-white/15 bg-black/50 text-zinc-300 hover:bg-black/70",
+              )}
+            >
+              <Music2 className={cn("size-3.5", lofiOn && "animate-bounce")} />
+              {lofiOn ? "Lo-fi Vibes: ON" : "Lo-fi Vibes: OFF"}
+            </button>
 
-          <Button
-            size="sm"
-            disabled={disabled}
-            onClick={onIcebreaker}
-            className="h-8 cursor-pointer gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/25 text-xs text-amber-100 backdrop-blur-md hover:bg-amber-500/40"
-          >
-            <Dices className="size-3.5 text-amber-300" /> Icebreaker
-          </Button>
+            <Button
+              size="sm"
+              disabled={disabled}
+              onClick={onIcebreaker}
+              className="h-8 cursor-pointer gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/25 text-xs text-amber-100 backdrop-blur-md hover:bg-amber-500/40"
+            >
+              <Dices className="size-3.5 text-amber-300" /> Icebreaker
+            </Button>
 
-          <Button
-            size="sm"
-            disabled={disabled}
-            onClick={onSparkBanter}
-            className="h-8 cursor-pointer gap-1.5 rounded-full border border-pink-400/40 bg-pink-500/25 text-xs text-pink-100 backdrop-blur-md hover:bg-pink-500/40"
-          >
-            <Sparkles className="size-3.5 text-pink-300" /> Spark Banter
-          </Button>
-        </div>
-      </div>
+            <Button
+              size="sm"
+              disabled={disabled}
+              onClick={onSparkBanter}
+              className="h-8 cursor-pointer gap-1.5 rounded-full border border-pink-400/40 bg-pink-500/25 text-xs text-pink-100 backdrop-blur-md hover:bg-pink-500/40"
+            >
+              <Sparkles className="size-3.5 text-pink-300" /> Spark Banter
+            </Button>
+          </div>
 
-      {/* Right-aligned Bartender Speech Bubble (keeps bartender face clear) */}
-      <div className="relative z-10 flex flex-1 items-end justify-end px-5 pb-3">
-        <div className="relative max-w-xs rounded-2xl rounded-bl-sm border border-white/20 bg-black/70 px-4 py-2.5 text-left shadow-xl backdrop-blur-md transition-all">
-          <p className="text-[10px] font-semibold uppercase tracking-widest text-pink-300">
-            Mina · AI Bartender
-          </p>
-          <p className="mt-0.5 text-xs leading-relaxed font-medium text-zinc-100">
-            {bartenderSpeech}
-          </p>
+          {lofiOn && (
+            <div className="flex items-center gap-1.5">
+              {onToggleKeepPlaying && (
+                <button
+                  type="button"
+                  onClick={onToggleKeepPlaying}
+                  title={
+                    keepPlaying
+                      ? "Music keeps playing if you leave The Lounge — click to turn off"
+                      : "Keep music playing across the app even if you close The Lounge"
+                  }
+                  aria-pressed={keepPlaying}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-medium backdrop-blur-md transition-all",
+                    keepPlaying
+                      ? "border-cyan-400/50 bg-cyan-500/25 text-cyan-100"
+                      : "border-white/15 bg-black/55 text-zinc-300 hover:border-white/30 hover:text-white",
+                  )}
+                >
+                  <Pin className={cn("size-2.5", keepPlaying && "text-cyan-300")} />
+                  <span>{keepPlaying ? "Pinned" : "Keep playing"}</span>
+                </button>
+              )}
+              <div className="flex max-w-[240px] items-center gap-2 overflow-hidden rounded-full border border-cyan-400/25 bg-black/60 px-3 py-1 backdrop-blur-md sm:max-w-[320px]">
+                <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />
+                <div className="min-w-0 flex-1 overflow-hidden">
+                  <div className="animate-lounge-marquee text-[11px] font-medium whitespace-nowrap text-cyan-100/90">
+                    <span className="pr-8">♪ {tickerText}</span>
+                    <span className="pr-8" aria-hidden>
+                      ♪ {tickerText}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -265,7 +354,7 @@ export default function LoungeBarStage({
             <span className="text-[11px] text-zinc-400">Free for all agents &amp; humans</span>
           </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-            {LOUNGE_MENU.map((item) => {
+            {menuItems.map((item) => {
               const active = activeDrinkId === item.id;
               return (
                 <button

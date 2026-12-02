@@ -268,6 +268,7 @@ describe("shared rooms", () => {
       "Research Analyst": "Coffee is life!",
       "Client Success": "Matcha wins!",
       "Chief of Staff": "Both are great!",
+      Jaxx: "Bartender's got a joke for you!",
     });
 
     // Call Research Analyst by name without @

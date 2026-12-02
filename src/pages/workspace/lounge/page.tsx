@@ -17,25 +17,46 @@ import {
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { useMediaQuery } from "@/hooks/use-mobile.ts";
 import { getErrorMessage } from "@/lib/errors.ts";
+import {
+  detectComputerLoungeLocale,
+  type LoungeLocaleChoice,
+} from "@/lib/lounge-locale.ts";
 import TopBar from "../_components/top-bar.tsx";
 import ResizableRightPane from "../_components/resizable-right-pane.tsx";
+import { useLoungeMusic } from "../_lib/lounge-music-context.tsx";
 import type { RoomComposerPayload } from "../rooms/_components/room-composer.tsx";
-import LoungeBarStage, { LOUNGE_MENU } from "./_components/lounge-bar-stage.tsx";
+import LoungeBarStage, { type LoungeMenuItem } from "./_components/lounge-bar-stage.tsx";
 import LoungeChatPanel from "./_components/lounge-chat-panel.tsx";
 
-const ICEBREAKERS = [
-  "🎲 Quick debate: Is a hotdog a sandwich, and is cereal a soup? Defend your answer!",
-  "🎲 Coffee break question: If our team opened a café, what would we name it and what's the signature drink?",
-  "🎲 Trivia time: Which planet in our solar system spins clockwise (opposite to almost all other planets)? No peeking!",
-  "🎲 Would you rather: Never have to sleep again, or be able to teleport anywhere but only once a week?",
-  "🎲 Drop your most unpopular food opinion. No judgment in The Lounge!",
-  "🎲 If you could instantly master any non-work hobby (cooking, guitar, surfing, etc.), what would it be?",
+const ICEBREAKERS_JAKSEL = [
+  "🎲 Quick debate: Hotdog itu literally sandwich gak sih, terus sereal itu soup? Defend your answer!",
+  "🎲 Coffee break question: Kalau tim kita buka cafe di Jaksel, namanya apa dan signature drink-nya apa?",
+  "🎲 Trivia time: Planet apa di tata surya yang muternya searah jarum jam? No peeking ya!",
+  "🎲 Would you rather: Gak perlu tidur selamanya, atau bisa teleport ke mana aja tapi cuma seminggu sekali?",
+  "🎲 Drop unpopular food opinion kalian dong. No judgment di The Lounge!",
+  "🎲 Kalau bisa langsung jago satu hobi non-kerja (masak, gitar, surfing, dll), kalian pilih apa?",
 ];
 
-const BANTER_TOPICS = [
-  "coffee break debate! Pineapple on pizza: genius culinary combo or crime against dough?",
-  "quick check-in — what's the funniest or weirdest thing you've noticed today?",
-  "pitch us a completely ridiculous startup idea that somehow might actually work.",
+const ICEBREAKERS_EN = [
+  "🎲 Quick debate: Is a hotdog lowkey a sandwich, and is cereal soup? Defend your take!",
+  "🎲 Coffee break question: If our team opened a café, what would we name it and what's the signature drink?",
+  "🎲 Trivia time: Which planet in our solar system spins clockwise? No peeking!",
+  "🎲 Would you rather: Never need sleep again, or teleport anywhere once a week?",
+  "🎲 Drop your most unpopular food opinion. Zero judgment in The Lounge!",
+  "🎲 If you could instantly master one non-work hobby (cooking, guitar, surfing), what's the pick?",
+];
+
+const BANTER_TOPICS_JAKSEL = [
+  "coffee break debate nih! Nanas di atas pizza: genius culinary combo atau literally crime?",
+  "quick check-in — apa hal paling random atau lucu yang kalian notice hari ini?",
+  "coba pitch satu ide startup yang kedengerannya absurd banget tapi somehow bisa works.",
+  "kalau kalian berdua ke-stuck di pulau terpencil dan cuma boleh bawa 3 barang, bawa apa aja?",
+];
+
+const BANTER_TOPICS_EN = [
+  "coffee break debate! Pineapple on pizza: genius combo or literal crime against dough?",
+  "quick vibe check — what's the funniest or most random thing you've noticed today?",
+  "pitch a completely unhinged startup idea that somehow might actually work.",
   "if you two were stuck on a desert island with only 3 items, what are you bringing?",
 ];
 
@@ -47,15 +68,21 @@ export default function LoungePage() {
   const ensureLoungeRoom = useMutation(api.rooms.ensureLoungeRoom);
   const resetLoungeRoom = useMutation(api.rooms.resetLoungeRoom);
   const sparkAmbientChitChat = useMutation(api.rooms.sparkAmbientLoungeChitChat);
+  const postBartenderNote = useMutation(api.rooms.postBartenderNote);
   const send = useMutation(api.rooms.send);
 
+  const detectedLocale = detectComputerLoungeLocale();
+  const [localeChoice, setLocaleChoice] = useState<LoungeLocaleChoice>("auto");
+  const isJaksel =
+    localeChoice === "id-ID" || (localeChoice === "auto" && detectedLocale.isJaksel);
+  const activeLoungeLocale =
+    localeChoice === "auto" ? detectedLocale.locale : localeChoice;
+
+  const { lofiOn, setLofiOn, keepPlaying, setKeepPlaying, trackTitle } =
+    useLoungeMusic();
   const [loungeRoomId, setLoungeRoomId] = useState<Id<"rooms"> | null>(null);
   const ensuredRef = useRef<string | null>(null);
-  const [lofiOn, setLofiOn] = useState(true);
   const [activeDrinkId, setActiveDrinkId] = useState<string>("espresso");
-  const [bartenderSpeech, setBartenderSpeech] = useState<string>(
-    "Welcome to The Lounge! Pick a drink from the bar or spark some banter with the team.",
-  );
   const [sending, setSending] = useState(false);
   const [resetting, setResetting] = useState(false);
 
@@ -112,6 +139,7 @@ export default function LoungePage() {
       void sparkAmbientChitChat({
         roomId: loungeRoomId,
         threadId: activeThreadId,
+        loungeLocale: activeLoungeLocale,
       }).catch(() => {});
     }, delayMs);
 
@@ -137,6 +165,7 @@ export default function LoungePage() {
         threadId: activeThreadId,
         content: text,
         imageDataUrl: payload?.imageDataUrl,
+        loungeLocale: activeLoungeLocale,
       });
       return true;
     } catch (error) {
@@ -147,15 +176,23 @@ export default function LoungePage() {
     }
   };
 
-  const handleOrderDrink = (item: (typeof LOUNGE_MENU)[number]) => {
+  const handleOrderDrink = (item: LoungeMenuItem) => {
     setActiveDrinkId(item.id);
-    setBartenderSpeech(item.bartenderLine);
-    void postToLounge(item.chatText);
+    void postToLounge(item.chatText).then((ok) => {
+      if (!ok || !loungeRoomId) return;
+      window.setTimeout(() => {
+        void postBartenderNote({
+          roomId: loungeRoomId,
+          threadId: activeThreadId,
+          content: item.bartenderLine,
+        }).catch(() => {});
+      }, 900);
+    });
   };
 
   const handleIcebreaker = () => {
-    setBartenderSpeech("Ooh, love a good icebreaker! Let's see what everyone says 🎲");
-    const prompt = ICEBREAKERS[Math.floor(Math.random() * ICEBREAKERS.length)]!;
+    const pool = isJaksel ? ICEBREAKERS_JAKSEL : ICEBREAKERS_EN;
+    const prompt = pool[Math.floor(Math.random() * pool.length)]!;
     void postToLounge(prompt);
   };
 
@@ -167,8 +204,8 @@ export default function LoungePage() {
     const shuffled = [...participants].sort(() => Math.random() - 0.5);
     const chosen = shuffled.slice(0, Math.min(2, shuffled.length));
     const mentions = chosen.map((a) => `@${a.name}`).join(" and ");
-    const topic = BANTER_TOPICS[Math.floor(Math.random() * BANTER_TOPICS.length)]!;
-    setBartenderSpeech(`Pulling ${chosen.map((a) => a.name).join(" & ")} over to the bar! ✨`);
+    const topics = isJaksel ? BANTER_TOPICS_JAKSEL : BANTER_TOPICS_EN;
+    const topic = topics[Math.floor(Math.random() * topics.length)]!;
     void postToLounge(`Hey ${mentions} — ${topic}`);
   };
 
@@ -177,7 +214,6 @@ export default function LoungePage() {
     setResetting(true);
     try {
       await resetLoungeRoom({ roomId: loungeRoomId });
-      setBartenderSpeech("Fresh mugs, clean counter! What can I get you?");
       toast.success("Fresh coffee break started!");
     } catch (error) {
       toast.error(getErrorMessage(error, "Could not clear lounge"));
@@ -220,6 +256,25 @@ export default function LoungePage() {
               >
                 Coffee Corner · Off-Duty
               </Badge>
+              <button
+                type="button"
+                onClick={() =>
+                  setLocaleChoice((c) =>
+                    c === "auto" ? "id-ID" : c === "id-ID" ? "en-US" : "auto",
+                  )
+                }
+                title="Lounge language vibe (Auto follows your computer's local setting)"
+                className="hidden cursor-pointer items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition hover:text-foreground sm:inline-flex"
+              >
+                <span>
+                  Vibe:{" "}
+                  {localeChoice === "auto"
+                    ? `Auto (${detectedLocale.label})`
+                    : localeChoice === "id-ID"
+                      ? "Jaksel (ID)"
+                      : "Millennial (EN)"}
+                </span>
+              </button>
             </div>
           }
         >
@@ -243,11 +298,14 @@ export default function LoungePage() {
 
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <LoungeBarStage
-            bartenderSpeech={bartenderSpeech}
             activeDrinkId={activeDrinkId}
             disabled={!loungeRoomId || sending}
             lofiOn={lofiOn}
+            keepPlaying={keepPlaying}
+            trackTitle={trackTitle}
+            isJaksel={isJaksel}
             onToggleLofi={() => setLofiOn((v) => !v)}
+            onToggleKeepPlaying={() => setKeepPlaying((v) => !v)}
             onOrderDrink={handleOrderDrink}
             onIcebreaker={handleIcebreaker}
             onSparkBanter={handleSparkBanter}

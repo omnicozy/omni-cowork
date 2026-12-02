@@ -119,17 +119,17 @@ function describePageContext(pathname: string, agentName?: string): {
   }
   if (pathname.endsWith("/sops")) {
     return {
-      label: "Playbooks & SOPs",
+      label: "Playbooks & Rules",
       prompts: [
         "Draft an SOP for handling customer support escalations.",
-        "Help me write an onboarding SOP for new clients.",
+        "Suggest 3 essential company rules every AI agent must follow.",
         "What core SOPs should a small business create first?",
       ],
     };
   }
   if (pathname.endsWith("/rules")) {
     return {
-      label: "Rules & Guardrails",
+      label: "Playbooks & Rules",
       prompts: [
         "Suggest 3 essential company rules every AI agent must follow.",
         "Draft a guardrail rule preventing unauthorized refunds or discounts.",
@@ -139,7 +139,7 @@ function describePageContext(pathname: string, agentName?: string): {
   }
   if (pathname.endsWith("/knowledge")) {
     return {
-      label: "Knowledge & Memory",
+      label: "Knowledge Base",
       prompts: [
         "What company documents should I upload first for our agents?",
         "How should we organize company knowledge for accurate answers?",
@@ -148,7 +148,7 @@ function describePageContext(pathname: string, agentName?: string): {
   }
   if (pathname.endsWith("/governance")) {
     return {
-      label: "Governance & Checks",
+      label: "Activity & Audits",
       prompts: [
         "Review how our agents are checked against company SOPs and rules.",
       ],

@@ -3,7 +3,7 @@ import { mutation, query } from "./_generated/server";
 import { requireOwner, requireMember, requireUser } from "./lib/auth";
 import { cleanText } from "./lib/validation";
 import { getBillingRow, getMessagesUsed } from "./lib/billing";
-import { isChiefOfStaff } from "./lib/chief_of_staff";
+import { isSystemAgent } from "./lib/chief_of_staff";
 import { limitMessage, PLANS, type LimitKey } from "./lib/plans";
 import { intervalValidator, planIdValidator } from "./schema/billing";
 
@@ -32,7 +32,7 @@ export const get = query({
       source: row?.source ?? "self",
       role: membership.role,
       usage: {
-        agents: agents.filter((a) => !isChiefOfStaff(a)).length,
+        agents: agents.filter((a) => !isSystemAgent(a)).length,
         members: members.length,
         knowledgeDocs: docs.length,
         messagesPerMonth: messages,
@@ -61,7 +61,7 @@ export const changePlan = mutation({
       ctx.db.query("knowledgeDocs").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(COUNT_CAP),
     ]);
     const counts: Record<"agents" | "members" | "knowledgeDocs", number> = {
-      agents: agents.filter((a) => !isChiefOfStaff(a)).length,
+      agents: agents.filter((a) => !isSystemAgent(a)).length,
       members: members.length,
       knowledgeDocs: docs.length,
     };

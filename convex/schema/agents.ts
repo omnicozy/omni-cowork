@@ -63,7 +63,9 @@ export const agentTables = {
     workspaceId: v.id("workspaces"),
     name: v.string(),
     color: v.string(),
-    systemRole: v.optional(v.union(v.literal("chief_of_staff"))),
+    systemRole: v.optional(
+      v.union(v.literal("chief_of_staff"), v.literal("lounge_bartender")),
+    ),
     scope: v.optional(agentScope),
     projectRoomId: v.optional(v.id("rooms")),
     pushedFromAgentId: v.optional(v.id("agents")),

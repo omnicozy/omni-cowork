@@ -199,3 +199,22 @@
     cursor: pointer;
   }
 }
+
+@keyframes lounge-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-lounge-marquee {
+  display: inline-flex;
+  width: max-content;
+  animation: lounge-marquee 18s linear infinite;
+}
+
+.animate-lounge-marquee:hover {
+  animation-play-state: paused;
+}

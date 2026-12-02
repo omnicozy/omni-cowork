@@ -289,11 +289,11 @@ export default function WorkspaceSettingsPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar title="Settings" />
+      <TopBar title="Connections & Defaults" />
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 md:px-8">
           <div>
-            <h1 className="font-serif text-3xl font-semibold tracking-tight">Settings</h1>
+            <h1 className="font-serif text-3xl font-semibold tracking-tight">Connections & Defaults</h1>
             <p className="pt-1 text-sm text-muted-foreground">
               Configure workspace connections and company-wide agent defaults.
             </p>

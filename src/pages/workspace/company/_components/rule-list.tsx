@@ -32,7 +32,7 @@ import RuleDialog from "./rule-dialog.tsx";
 
 type Editing = Doc<"companyRules"> | "new" | null;
 
-export default function RuleList() {
+export default function RuleList({ embedded = false }: { embedded?: boolean } = {}) {
   const { workspaceId } = useParams();
   const wsId = workspaceId as Id<"workspaces">;
   const rules = useQuery(api.rules.list, { workspaceId: wsId });
@@ -65,16 +65,17 @@ export default function RuleList() {
     </Button>
   );
 
-  return (
-    <div className="flex h-full flex-col">
-      <TopBar title="Rules & Guardrails">{addButton}</TopBar>
-      <div className="flex-1 overflow-auto">
-        <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
-          <h1 className="font-serif text-3xl font-semibold tracking-tight">Rules & Guardrails</h1>
-          <p className="pt-1 pb-8 text-sm text-muted-foreground">
+  const listBody = (
+    <>
+      {embedded && (
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <p className="text-sm text-muted-foreground">
             Company-wide rules and guardrails. Every enabled rule is automatically enforced across all AI agents in your company.
           </p>
-          {rules === undefined ? (
+          {addButton}
+        </div>
+      )}
+      {rules === undefined ? (
             <div className="space-y-2">
               {Array.from({ length: 3 }).map((_, i) => (
                 <Skeleton key={i} className="h-16 w-full" />
@@ -117,8 +118,25 @@ export default function RuleList() {
               ))}
             </ul>
           )}
+    </>
+  );
+
+  return (
+    <div className={embedded ? "" : "flex h-full flex-col"}>
+      {!embedded && <TopBar title="Rules & Guardrails">{addButton}</TopBar>}
+      {embedded ? (
+        listBody
+      ) : (
+        <div className="flex-1 overflow-auto">
+          <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
+            <h1 className="font-serif text-3xl font-semibold tracking-tight">Rules & Guardrails</h1>
+            <p className="pt-1 pb-8 text-sm text-muted-foreground">
+              Company-wide rules and guardrails. Every enabled rule is automatically enforced across all AI agents in your company.
+            </p>
+            {listBody}
+          </div>
         </div>
-      </div>
+      )}
       {editing && (
         <RuleDialog workspaceId={wsId} rule={editing === "new" ? null : editing} onClose={() => setEditing(null)} />
       )}

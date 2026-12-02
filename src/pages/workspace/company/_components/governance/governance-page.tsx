@@ -297,11 +297,11 @@ export default function GovernancePage() {
 
   return (
     <div className="flex h-full flex-col">
-      <TopBar title="Governance & Checks" />
+      <TopBar title="Activity & Audits" />
       <div className="flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
           <h1 className="font-serif text-3xl font-semibold tracking-tight">
-            Governance & Checks
+            Activity & Audits
           </h1>
           <p className="pt-1 pb-6 text-sm text-muted-foreground">
             Verify AI accuracy against your Active SOPs and inspect the audit trail of agent tool runs and memory updates.

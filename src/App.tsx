@@ -1,4 +1,4 @@
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { DefaultProviders } from "./components/providers/default.tsx";
 import AuthCallback from "./pages/auth/Callback.tsx";
 import Index from "./pages/Index.tsx";
@@ -41,6 +41,7 @@ export default function App() {
             {ALL_SECTIONS.map((s) => (
               <Route key={s.slug} path={s.slug} element={<CompanySectionPage slug={s.slug} />} />
             ))}
+            <Route path="rules" element={<Navigate replace to="../sops?tab=rules" />} />
             <Route path="agents/:agentId" element={<AgentPage />} />
             <Route path="agents/:agentId/:section" element={<AgentPage />} />
           </Route>

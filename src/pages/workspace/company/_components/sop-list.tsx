@@ -34,7 +34,7 @@ import SopDialog from "./sop-dialog.tsx";
 
 type Editing = Doc<"sops"> | "new" | null;
 
-export default function SopList() {
+export default function SopList({ embedded = false }: { embedded?: boolean } = {}) {
   const { workspaceId } = useParams();
   const wsId = workspaceId as Id<"workspaces">;
   const sops = useQuery(api.sops.list, { workspaceId: wsId });
@@ -110,16 +110,17 @@ export default function SopList() {
     </div>
   );
 
-  return (
-    <div className="flex h-full flex-col">
-      <TopBar title="Playbooks & SOPs">{addButton}</TopBar>
-      <div className="flex-1 overflow-auto">
-        <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
-          <h1 className="font-serif text-3xl font-semibold tracking-tight">Playbooks & SOPs</h1>
-          <p className="pt-1 pb-8 text-sm text-muted-foreground">
+  const listBody = (
+    <>
+      {embedded && (
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <p className="text-sm text-muted-foreground">
             Standard operating procedures your team and agents follow.
           </p>
-          {sops === undefined ? (
+          {addButton}
+        </div>
+      )}
+      {sops === undefined ? (
             <div className="space-y-2">
               {Array.from({ length: 3 }).map((_, i) => (
                 <Skeleton key={i} className="h-16 w-full" />
@@ -175,8 +176,25 @@ export default function SopList() {
               ))}
             </ul>
           )}
+    </>
+  );
+
+  return (
+    <div className={embedded ? "" : "flex h-full flex-col"}>
+      {!embedded && <TopBar title="Playbooks & SOPs">{addButton}</TopBar>}
+      {embedded ? (
+        listBody
+      ) : (
+        <div className="flex-1 overflow-auto">
+          <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
+            <h1 className="font-serif text-3xl font-semibold tracking-tight">Playbooks & SOPs</h1>
+            <p className="pt-1 pb-8 text-sm text-muted-foreground">
+              Standard operating procedures your team and agents follow.
+            </p>
+            {listBody}
+          </div>
         </div>
-      </div>
+      )}
       {editing && (
         <SopDialog
           workspaceId={wsId}

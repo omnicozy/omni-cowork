@@ -30,6 +30,26 @@ const HUMAN_BADGE_PALETTE = [
   "border-orange-500/45 bg-orange-500/20 text-orange-800 dark:border-orange-400/45 dark:bg-orange-500/20 dark:text-orange-100",
 ] as const;
 
+const AGENT_NAME_TEXT_COLORS: Record<string, string> = {
+  vermilion: "text-orange-400",
+  teal: "text-teal-400",
+  indigo: "text-indigo-400",
+  amber: "text-amber-400",
+  rose: "text-rose-400",
+  olive: "text-lime-400",
+};
+
+const CHIEF_OF_STAFF_NAME_TEXT_CLASS = "text-blue-400";
+
+const HUMAN_NAME_TEXT_PALETTE = [
+  "text-emerald-400",
+  "text-cyan-400",
+  "text-pink-400",
+  "text-violet-400",
+  "text-sky-400",
+  "text-orange-400",
+] as const;
+
 function hashString(input: string): number {
   let hash = 0;
   for (let i = 0; i < input.length; i += 1) {
@@ -47,6 +67,17 @@ export function getHumanBadgeClasses(seed: string): string {
   const normalized = seed.trim().toLowerCase() || "human";
   const idx = hashString(normalized) % HUMAN_BADGE_PALETTE.length;
   return HUMAN_BADGE_PALETTE[idx]!;
+}
+
+export function getAgentNameTextClass(color?: string, isChiefOfStaff = false): string {
+  if (isChiefOfStaff) return CHIEF_OF_STAFF_NAME_TEXT_CLASS;
+  return (color && AGENT_NAME_TEXT_COLORS[color]) || AGENT_NAME_TEXT_COLORS.vermilion;
+}
+
+export function getHumanNameTextClass(seed: string): string {
+  const normalized = seed.trim().toLowerCase() || "human";
+  const idx = hashString(normalized) % HUMAN_NAME_TEXT_PALETTE.length;
+  return HUMAN_NAME_TEXT_PALETTE[idx]!;
 }
 
 export function getBadgeInitials(name: string, fallback = "?"): string {

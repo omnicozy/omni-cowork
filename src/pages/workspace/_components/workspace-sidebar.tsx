@@ -55,18 +55,17 @@ const NAV_GROUPS = [
   {
     label: "Company Brain",
     links: [
-      { to: "/knowledge", label: "Knowledge & Memory", icon: Brain },
-      { to: "/sops", label: "Playbooks & SOPs", icon: FileText },
-      { to: "/rules", label: "Rules & Guardrails", icon: ShieldAlert },
-      { to: "/governance", label: "Governance & Checks", icon: ShieldCheck },
+      { to: "/knowledge", label: "Knowledge Base", icon: Brain },
+      { to: "/sops", label: "Playbooks & Rules", icon: FileText },
+      { to: "/governance", label: "Activity & Audits", icon: ShieldCheck },
     ],
   },
   {
-    label: "Workspace & Access",
+    label: "Workspace",
     links: [
-      { to: "/members", label: "Team & Access", icon: UserPlus },
-      { to: "/settings", label: "Settings", icon: SlidersHorizontal },
-      { to: "/billing", label: "Billing & Usage", icon: CreditCard },
+      { to: "/members", label: "Team & Permissions", icon: UserPlus },
+      { to: "/settings", label: "Connections & Defaults", icon: SlidersHorizontal },
+      { to: "/billing", label: "Billing & Plan", icon: CreditCard },
     ],
   },
 ];

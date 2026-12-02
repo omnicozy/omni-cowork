@@ -18,6 +18,7 @@ import ResizableRightPane from "./_components/resizable-right-pane.tsx";
 import { RightPaneProvider } from "./_lib/right-pane-context.tsx";
 import { useRightPane } from "./_lib/use-right-pane.ts";
 import { WorkspaceEditorBridgeProvider } from "./_lib/workspace-editor-bridge.tsx";
+import { LoungeMusicProvider } from "./_lib/lounge-music-context.tsx";
 
 function WorkspaceShell() {
   const { workspaceId, agentId, roomId } = useParams();
@@ -195,7 +196,9 @@ export default function WorkspaceLayout() {
       <Authenticated>
         <RightPaneProvider>
           <WorkspaceEditorBridgeProvider>
-            <WorkspaceShell />
+            <LoungeMusicProvider>
+              <WorkspaceShell />
+            </LoungeMusicProvider>
           </WorkspaceEditorBridgeProvider>
         </RightPaneProvider>
       </Authenticated>

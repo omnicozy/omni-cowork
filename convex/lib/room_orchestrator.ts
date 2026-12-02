@@ -51,6 +51,7 @@ export async function dispatchRuns(
     userEditedCanvas,
     imageDataUrl,
     ambientLounge,
+    loungeLocale,
     canPushToCenterPane: canPushParam,
   }: {
     room: Doc<"rooms">;
@@ -61,6 +62,7 @@ export async function dispatchRuns(
     userEditedCanvas?: boolean;
     imageDataUrl?: string;
     ambientLounge?: boolean;
+    loungeLocale?: string;
     canPushToCenterPane?: boolean;
   },
 ): Promise<void> {
@@ -178,6 +180,7 @@ export async function dispatchRuns(
     },
   });
 
+  let loungeDelayOffset = 0;
   for (const agentId of targets) {
     const agent = participants.find((p) => p._id === agentId);
     if (!agent?.enabled) continue;
@@ -251,6 +254,7 @@ export async function dispatchRuns(
         agents: participants.map((p) => ({ name: p.name, description: p.description })),
         roomKind: room.roomKind,
         ambientLounge,
+        loungeLocale,
       }),
       ...(projectBlock ? [projectBlock] : []),
       ...(appSkillsBlock ? [appSkillsBlock] : []),
@@ -290,11 +294,16 @@ export async function dispatchRuns(
       roomId: room._id,
       agentId: agent._id,
       messageId,
-      parentMessageId: parent._id,
+      ...(parent._id ? { parentMessageId: parent._id } : {}),
       depth,
       createdAt: new Date().toISOString(),
     });
-    await ctx.scheduler.runAfter(0, internal.room_runs.run, {
+    const delayMs =
+      room.roomKind === "lounge"
+        ? 2_500 + loungeDelayOffset * 1_800 + Math.floor(Math.random() * 1_500)
+        : 0;
+    loungeDelayOffset += 1;
+    await ctx.scheduler.runAfter(delayMs, internal.room_runs.run, {
       messageId,
       imageDataUrl: imageDataUrl ?? pageContext?.screenshotDataUrl,
     });
