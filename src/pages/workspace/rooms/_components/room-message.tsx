@@ -119,12 +119,13 @@ export default function RoomMessage({
   const renderedContent = parsedHuman ? parsedHuman.displayText : message.content;
   const dp = (
     message as unknown as {
-      directPush?: { content?: string; markdown?: string; status?: string };
+      directPush?: { kind?: "text" | "build_patch"; content?: string; markdown?: string; status?: string };
     }
   ).directPush;
   const fallbackText = dp?.content?.trim() || dp?.markdown?.trim();
   const showFallback =
     isAgent &&
+    dp?.kind !== "build_patch" &&
     Boolean(fallbackText) &&
     (dp?.status === "fallback" ||
       (dp?.status === "pending" && !bridge?.canPushToCenterPane));

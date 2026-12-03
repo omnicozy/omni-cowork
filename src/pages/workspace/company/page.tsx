@@ -22,20 +22,19 @@ export default function CompanySectionPage({ slug }: { slug: string }) {
   if (slug === "billing") return <BillingPage />;
   if (slug === "sops") return <PlaybooksRulesPage />;
   if (slug === "rules") return <RuleList />;
+  const SectionIcon = section.icon ?? Hourglass;
   return (
     <div className="flex h-full flex-col">
       <TopBar title={section.label} />
-      <div className="flex-1 overflow-auto">
-        <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
-          <h1 className="font-serif text-3xl font-semibold tracking-tight">{section.label}</h1>
-          <p className="pt-1 pb-8 text-sm text-muted-foreground">{section.description}</p>
-          <Empty className="border">
+      <div className="flex flex-1 items-center justify-center overflow-auto p-6">
+        <div className="mx-auto max-w-md text-center">
+          <Empty className="border-dashed">
             <EmptyHeader>
               <EmptyMedia variant="icon">
-                <Hourglass />
+                <SectionIcon />
               </EmptyMedia>
-              <EmptyTitle>Coming soon</EmptyTitle>
-              <EmptyDescription>This section arrives in a future milestone.</EmptyDescription>
+              <EmptyTitle>{section.label} · Coming soon</EmptyTitle>
+              <EmptyDescription>{section.description}</EmptyDescription>
             </EmptyHeader>
           </Empty>
         </div>

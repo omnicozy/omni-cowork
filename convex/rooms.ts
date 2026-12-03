@@ -488,6 +488,8 @@ export const listMessages = query({
 export const setDirectPush = internalMutation({
   args: {
     messageId: v.id("roomMessages"),
+    kind: v.optional(v.union(v.literal("text"), v.literal("build_patch"))),
+    targetTab: v.optional(v.string()),
     title: v.optional(v.string()),
     content: v.string(),
   },
@@ -500,6 +502,8 @@ export const setDirectPush = internalMutation({
     await ctx.db.patch("roomMessages", args.messageId, {
       directPush: {
         id: crypto.randomUUID(),
+        ...(args.kind ? { kind: args.kind } : {}),
+        ...(args.targetTab ? { targetTab: args.targetTab } : {}),
         ...(title ? { title } : {}),
         content,
         status: "pending",
@@ -594,6 +598,8 @@ export const send = mutation({
     imageDataUrl: v.optional(v.string()),
     loungeLocale: v.optional(v.string()),
     canPushToCenterPane: v.optional(v.boolean()),
+    buildTargetTab: v.optional(v.string()),
+    hasPresentationBoard: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const { room, user } = await requireRoomAccess(ctx, args.roomId);
@@ -748,6 +754,8 @@ export const send = mutation({
       imageDataUrl: safeImageDataUrl,
       loungeLocale: args.loungeLocale?.trim().slice(0, 60) || undefined,
       canPushToCenterPane: args.canPushToCenterPane,
+      buildTargetTab: args.buildTargetTab,
+      hasPresentationBoard: args.hasPresentationBoard,
     });
     return null;
   },

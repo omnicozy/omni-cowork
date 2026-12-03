@@ -23,6 +23,13 @@ export type CenterPaneTarget = {
   ) => Promise<(() => void) | void> | (() => void) | void;
 };
 
+export type BuildControlTarget = {
+  id: string;
+  tab: string;
+  label: string;
+  applyPatch: (patch: Record<string, unknown>) => (() => void) | void;
+};
+
 type ComposerTarget = {
   id: string;
   focus: () => void;
@@ -35,9 +42,13 @@ type WorkspaceEditorBridgeValue = {
   clearQuotes: () => void;
   registerComposer: (target: ComposerTarget) => () => void;
   registerCenterPane: (target: CenterPaneTarget) => () => void;
+  registerBuildTarget: (target: BuildControlTarget) => () => void;
   pushToCenterPane: (payload: DirectPushPayload) => Promise<boolean>;
+  applyBuildPatch: (payload: { pushId: string; patchJson: string; targetTab?: string }) => boolean;
   canPushToCenterPane: boolean;
   hasCenterPaneTarget: () => boolean;
+  getCenterPaneLabel: () => string | undefined;
+  getBuildTargetTab: () => string | undefined;
 };
 
 const MAX_QUOTES = 6;
@@ -166,6 +177,7 @@ export function WorkspaceEditorBridgeProvider({
   const [canPushToCenterPane, setCanPushToCenterPane] = useState(false);
   const composersRef = useRef<ComposerTarget[]>([]);
   const centerPanesRef = useRef<CenterPaneTarget[]>([]);
+  const buildTargetsRef = useRef<BuildControlTarget[]>([]);
   const appliedPushIdsRef = useRef<Set<string>>(new Set());
 
   const focusActiveComposer = useCallback(() => {
@@ -262,6 +274,70 @@ export function WorkspaceEditorBridgeProvider({
     [],
   );
 
+  const getCenterPaneLabel = useCallback(
+    () => centerPanesRef.current.at(-1)?.label,
+    [],
+  );
+
+  const getBuildTargetTab = useCallback(
+    () => buildTargetsRef.current.at(-1)?.tab,
+    [],
+  );
+
+  const registerBuildTarget = useCallback((target: BuildControlTarget) => {
+    buildTargetsRef.current = [
+      ...buildTargetsRef.current.filter((b) => b.id !== target.id),
+      target,
+    ];
+    return () => {
+      buildTargetsRef.current = buildTargetsRef.current.filter(
+        (b) => b.id !== target.id,
+      );
+    };
+  }, []);
+
+  const applyBuildPatch = useCallback(
+    (payload: { pushId: string; patchJson: string; targetTab?: string }): boolean => {
+      if (appliedPushIdsRef.current.has(payload.pushId)) return false;
+      const target = buildTargetsRef.current.at(-1);
+      if (!target) return false;
+      if (payload.targetTab && target.tab !== payload.targetTab) return false;
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(payload.patchJson) as Record<string, unknown>;
+      } catch {
+        return false;
+      }
+
+      appliedPushIdsRef.current.add(payload.pushId);
+      try {
+        const undo = target.applyPatch(parsed);
+        const heading = `Updated ${target.label} (unsaved draft)`;
+        if (typeof undo === "function") {
+          toast.success(heading, {
+            action: {
+              label: "Undo",
+              onClick: () => undo(),
+            },
+          });
+        } else {
+          toast.success(heading);
+        }
+        return true;
+      } catch (err) {
+        appliedPushIdsRef.current.delete(payload.pushId);
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : `Could not update ${target.label}`,
+        );
+        return false;
+      }
+    },
+    [],
+  );
+
   const pushToCenterPane = useCallback(
     async (payload: DirectPushPayload): Promise<boolean> => {
       if (!payload.markdown.trim()) return false;
@@ -308,9 +384,13 @@ export function WorkspaceEditorBridgeProvider({
       clearQuotes,
       registerComposer,
       registerCenterPane,
+      registerBuildTarget,
       pushToCenterPane,
+      applyBuildPatch,
       canPushToCenterPane,
       hasCenterPaneTarget,
+      getCenterPaneLabel,
+      getBuildTargetTab,
     }),
     [
       quotes,
@@ -319,9 +399,13 @@ export function WorkspaceEditorBridgeProvider({
       clearQuotes,
       registerComposer,
       registerCenterPane,
+      registerBuildTarget,
       pushToCenterPane,
+      applyBuildPatch,
       canPushToCenterPane,
       hasCenterPaneTarget,
+      getCenterPaneLabel,
+      getBuildTargetTab,
     ],
   );
 

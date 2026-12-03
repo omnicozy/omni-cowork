@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "convex/react";
 import { Link, NavLink, useParams } from "react-router-dom";
 import { api } from "@/convex/_generated/api.js";
 import {
   Bot,
+  Boxes,
   Brain,
+  ChevronDown,
   Coffee,
   CreditCard,
   FileText,
@@ -15,10 +17,17 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  TrendingUp,
   UserPlus,
+  type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible.tsx";
 import {
   Sidebar,
   SidebarContent,
@@ -42,7 +51,17 @@ import { useAuth } from "@/hooks/use-auth.ts";
 import WorkspaceSwitcher from "./workspace-switcher.tsx";
 import AgentSwitcher from "./agent-switcher.tsx";
 
-const NAV_GROUPS = [
+type NavGroup = {
+  label: string;
+  links: Array<{
+    to: string;
+    label: string;
+    icon: LucideIcon;
+    badge?: string;
+  }>;
+};
+
+const NAV_GROUPS: NavGroup[] = [
   {
     label: "The Office",
     links: [
@@ -50,6 +69,13 @@ const NAV_GROUPS = [
       { to: "/rooms", label: "Project Suites", icon: FolderKanban },
       { to: "/meeting", label: "Meeting Room", icon: Presentation },
       { to: "/lounge", label: "The Lounge", icon: Coffee },
+    ],
+  },
+  {
+    label: "The Workspace",
+    links: [
+      { to: "/omni-growth", label: "Omni-Growth", icon: TrendingUp, badge: "Soon" },
+      { to: "/omni-erp", label: "Omni-ERP", icon: Boxes, badge: "Soon" },
     ],
   },
   {
@@ -61,7 +87,7 @@ const NAV_GROUPS = [
     ],
   },
   {
-    label: "Workspace",
+    label: "Settings",
     links: [
       { to: "/members", label: "Team & Permissions", icon: UserPlus },
       { to: "/settings", label: "Connections & Defaults", icon: SlidersHorizontal },
@@ -70,15 +96,77 @@ const NAV_GROUPS = [
   },
 ];
 
+const COLLAPSED_STORAGE_KEY = "omni-cowork:sidebar-collapsed-groups";
+
+function loadCollapsedGroups(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function CollapsibleSidebarSection({
+  label,
+  labelClassName,
+  open,
+  onOpenChange,
+  children,
+}: {
+  label: string;
+  labelClassName?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <Collapsible open={open} onOpenChange={onOpenChange} className="group/collapsible">
+      <SidebarGroup className="py-1">
+        <SidebarGroupLabel
+          asChild
+          className={`cursor-pointer justify-between text-[11px] uppercase tracking-wider transition-colors hover:bg-sidebar-accent/50 hover:text-sidebar-foreground ${labelClassName ?? ""}`}
+        >
+          <CollapsibleTrigger
+            type="button"
+            aria-label={`Toggle ${label} section`}
+          >
+            <span className="truncate">{label}</span>
+            <ChevronDown className="!size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-data-[state=closed]/collapsible:-rotate-90" />
+          </CollapsibleTrigger>
+        </SidebarGroupLabel>
+        <CollapsibleContent>
+          <SidebarGroupContent>{children}</SidebarGroupContent>
+        </CollapsibleContent>
+      </SidebarGroup>
+    </Collapsible>
+  );
+}
+
 export default function WorkspaceSidebar() {
   const { workspaceId, agentId, roomId } = useParams();
   const { user } = useAuth();
   const { setOpenMobile } = useSidebar();
   const [creating, setCreating] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(
+    loadCollapsedGroups,
+  );
   const wsId = workspaceId as Id<"workspaces">;
   const rId = roomId as Id<"rooms"> | undefined;
   const projectRoom = useQuery(api.rooms.get, rId && agentId ? { roomId: rId } : "skip");
   const closeMobile = () => setOpenMobile(false);
+
+  const setGroupOpen = (groupKey: string, open: boolean) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupKey]: !open };
+      try {
+        localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage write failures (e.g. private browsing quota).
+      }
+      return next;
+    });
+  };
 
   return (
     <Sidebar>
@@ -101,20 +189,22 @@ export default function WorkspaceSidebar() {
             </div>
             {AGENT_NAV.map((group) => {
               const isProjectBuildGroup = Boolean(rId) && group.label === "Build";
+              const sectionLabel = isProjectBuildGroup
+                ? `${projectRoom?.name ?? "Project"} Build`
+                : group.label;
+              const groupKey = `agent:${group.label}`;
               return (
-              <SidebarGroup key={group.label} className="py-1">
-                <SidebarGroupLabel
-                  className={
+                <CollapsibleSidebarSection
+                  key={group.label}
+                  label={sectionLabel}
+                  labelClassName={
                     isProjectBuildGroup
-                      ? "text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400"
-                      : "text-[11px] uppercase tracking-wider"
+                      ? "font-semibold text-amber-600 dark:text-amber-400"
+                      : undefined
                   }
+                  open={!collapsedGroups[groupKey]}
+                  onOpenChange={(open) => setGroupOpen(groupKey, open)}
                 >
-                  {isProjectBuildGroup
-                    ? `${projectRoom?.name ?? "Project"} Build`
-                    : group.label}
-                </SidebarGroupLabel>
-                <SidebarGroupContent>
                   <SidebarMenu>
                     {group.items.map((item) => (
                       <SidebarMenuItem key={item.slug}>
@@ -147,49 +237,59 @@ export default function WorkspaceSidebar() {
                       </SidebarMenuItem>
                     ))}
                   </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
+                </CollapsibleSidebarSection>
               );
             })}
           </>
-        ) : null}
-        {NAV_GROUPS.map((group) => (
-          <SidebarGroup key={group.label} className="py-1">
-            <SidebarGroupLabel className="text-[11px] uppercase tracking-wider">{group.label}</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {group.links.map((link) => (
-                  <SidebarMenuItem key={link.to}>
-                    <NavLink to={`/w/${wsId}${link.to}`} end={link.to === ""} onClick={closeMobile}>
-                      {({ isActive }) => (
-                        <SidebarMenuButton isActive={isActive && !agentId} className="cursor-pointer" asChild>
-                          <span>
-                            <link.icon />
-                            {link.label}
-                          </span>
-                        </SidebarMenuButton>
+        ) : (
+          NAV_GROUPS.map((group) => {
+            const groupKey = `nav:${group.label}`;
+            return (
+              <CollapsibleSidebarSection
+                key={group.label}
+                label={group.label}
+                open={!collapsedGroups[groupKey]}
+                onOpenChange={(open) => setGroupOpen(groupKey, open)}
+              >
+                <SidebarMenu>
+                  {group.links.map((link) => (
+                    <SidebarMenuItem key={link.to}>
+                      <NavLink to={`/w/${wsId}${link.to}`} end={link.to === ""} onClick={closeMobile}>
+                        {({ isActive }) => (
+                          <SidebarMenuButton isActive={isActive} className="cursor-pointer" asChild>
+                            <span className="flex w-full items-center gap-2">
+                              <link.icon />
+                              <span className="flex-1 truncate">{link.label}</span>
+                              {link.badge && (
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                  {link.badge}
+                                </span>
+                              )}
+                            </span>
+                          </SidebarMenuButton>
+                        )}
+                      </NavLink>
+                      {link.to === "" && (
+                        <SidebarMenuAction
+                          type="button"
+                          aria-label="Create new agent"
+                          title="Create new agent"
+                          onClick={() => {
+                            closeMobile();
+                            setCreating(true);
+                          }}
+                          className="cursor-pointer border border-sidebar-border/80 bg-sidebar-accent/40 text-sidebar-foreground hover:bg-sidebar-accent peer-data-[active=true]/menu-button:border-white/30 peer-data-[active=true]/menu-button:bg-white/15 peer-data-[active=true]/menu-button:text-sidebar-primary-foreground peer-data-[active=true]/menu-button:hover:bg-white/25"
+                        >
+                          <Plus className="size-3.5" />
+                        </SidebarMenuAction>
                       )}
-                    </NavLink>
-                    {link.to === "" && (
-                      <SidebarMenuAction
-                        type="button"
-                        aria-label="Create new agent"
-                        title="Create new agent"
-                        onClick={() => {
-                          closeMobile();
-                          setCreating(true);
-                        }}
-                        className="cursor-pointer border border-sidebar-border/80 bg-sidebar-accent/40 text-sidebar-foreground hover:bg-sidebar-accent peer-data-[active=true]/menu-button:border-white/30 peer-data-[active=true]/menu-button:bg-white/15 peer-data-[active=true]/menu-button:text-sidebar-primary-foreground peer-data-[active=true]/menu-button:hover:bg-white/25"
-                      >
-                        <Plus className="size-3.5" />
-                      </SidebarMenuAction>
-                    )}
-                  </SidebarMenuItem>
-                ))}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        ))}
+                    </SidebarMenuItem>
+                  ))}
+                </SidebarMenu>
+              </CollapsibleSidebarSection>
+            );
+          })
+        )}
         <SidebarGroup className="mt-auto">
           <SidebarMenu>
             <SidebarMenuItem>

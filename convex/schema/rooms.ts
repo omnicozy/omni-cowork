@@ -100,6 +100,8 @@ export const roomTables = {
     ),
     directPush: v.optional(directPushPayload),
     canPushToCenterPane: v.optional(v.boolean()),
+    buildTargetTab: v.optional(v.string()),
+    hasPresentationBoard: v.optional(v.boolean()),
   })
     .index("by_room", ["roomId"])
     .index("by_room_and_thread", ["roomId", "threadId"]),

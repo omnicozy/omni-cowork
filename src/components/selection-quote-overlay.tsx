@@ -61,7 +61,7 @@ export default function SelectionQuoteOverlay() {
             ptr.y >= rect.top - 20 &&
             ptr.y <= rect.bottom + 20;
           const x = ptrInside ? ptr.x : rect.left + rect.width / 2;
-          const y = ptrInside ? ptr.y - 16 : rect.top;
+          const y = ptrInside ? ptr.y + 8 : rect.bottom;
           return { text, sourceLabel, x, y, isInput: true, inputEl: activeEl };
         }
       }
@@ -75,17 +75,33 @@ export default function SelectionQuoteOverlay() {
     if (!text) return null;
 
     const range = sel.getRangeAt(0);
-    const sourceLabel = findQuoteSourceLabel(range.commonAncestorContainer);
+    const sourceLabel =
+      findQuoteSourceLabel(range.commonAncestorContainer) ??
+      findQuoteSourceLabel(range.startContainer) ??
+      findQuoteSourceLabel(range.endContainer);
     if (!sourceLabel) return null;
 
     const rect = range.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return null;
 
+    // Anchor at the end (bottom) of the selection so large scrolled selections stay reachable.
+    const clientRects = Array.from(range.getClientRects()).filter(
+      (r) => r.width > 0 || r.height > 0,
+    );
+    const endRect = clientRects.length > 0 ? clientRects[clientRects.length - 1] : rect;
+    const ptr = lastPointerRef.current;
+    const ptrNearEnd =
+      ptr &&
+      ptr.x >= endRect.left - 40 &&
+      ptr.x <= endRect.right + 40 &&
+      ptr.y >= endRect.top - 24 &&
+      ptr.y <= endRect.bottom + 24;
+
     return {
       text,
       sourceLabel,
-      x: rect.left + rect.width / 2,
-      y: rect.top,
+      x: ptrNearEnd ? ptr.x : endRect.left + endRect.width / 2,
+      y: endRect.bottom,
       isInput: false,
     };
   }, []);
@@ -112,9 +128,16 @@ export default function SelectionQuoteOverlay() {
   useEffect(() => {
     if (!bridge) return;
 
+    let timerId: number | null = null;
     const update = () => {
       const next = readCurrentSelection();
       setCandidate(next);
+    };
+
+    const scheduleUpdate = () => {
+      requestAnimationFrame(update);
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(update, 0);
     };
 
     const handleMouseUp = (e: MouseEvent) => {
@@ -122,13 +145,15 @@ export default function SelectionQuoteOverlay() {
         return;
       }
       lastPointerRef.current = { x: e.clientX, y: e.clientY };
-      requestAnimationFrame(update);
+      scheduleUpdate();
     };
 
     const handleMouseDown = (e: MouseEvent) => {
       if (e.target instanceof Element && e.target.closest("[data-quote-overlay]")) {
         return;
       }
+      // Preserve current selection/quote overlay when Shift-clicking or Ctrl/Cmd-clicking to extend/modify selection.
+      if (e.shiftKey || e.ctrlKey || e.metaKey) return;
       setCandidate(null);
     };
 
@@ -144,7 +169,7 @@ export default function SelectionQuoteOverlay() {
         e.key === "a" ||
         e.key === "A"
       ) {
-        requestAnimationFrame(update);
+        scheduleUpdate();
       }
     };
 
@@ -167,22 +192,25 @@ export default function SelectionQuoteOverlay() {
     };
 
     const handleScrollOrResize = () => {
-      setCandidate(null);
+      scheduleUpdate();
     };
 
     document.addEventListener("mouseup", handleMouseUp);
     document.addEventListener("mousedown", handleMouseDown);
     document.addEventListener("keyup", handleKeyUp);
     document.addEventListener("selectionchange", handleSelectionChange);
+    document.addEventListener("select", scheduleUpdate, true);
     document.addEventListener("keydown", handleKeyDown);
     window.addEventListener("scroll", handleScrollOrResize, true);
     window.addEventListener("resize", handleScrollOrResize);
 
     return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
       document.removeEventListener("mouseup", handleMouseUp);
       document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("keyup", handleKeyUp);
       document.removeEventListener("selectionchange", handleSelectionChange);
+      document.removeEventListener("select", scheduleUpdate, true);
       document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("scroll", handleScrollOrResize, true);
       window.removeEventListener("resize", handleScrollOrResize);
@@ -202,10 +230,12 @@ export default function SelectionQuoteOverlay() {
     12,
     Math.min(candidate.x - pillWidth / 2, vw - pillWidth - 12),
   );
-  let top = candidate.y - pillHeight - 8;
-  if (top < 12) {
-    top = Math.min(candidate.y + 24, vh - pillHeight - 12);
+  // Prefer placing the pill right below the end (bottom) of the selection; clamp inside viewport.
+  let top = candidate.y + 8;
+  if (top > vh - pillHeight - 12) {
+    top = Math.max(12, Math.min(candidate.y - pillHeight - 12, vh - pillHeight - 12));
   }
+  top = Math.max(12, Math.min(top, vh - pillHeight - 12));
 
   return createPortal(
     <div

@@ -133,7 +133,7 @@ export function buildPageContextBlock(ctx: CleanedPageContext | undefined): stri
   if (!ctx) return "";
   const lines: string[] = [
     "## Active Browser Tab",
-    "The user is currently viewing this webpage in Chrome and asking you from the OMNI-COWORK side panel:",
+    "The user is currently viewing this webpage in the Live Browser. ALWAYS use the Title, URL, and Visible Page Content below (and `browser_read` / `browser_open` / `browser_act` tools when available) to answer questions about the page—do NOT rely only on the screenshot:",
   ];
   if (ctx.title) lines.push(`Title: ${ctx.title}`);
   if (ctx.url) lines.push(`URL: ${ctx.url}`);

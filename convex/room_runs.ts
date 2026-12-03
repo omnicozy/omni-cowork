@@ -10,6 +10,11 @@ import { NO_REPLY, parseMentions } from "./lib/room_prompt";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { knowledgeTools } from "./lib/knowledge_runner";
 import { buildIntegrationToolset } from "./lib/integration_tools";
+import {
+  browserSessionId,
+  callBrowserGateway,
+  formatSnapshotForAgent,
+} from "./browser_actions";
 
 /** True while the text so far could still turn into the silent marker, so it is not shown yet. */
 function couldBeSilence(content: string): boolean {
@@ -61,11 +66,14 @@ export const getRunContext = internalQuery({
       return { role: "user", content: `[${name}]: ${m.content}` };
     });
     let canvasImageDataUrl: string | undefined;
+    let activeBrowserUrl: string | undefined;
     const activeId = message.trace.project?.activeCanvasItemId;
     if (activeId) {
       const activeCanvas = await ctx.db.get("projectCanvasItems", activeId);
       if (activeCanvas?.roomId === message.roomId && activeCanvas.kind === "doc") {
         canvasImageDataUrl = extractFirstCanvasImage(activeCanvas.content);
+      } else if (activeCanvas?.roomId === message.roomId && activeCanvas.kind === "web") {
+        activeBrowserUrl = activeCanvas.url;
       }
     }
     const selfAgent = await ctx.db.get("agents", selfId);
@@ -81,8 +89,17 @@ export const getRunContext = internalQuery({
       isLounge: room?.roomKind === "lounge",
       instructionAgentId: message.trace.project?.instructionAgentId,
       canPushToCenterPane: message.canPushToCenterPane !== false,
+      buildTargetTab: message.buildTargetTab,
+      hasPresentationBoard: message.hasPresentationBoard,
+      activeBrowserUrl,
     };
-    return { trace: message.trace, context, canvasImageDataUrl, integrationConfig, boardContext };
+    return {
+      trace: message.trace,
+      context,
+      canvasImageDataUrl,
+      integrationConfig,
+      boardContext,
+    };
   },
 });
 
@@ -249,6 +266,94 @@ const PUSH_TO_CENTER_PANE_TOOL: ToolDefinition = {
   },
 };
 
+const EDIT_ACTIVE_BUILD_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "edit_active_build",
+    description:
+      "Directly update the active Build tab's live draft controls (Tone sliders, Cadence tags, Custom memory, Knowledge boundaries) WITHOUT saving, publishing, or pushing to client. Only pass fields you are changing; unrelated fields are preserved.",
+    parameters: {
+      type: "object",
+      properties: {
+        formality: { type: "number", description: "0-100 (Tone -> Formality)" },
+        assertiveness: { type: "number", description: "0-100 (Tone -> Assertiveness)" },
+        empathy: { type: "number", description: "0-100 (Tone -> Empathy)" },
+        addCadenceTags: {
+          type: "array",
+          description: "Cadence habit tags to turn on/add without removing existing ones.",
+          items: { type: "string" },
+        },
+        removeCadenceTags: {
+          type: "array",
+          description: "Cadence habit tags to turn off/remove.",
+          items: { type: "string" },
+        },
+        cadenceTags: {
+          type: "array",
+          description: "Full replacement list of cadence tags (use only when replacing all).",
+          items: { type: "string" },
+        },
+        memory: { type: "string", description: "Custom memory text." },
+        knowledgeBoundaries: { type: "string", description: "Knowledge boundaries text." },
+      },
+    },
+  },
+};
+
+const BROWSER_OPEN_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "browser_open",
+    description:
+      "Open a public website URL in the Project's live headless browser and return its title, visible text, and numbered interactive elements.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Public http/https URL to open." },
+      },
+      required: ["url"],
+    },
+  },
+};
+
+const BROWSER_READ_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "browser_read",
+    description:
+      "Read the currently open website in the Project's live headless browser (title, URL, visible text, and numbered interactive elements).",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
+};
+
+const BROWSER_ACT_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "browser_act",
+    description:
+      "Interact with the live headless browser: click an elementIndex or selector, type text, press a key, scroll up/down, or navigate back/forward/reload.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["click", "type", "press", "scroll", "back", "forward", "reload"],
+        },
+        elementIndex: { type: "number", description: "1-based index from Interactive Elements." },
+        selector: { type: "string", description: "Optional CSS selector." },
+        text: { type: "string", description: "Text to type when action is 'type'." },
+        submit: { type: "boolean", description: "Press Enter after typing." },
+        key: { type: "string", description: "Key name when action is 'press' (e.g. Enter, Tab)." },
+        direction: { type: "string", enum: ["up", "down"] },
+      },
+      required: ["action"],
+    },
+  },
+};
+
 export const run = internalAction({
   args: {
     messageId: v.id("roomMessages"),
@@ -270,9 +375,15 @@ export const run = internalAction({
       : undefined;
     const extraBoardTools: ToolDefinition[] = [];
     if (!boardContext.isLounge) {
-      extraBoardTools.push(PRESENT_ON_BOARD_TOOL);
+      extraBoardTools.push(BROWSER_OPEN_TOOL, BROWSER_READ_TOOL, BROWSER_ACT_TOOL);
+      if (boardContext.hasPresentationBoard !== false && !boardContext.buildTargetTab) {
+        extraBoardTools.push(PRESENT_ON_BOARD_TOOL);
+      }
       if (boardContext.canPushToCenterPane) {
         extraBoardTools.push(PUSH_TO_CENTER_PANE_TOOL);
+      }
+      if (boardContext.buildTargetTab === "personality") {
+        extraBoardTools.push(EDIT_ACTIVE_BUILD_TOOL);
       }
     }
 
@@ -282,6 +393,93 @@ export const run = internalAction({
         : {
           definitions: [...extraBoardTools, ...(baseIntegrations?.definitions ?? [])],
           run: async (name: string, rawArguments: string) => {
+            const sessionId = browserSessionId(
+              boardContext.roomId,
+              boardContext.activeCanvasItemId,
+            );
+            if (name === "browser_open") {
+              let parsed: { url?: string } = {};
+              try {
+                parsed = JSON.parse(rawArguments) as { url?: string };
+              } catch {
+                return "Invalid JSON arguments for browser_open.";
+              }
+              if (!parsed.url?.trim()) return "Provide a URL to open.";
+              const snap = await callBrowserGateway("/session/navigate", {
+                sessionId,
+                url: parsed.url.trim(),
+              });
+              return formatSnapshotForAgent(snap);
+            }
+            if (name === "browser_read") {
+              const snap = await callBrowserGateway("/session/state", {
+                sessionId,
+                ...(boardContext.activeBrowserUrl ? { url: boardContext.activeBrowserUrl } : {}),
+              });
+              return formatSnapshotForAgent(snap);
+            }
+            if (name === "browser_act") {
+              let parsed: Record<string, unknown> = {};
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for browser_act.";
+              }
+              const snap = await callBrowserGateway("/session/act", {
+                sessionId,
+                ...parsed,
+              });
+              return formatSnapshotForAgent(snap);
+            }
+            if (name === "edit_active_build") {
+              let parsed: Record<string, unknown> = {};
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for edit_active_build.";
+              }
+              const patch: Record<string, unknown> = {};
+              const clamp = (val: unknown) =>
+                typeof val === "number" && Number.isFinite(val)
+                  ? Math.min(100, Math.max(0, Math.round(val)))
+                  : undefined;
+              const readTags = (val: unknown) =>
+                Array.isArray(val)
+                  ? val
+                      .filter((x): x is string => typeof x === "string")
+                      .map((s) => s.trim().slice(0, 40))
+                      .filter(Boolean)
+                      .slice(0, 12)
+                  : undefined;
+
+              const formality = clamp(parsed.formality);
+              const assertiveness = clamp(parsed.assertiveness);
+              const empathy = clamp(parsed.empathy);
+              if (formality !== undefined) patch.formality = formality;
+              if (assertiveness !== undefined) patch.assertiveness = assertiveness;
+              if (empathy !== undefined) patch.empathy = empathy;
+              const addCadenceTags = readTags(parsed.addCadenceTags);
+              const removeCadenceTags = readTags(parsed.removeCadenceTags);
+              const cadenceTags = readTags(parsed.cadenceTags);
+              if (addCadenceTags?.length) patch.addCadenceTags = addCadenceTags;
+              if (removeCadenceTags?.length) patch.removeCadenceTags = removeCadenceTags;
+              if (cadenceTags !== undefined) patch.cadenceTags = cadenceTags;
+              if (typeof parsed.memory === "string") patch.memory = parsed.memory.trim().slice(0, 2000);
+              if (typeof parsed.knowledgeBoundaries === "string") {
+                patch.knowledgeBoundaries = parsed.knowledgeBoundaries.trim().slice(0, 2000);
+              }
+              if (Object.keys(patch).length === 0) {
+                return "No valid Personality fields were provided; nothing was changed.";
+              }
+              await ctx.runMutation(internal.rooms.setDirectPush, {
+                messageId: args.messageId,
+                kind: "build_patch",
+                targetTab: boardContext.buildTargetTab ?? "personality",
+                title: "Personality",
+                content: JSON.stringify(patch),
+              });
+              return `Applied live draft update to Personality (${Object.keys(patch).join(", ")}). Not saved or published.`;
+            }
             if (name === "push_to_center_pane") {
               let parsed: { title?: unknown; content?: unknown } = {};
               try {

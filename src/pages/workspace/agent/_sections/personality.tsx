@@ -1,9 +1,11 @@
+import { useEffect, useRef } from "react";
 import { RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 import { Label } from "@/components/ui/label.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
 import { DEFAULT_TRAITS, TRAIT_LIMITS, resolveTraits } from "@/convex/lib/personality.ts";
 import type { AgentTraits } from "@/convex/schema/agents.ts";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
 import { useAgentDraft } from "../_lib/use-agent-draft.ts";
 import CadenceTags from "../_components/cadence-tags.tsx";
 import SectionCard from "../_components/section-card.tsx";
@@ -31,11 +33,58 @@ const TEXT_FIELDS = [
 ] as const satisfies readonly { key: keyof AgentTraits; label: string; hint: string; placeholder: string }[];
 
 export default function PersonalitySection() {
-  const { draft, setField } = useAgentDraft();
+  const { agent, draft, setField } = useAgentDraft();
+  const bridge = useOptionalWorkspaceEditorBridge();
   const traits = resolveTraits(draft.traits);
+  const traitsRef = useRef(traits);
+  traitsRef.current = traits;
+  const setFieldRef = useRef(setField);
+  setFieldRef.current = setField;
 
   const update = <K extends keyof AgentTraits>(key: K, value: AgentTraits[K]) =>
     setField("traits", { ...traits, [key]: value });
+
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.registerBuildTarget({
+      id: `agent-personality-${agent._id}`,
+      tab: "personality",
+      label: "Personality",
+      applyPatch: (patch) => {
+        const prev = traitsRef.current;
+        let nextTags = prev.cadenceTags;
+        if (Array.isArray(patch.cadenceTags)) {
+          nextTags = patch.cadenceTags.filter((t): t is string => typeof t === "string");
+        } else {
+          if (Array.isArray(patch.addCadenceTags)) {
+            const toAdd = patch.addCadenceTags.filter((t): t is string => typeof t === "string");
+            nextTags = [...new Set([...nextTags, ...toAdd])];
+          }
+          if (Array.isArray(patch.removeCadenceTags)) {
+            const removeSet = new Set(
+              patch.removeCadenceTags
+                .filter((t): t is string => typeof t === "string")
+                .map((t) => t.toLowerCase()),
+            );
+            nextTags = nextTags.filter((t) => !removeSet.has(t.toLowerCase()));
+          }
+        }
+        const next: AgentTraits = {
+          ...prev,
+          ...(typeof patch.formality === "number" ? { formality: patch.formality } : {}),
+          ...(typeof patch.assertiveness === "number" ? { assertiveness: patch.assertiveness } : {}),
+          ...(typeof patch.empathy === "number" ? { empathy: patch.empathy } : {}),
+          ...(nextTags !== prev.cadenceTags ? { cadenceTags: nextTags } : {}),
+          ...(typeof patch.memory === "string" ? { memory: patch.memory } : {}),
+          ...(typeof patch.knowledgeBoundaries === "string"
+            ? { knowledgeBoundaries: patch.knowledgeBoundaries }
+            : {}),
+        };
+        setFieldRef.current("traits", next);
+        return () => setFieldRef.current("traits", prev);
+      },
+    });
+  }, [bridge, agent._id]);
 
   return (
     <div className="space-y-4">

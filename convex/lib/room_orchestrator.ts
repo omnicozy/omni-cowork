@@ -53,6 +53,8 @@ export async function dispatchRuns(
     ambientLounge,
     loungeLocale,
     canPushToCenterPane: canPushParam,
+    buildTargetTab: buildTabParam,
+    hasPresentationBoard: hasBoardParam,
   }: {
     room: Doc<"rooms">;
     parent: Doc<"roomMessages">;
@@ -64,9 +66,13 @@ export async function dispatchRuns(
     ambientLounge?: boolean;
     loungeLocale?: string;
     canPushToCenterPane?: boolean;
+    buildTargetTab?: string;
+    hasPresentationBoard?: boolean;
   },
 ): Promise<void> {
   const canPushToCenterPane = canPushParam ?? parent.canPushToCenterPane;
+  const buildTargetTab = buildTabParam ?? parent.buildTargetTab;
+  const hasPresentationBoard = hasBoardParam ?? parent.hasPresentationBoard;
   const selfId = parent.sender.type === "agent" ? parent.sender.agentId : null;
   const targets = [...new Set(targetAgentIds)].filter(
     (id) => id !== selfId && room.participantAgentIds.includes(id),
@@ -237,9 +243,17 @@ export async function dispatchRuns(
     const pageBlock = buildPageContextBlock(pageContext);
     const appSkillsBlock = buildMatchedAppSkillsBlock(config.skills, pageContext?.url);
     const noBlockFallbackNote =
-      canPushToCenterPane === false
-        ? "## Center Pane Status\nThere is currently NO editable text-block open in the center pane on this tab. Present any suggestions, drafts, or recommended edits cleanly right inside your chat reply in Markdown. NEVER say you filled in, updated, or pushed anything to the center pane."
-        : "";
+      buildTargetTab === "personality"
+        ? [
+            "## Active Middle Pane: Agent Personality Tab",
+            "- There is NO Presentation Board or text Document open right now. NEVER claim you placed anything on a Presentation Board.",
+            "- To modify Tone sliders (`formality`, `assertiveness`, `empathy`), Cadence tags (`addCadenceTags` / `removeCadenceTags` / `cadenceTags`), `memory` (Custom memory), or `knowledgeBoundaries` (Knowledge boundaries), YOU MUST CALL `edit_active_build`.",
+            "- `edit_active_build` updates the live draft controls directly WITHOUT saving, publishing, or pushing to client.",
+            "- Preserve unrelated settings, ask before ambiguous/destructive changes, and confirm ONLY what actually changed after `edit_active_build` succeeds.",
+          ].join("\n")
+        : canPushToCenterPane === false || hasPresentationBoard === false
+          ? "## Active Middle Pane Status\nThere is currently NO Presentation Board, Document, or editable text-block open in the center pane on this tab. Present any suggestions, drafts, or recommended edits cleanly right inside your chat reply in Markdown. NEVER say you placed, filled in, updated, or pushed anything on a Presentation Board or canvas."
+          : "";
     const systemPrompt = [
       buildSystemPrompt({
         agentName: agent.name,
@@ -270,6 +284,8 @@ export async function dispatchRuns(
       status: "pending",
       depth,
       ...(canPushToCenterPane !== undefined ? { canPushToCenterPane } : {}),
+      ...(buildTargetTab ? { buildTargetTab } : {}),
+      ...(hasPresentationBoard !== undefined ? { hasPresentationBoard } : {}),
       trace: {
         model: MODEL_IDS[effective.model],
         systemPrompt,

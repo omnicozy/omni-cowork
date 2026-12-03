@@ -16,6 +16,7 @@ import type * as audio from "../audio.js";
 import type * as auth from "../auth.js";
 import type * as auto_improve from "../auto_improve.js";
 import type * as billing from "../billing.js";
+import type * as browser_actions from "../browser_actions.js";
 import type * as channels from "../channels.js";
 import type * as connections from "../connections.js";
 import type * as crons from "../crons.js";
@@ -110,6 +111,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   auto_improve: typeof auto_improve;
   billing: typeof billing;
+  browser_actions: typeof browser_actions;
   channels: typeof channels;
   connections: typeof connections;
   crons: typeof crons;

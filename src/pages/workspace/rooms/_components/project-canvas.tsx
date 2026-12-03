@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { useDebouncedCallback } from "use-debounce";
 import {
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   Check,
@@ -13,6 +14,7 @@ import {
   Plus,
   Presentation,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings,
@@ -131,6 +133,19 @@ function CanvasEditor({
   const addDoc = useMutation(api.projects.addDoc);
   const searchWeb = useAction(api.projects.searchWeb);
   const readWeb = useAction(api.projects.readWeb);
+  const browserNavigate = useAction(api.browser_actions.navigate);
+  const browserAct = useAction(api.browser_actions.act);
+  const [liveBrowser, setLiveBrowser] = useState<{
+    ok: boolean;
+    url: string;
+    title: string;
+    text: string;
+    screenshotDataUrl?: string;
+    viewport?: { width: number; height: number };
+    error?: string;
+  } | null>(null);
+  const [browserBusy, setBrowserBusy] = useState(false);
+  const [browserTypeText, setBrowserTypeText] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -276,6 +291,52 @@ function CanvasEditor({
       } catch (error) {
         toast.error(getErrorMessage(error, "Could not open URL"));
       }
+    }
+  };
+
+  useEffect(() => {
+    if (item.kind !== "web" || !item.url || webView !== "live") return;
+    let cancelled = false;
+    setBrowserBusy(true);
+    void browserNavigate({ roomId, itemId: item._id, url: item.url })
+      .then((snap) => {
+        if (!cancelled) setLiveBrowser(snap);
+      })
+      .catch(() => {
+        if (!cancelled) setLiveBrowser(null);
+      })
+      .finally(() => {
+        if (!cancelled) setBrowserBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [item.kind, item._id, item.url, webView, roomId, browserNavigate]);
+
+  const handleBrowserAct = async (args: {
+    action: "click" | "type" | "press" | "scroll" | "back" | "forward" | "reload";
+    x?: number;
+    y?: number;
+    text?: string;
+    submit?: boolean;
+    key?: string;
+    deltaY?: number;
+  }) => {
+    setBrowserBusy(true);
+    try {
+      const snap = await browserAct({
+        roomId,
+        itemId: item._id,
+        ...args,
+      });
+      setLiveBrowser(snap);
+      if (snap.ok && snap.url && snap.url !== url) {
+        setUrl(snap.url);
+      }
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Browser action failed"));
+    } finally {
+      setBrowserBusy(false);
     }
   };
 
@@ -808,26 +869,112 @@ function CanvasEditor({
               </div>
             </div>
           ) : savedValidUrl ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-4 py-1.5 text-[11px] text-muted-foreground">
-                <span>
-                  If a site blocks in-app embedding, switch to{" "}
-                  <button
-                    type="button"
-                    onClick={() => void handleOpenReader()}
-                    className="cursor-pointer font-medium text-primary hover:underline"
-                  >
-                    Reader View
-                  </button>{" "}
-                  or open in a new tab.
-                </span>
-              </div>
-              <iframe
-                sandbox="allow-scripts allow-same-origin allow-forms"
-                title={item.title || "Web Reference"}
-                src={item.url}
-                className="min-h-[400px] w-full flex-1 border-0 bg-white"
-              />
+            <div
+              className="flex min-h-0 flex-1 flex-col"
+              data-live-browser-url={liveBrowser?.ok ? liveBrowser.url : item.url}
+              data-live-browser-title={liveBrowser?.ok ? liveBrowser.title : item.title}
+              data-live-browser-text={liveBrowser?.ok ? liveBrowser.text : ""}
+            >
+              {liveBrowser?.ok && liveBrowser.screenshotDataUrl ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5 text-[11px]">
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-6 cursor-pointer"
+                        title="Back"
+                        disabled={browserBusy}
+                        onClick={() => void handleBrowserAct({ action: "back" })}
+                      >
+                        <ArrowLeft className="size-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-6 cursor-pointer"
+                        title="Forward"
+                        disabled={browserBusy}
+                        onClick={() => void handleBrowserAct({ action: "forward" })}
+                      >
+                        <ArrowRight className="size-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-6 cursor-pointer"
+                        title="Reload live browser"
+                        disabled={browserBusy}
+                        onClick={() => void handleBrowserAct({ action: "reload" })}
+                      >
+                        <RefreshCw className={cn("size-3.5", browserBusy && "animate-spin")} />
+                      </Button>
+                      <Badge variant="outline" className="ml-1 text-[10px] text-emerald-500 border-emerald-500/30">
+                        Live Agent Browser
+                      </Badge>
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!browserTypeText.trim()) return;
+                        const text = browserTypeText;
+                        setBrowserTypeText("");
+                        void handleBrowserAct({ action: "type", text, submit: true });
+                      }}
+                      className="flex items-center gap-1"
+                    >
+                      <Input
+                        value={browserTypeText}
+                        onChange={(e) => setBrowserTypeText(e.target.value)}
+                        placeholder="Type into focused field + Enter..."
+                        className="h-6 w-52 text-[11px]"
+                      />
+                    </form>
+                  </div>
+                  <div className="relative min-h-[400px] flex-1 overflow-auto bg-zinc-950">
+                    <img
+                      src={liveBrowser.screenshotDataUrl}
+                      alt={liveBrowser.title || "Live Browser"}
+                      onClick={(e) => {
+                        if (browserBusy) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const vpWidth = liveBrowser.viewport?.width ?? 1280;
+                        const vpHeight = liveBrowser.viewport?.height ?? 800;
+                        const x = Math.round(((e.clientX - rect.left) / rect.width) * vpWidth);
+                        const y = Math.round(((e.clientY - rect.top) / rect.height) * vpHeight);
+                        void handleBrowserAct({ action: "click", x, y });
+                      }}
+                      className="w-full cursor-pointer select-none"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-4 py-1.5 text-[11px] text-muted-foreground">
+                    <span>
+                      {browserBusy
+                        ? "Starting Live Agent Browser..."
+                        : "If a site blocks in-app embedding, switch to Reader View or start the Browser Gateway."}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenReader()}
+                      className="cursor-pointer font-medium text-primary hover:underline"
+                    >
+                      Reader View
+                    </button>
+                  </div>
+                  <iframe
+                    sandbox="allow-scripts allow-same-origin allow-forms"
+                    title={item.title || "Web Reference"}
+                    src={item.url}
+                    className="min-h-[400px] w-full flex-1 border-0 bg-white"
+                  />
+                </>
+              )}
             </div>
           ) : content.trim() ? (
             <div className="flex min-h-0 flex-1 flex-col bg-white">

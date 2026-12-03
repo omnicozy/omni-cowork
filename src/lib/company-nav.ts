@@ -1,10 +1,12 @@
 import {
+  Boxes,
   Brain,
   CreditCard,
   FileText,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  TrendingUp,
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
@@ -15,6 +17,22 @@ export type CompanySection = {
   icon: LucideIcon;
   description: string;
 };
+
+/** The Workspace Apps */
+export const WORKSPACE_APP_SECTIONS: CompanySection[] = [
+  {
+    slug: "omni-growth",
+    label: "Omni-Growth",
+    icon: TrendingUp,
+    description: "AI-powered growth, campaigns, and customer acquisition.",
+  },
+  {
+    slug: "omni-erp",
+    label: "Omni-ERP",
+    icon: Boxes,
+    description: "AI-assisted operations, inventory, and back-office workflows.",
+  },
+];
 
 /** Company Brain & Standards */
 export const BRAIN_SECTIONS: CompanySection[] = [
@@ -31,6 +49,7 @@ export const WORKSPACE_ADMIN_SECTIONS: CompanySection[] = [
 ];
 
 export const ALL_SECTIONS: CompanySection[] = [
+  ...WORKSPACE_APP_SECTIONS,
   ...BRAIN_SECTIONS,
   ...WORKSPACE_ADMIN_SECTIONS,
 ];

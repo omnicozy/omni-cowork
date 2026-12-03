@@ -22,6 +22,7 @@ import { RULE_LIMITS } from "./lib/company_rules";
 import { MODEL_IDS, type ChatMessage } from "./lib/gateway";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { cleanText } from "./lib/validation";
+import { runWebTool, WEB_TOOL_DEFINITIONS, WEB_TOOL_NAMES } from "./lib/web_tools";
 import { loadWorkspaceSettings } from "./lib/workspace_settings";
 import {
   assistantProposal,
@@ -264,11 +265,13 @@ export const send = mutation({
     imageDataUrl: v.optional(v.string()),
     imageAutoCaptured: v.optional(v.boolean()),
     canPushToCenterPane: v.optional(v.boolean()),
+    centerPaneLabel: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<Id<"assistantMessages">> => {
     const { user, membership } = await requireMember(ctx, args.workspaceId);
     const content = cleanText(args.content, "Message", { min: 1, max: MESSAGE_MAX_LEN });
     const pageContext = args.pageContext?.trim().slice(0, 200) || undefined;
+    const centerPaneLabel = args.centerPaneLabel?.trim().slice(0, 120) || undefined;
     const agentTab = args.agentTab?.trim().slice(0, 60) || undefined;
     const draftSnapshot = args.draftSnapshot?.slice(0, 50000) || undefined;
     const rawImage = args.imageDataUrl?.trim();
@@ -312,6 +315,7 @@ export const send = mutation({
       ...(args.canPushToCenterPane !== undefined
         ? { canPushToCenterPane: args.canPushToCenterPane }
         : {}),
+      ...(centerPaneLabel ? { centerPaneLabel } : {}),
     });
 
     await ctx.scheduler.runAfter(0, internal.assistant.run, { messageId: assistantId });
@@ -394,6 +398,20 @@ export const applyProposal = mutation({
       await assertWithinLimit(ctx, message.workspaceId, "agents", customCount);
       const settings = await loadWorkspaceSettings(ctx, message.workspaceId);
       const name = cleanText(target.title, "Agent name", { min: 1, max: 60 });
+      let blueprint: {
+        skills?: Array<{ name: string; description: string; instructions: string }>;
+        guardrails?: Array<{ name: string; rule: string }>;
+        personality?: Partial<typeof DEFAULT_CONFIG.traits>;
+        starterPrompts?: string[];
+        tags?: string[];
+      } = {};
+      if (target.payloadJson) {
+        try {
+          blueprint = JSON.parse(target.payloadJson) as typeof blueprint;
+        } catch {
+          blueprint = {};
+        }
+      }
       const config = cleanConfig({
         ...DEFAULT_CONFIG,
         useWorkspaceDefaults: true,
@@ -402,6 +420,43 @@ export const applyProposal = mutation({
         maxStepsPerRun: settings.defaultMaxStepsPerRun,
         description: target.subtitle ?? "",
         instructions: target.body,
+        ...(blueprint.personality
+          ? {
+              traits: {
+                formality: 50,
+                assertiveness: 50,
+                empathy: 50,
+                cadenceTags: [],
+                memory: "",
+                knowledgeBoundaries: "",
+                ...DEFAULT_CONFIG.traits,
+                ...blueprint.personality,
+              },
+            }
+          : {}),
+        ...(blueprint.skills
+          ? {
+              skills: blueprint.skills.map((s) => ({
+                id: crypto.randomUUID(),
+                name: s.name,
+                description: s.description,
+                instructions: s.instructions,
+                enabled: true,
+              })),
+            }
+          : {}),
+        ...(blueprint.guardrails
+          ? {
+              guardrails: blueprint.guardrails.map((g) => ({
+                id: crypto.randomUUID(),
+                name: g.name,
+                rule: g.rule,
+                enabled: true,
+              })),
+            }
+          : {}),
+        ...(blueprint.starterPrompts ? { starterPrompts: blueprint.starterPrompts } : {}),
+        ...(blueprint.tags ? { tags: blueprint.tags } : {}),
       });
       const color = AGENT_COLORS[Math.floor(Math.random() * AGENT_COLORS.length)];
       createdId = await ctx.db.insert("agents", {
@@ -591,6 +646,7 @@ export const getRunContext = internalQuery({
       userPreferences,
       activeAgent: activeAgentInfo,
       canPushToCenterPane,
+      centerPaneLabel: message.centerPaneLabel,
     });
 
     const context: ChatMessage[] = history
@@ -681,11 +737,26 @@ export const run = internalAction({
         directPush,
       });
 
-    const toolDefinitions = runContext.canPushToCenterPane
-      ? ASSISTANT_TOOL_DEFINITIONS
-      : ASSISTANT_TOOL_DEFINITIONS.filter(
-          (t) => t.function.name !== ASSISTANT_TOOL_NAMES.pushToCenterPane,
-        );
+    const baseTools = ASSISTANT_TOOL_DEFINITIONS.filter((t) => {
+      if (!runContext.canPushToCenterPane && t.function.name === ASSISTANT_TOOL_NAMES.pushToCenterPane) {
+        return false;
+      }
+      if (
+        !runContext.activeAgent &&
+        (t.function.name === ASSISTANT_TOOL_NAMES.proposeAgentSkill ||
+          t.function.name === ASSISTANT_TOOL_NAMES.proposeAgentUpdate)
+      ) {
+        return false;
+      }
+      if (
+        t.function.name === ASSISTANT_TOOL_NAMES.editActiveBuild &&
+        runContext.activeAgent?.config?.activeTab !== "personality"
+      ) {
+        return false;
+      }
+      return true;
+    });
+    const toolDefinitions = [...baseTools, ...WEB_TOOL_DEFINITIONS];
 
     try {
       const completed = await streamReply({
@@ -695,6 +766,9 @@ export const run = internalAction({
         knowledge: {
           definitions: toolDefinitions,
           run: async (name, rawArgs) => {
+            if (WEB_TOOL_NAMES.includes(name)) {
+              return await runWebTool(name, rawArgs);
+            }
             if (name === ASSISTANT_TOOL_NAMES.rememberUserPreference) {
               try {
                 const parsed = JSON.parse(rawArgs) as { preference?: string; replaces?: string };
@@ -722,6 +796,7 @@ export const run = internalAction({
                     : undefined;
                 directPush = {
                   id: crypto.randomUUID(),
+                  kind: "text",
                   ...(title ? { title } : {}),
                   content,
                   status: "pending",
@@ -729,6 +804,56 @@ export const run = internalAction({
                 return "Pushed directly to the user's center pane.";
               } catch {
                 return "Could not parse push_to_center_pane arguments.";
+              }
+            }
+            if (name === ASSISTANT_TOOL_NAMES.editActiveBuild) {
+              try {
+                const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+                const patch: Record<string, unknown> = {};
+                const clamp = (val: unknown) =>
+                  typeof val === "number" && Number.isFinite(val)
+                    ? Math.min(100, Math.max(0, Math.round(val)))
+                    : undefined;
+                const readTags = (val: unknown) =>
+                  Array.isArray(val)
+                    ? val
+                        .filter((x): x is string => typeof x === "string")
+                        .map((s) => s.trim().slice(0, 40))
+                        .filter(Boolean)
+                        .slice(0, 12)
+                    : undefined;
+
+                const formality = clamp(parsed.formality);
+                const assertiveness = clamp(parsed.assertiveness);
+                const empathy = clamp(parsed.empathy);
+                if (formality !== undefined) patch.formality = formality;
+                if (assertiveness !== undefined) patch.assertiveness = assertiveness;
+                if (empathy !== undefined) patch.empathy = empathy;
+                const addCadenceTags = readTags(parsed.addCadenceTags);
+                const removeCadenceTags = readTags(parsed.removeCadenceTags);
+                const cadenceTags = readTags(parsed.cadenceTags);
+                if (addCadenceTags?.length) patch.addCadenceTags = addCadenceTags;
+                if (removeCadenceTags?.length) patch.removeCadenceTags = removeCadenceTags;
+                if (cadenceTags !== undefined) patch.cadenceTags = cadenceTags;
+                if (typeof parsed.memory === "string") patch.memory = parsed.memory.trim().slice(0, 2000);
+                if (typeof parsed.knowledgeBoundaries === "string") {
+                  patch.knowledgeBoundaries = parsed.knowledgeBoundaries.trim().slice(0, 2000);
+                }
+
+                if (Object.keys(patch).length === 0) {
+                  return "No valid Personality fields were provided; nothing was changed.";
+                }
+                directPush = {
+                  id: crypto.randomUUID(),
+                  kind: "build_patch",
+                  targetTab: runContext.activeAgent?.config?.activeTab ?? "personality",
+                  title: "Agent Personality",
+                  content: JSON.stringify(patch),
+                  status: "pending",
+                };
+                return `Applied live draft update to Personality (${Object.keys(patch).join(", ")}). Not saved or published.`;
+              } catch {
+                return "Could not parse edit_active_build arguments.";
               }
             }
             const proposal = parseAssistantToolCall(name, rawArgs, runContext.activeAgent);

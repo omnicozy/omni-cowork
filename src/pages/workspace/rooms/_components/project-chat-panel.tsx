@@ -20,6 +20,8 @@ import RoomMessage from "./room-message.tsx";
 
 type DirectPushField = {
   id?: string;
+  kind?: "text" | "build_patch";
+  targetTab?: string;
   content?: string;
   markdown?: string;
   title?: string;
@@ -126,6 +128,22 @@ export default function ProjectChatPanel({
       const dp = (m as unknown as { directPush?: DirectPushField }).directPush;
       const pushText = dp?.content?.trim() || dp?.markdown?.trim();
       if (dp?.status === "pending" && pushText) {
+        if (dp.kind === "build_patch") {
+          const applied = bridge.applyBuildPatch({
+            pushId: dp.id ?? `room:${m._id}`,
+            patchJson: pushText,
+            targetTab: dp.targetTab,
+          });
+          if (applied) {
+            void markDirectPushApplied({ messageId: m._id, status: "applied" }).catch(() => {});
+          } else if (!fallbackMarkedIdsRef.current.has(m._id)) {
+            fallbackMarkedIdsRef.current.add(m._id);
+            void markDirectPushApplied({ messageId: m._id, status: "fallback" }).catch(() => {
+              fallbackMarkedIdsRef.current.delete(m._id);
+            });
+          }
+          continue;
+        }
         if (bridge.hasCenterPaneTarget()) {
           void bridge
             .pushToCenterPane({
@@ -173,19 +191,25 @@ export default function ProjectChatPanel({
             : captureWorkspaceSnapshot("workspace-main-stage")
           ).catch(() => undefined)
         : undefined;
-      const stageText = !hasBoardStage
-        ? (document.getElementById("workspace-main-stage")?.innerText ?? "").trim().slice(0, 4000) || undefined
-        : undefined;
+      const liveBrowserEl = document.querySelector("[data-live-browser-text]");
+      const liveBrowserText = liveBrowserEl?.getAttribute("data-live-browser-text")?.trim();
+      const liveBrowserUrl = liveBrowserEl?.getAttribute("data-live-browser-url")?.trim();
+      const liveBrowserTitle = liveBrowserEl?.getAttribute("data-live-browser-title")?.trim();
+      const stageText = liveBrowserText
+        ? liveBrowserText.slice(0, 5000)
+        : !hasBoardStage
+          ? (document.getElementById("workspace-main-stage")?.innerText ?? "").trim().slice(0, 4000) || undefined
+          : undefined;
       const resolvedPageContext = pageContext
         ? {
-            url: pageContext.url ?? (typeof window !== "undefined" ? window.location.href : ""),
-            title: pageContext.title,
-            text: pageContext.text ?? stageText,
+            url: liveBrowserUrl || pageContext.url || (typeof window !== "undefined" ? window.location.href : ""),
+            title: liveBrowserTitle || pageContext.title,
+            text: liveBrowserText ? liveBrowserText.slice(0, 5000) : pageContext.text ?? stageText,
           }
-        : !hasBoardStage
+        : !hasBoardStage || liveBrowserText
           ? {
-              url: typeof window !== "undefined" ? window.location.href : "",
-              title: roomName,
+              url: liveBrowserUrl || (typeof window !== "undefined" ? window.location.href : ""),
+              title: liveBrowserTitle || roomName,
               text: stageText,
             }
           : undefined;
@@ -213,6 +237,8 @@ export default function ProjectChatPanel({
         userEditedCanvas: userEditedCanvas || undefined,
         imageDataUrl: payload.imageDataUrl || autoSnapshot,
         canPushToCenterPane: bridge?.hasCenterPaneTarget() ?? false,
+        buildTargetTab: bridge?.getBuildTargetTab(),
+        hasPresentationBoard: hasBoardStage,
       });
       return true;
     } catch (error) {

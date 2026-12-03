@@ -150,18 +150,30 @@ export default function InstructionBlock({
           className="field-sizing-content min-h-32 resize-none border-0 bg-transparent p-5 pt-12 font-mono text-[13px] leading-relaxed shadow-none focus-visible:ring-0"
         />
       ) : (
-        <button
-          type="button"
-          onClick={onToggleEdit}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={(e) => {
+            if (e.shiftKey || e.ctrlKey || e.metaKey) return;
+            const selected = window.getSelection()?.toString().trim();
+            if (selected) return;
+            onToggleEdit();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onToggleEdit();
+            }
+          }}
           aria-label="Edit block"
-          className="block w-full cursor-text p-5 pr-5 text-left"
+          className="block w-full cursor-text select-text p-5 pr-5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {text.trim() ? (
             <MarkdownView markdown={text} />
           ) : (
             <span className="text-sm text-muted-foreground">Empty block. Click to write.</span>
           )}
-        </button>
+        </div>
       )}
     </div>
   );

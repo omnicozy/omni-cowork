@@ -1,6 +1,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { parseAssistantToolCall } from "./lib/assistant_prompt";
 import schema from "./schema";
 import { modules } from "./test.setup";
@@ -428,5 +429,170 @@ describe("setup assistant", () => {
     await owner.mutation(api.assistant.markDirectPushApplied, { messageId: assistantId });
     const afterApplied = await owner.query(api.assistant.listMessages, { workspaceId });
     expect(afterApplied.find((m) => m._id === assistantId)?.directPush?.status).toBe("applied");
+  });
+
+  it("pre-fills skills, personality, guardrails, and starter prompts via propose_agent", async () => {
+    vi.useFakeTimers();
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({ subject: "a", tokenIdentifier: "test|a", name: "Nico" });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
+
+    let call = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        call += 1;
+        if (call === 1) {
+          return sseResponse([
+            JSON.stringify({
+              type: "response.output_item.added",
+              output_index: 0,
+              item: { type: "function_call", call_id: "call_agent_1", name: "propose_agent" },
+            }),
+            JSON.stringify({
+              type: "response.function_call_arguments.delta",
+              output_index: 0,
+              delta: JSON.stringify({
+                name: "Jakarta Life Insurance CS",
+                description: "Specialized customer service agent for Indonesian life insurance policyholders.",
+                instructions: "## Role\nAssist policyholders clearly and warmly.\n\n## Escalation\nEscalate claims disputes.",
+                skills: [
+                  {
+                    name: "Policy Coverage Lookup",
+                    description: "Explain life insurance riders and benefits.",
+                    instructions: "Summarize policy coverage in plain Indonesian or English.",
+                  },
+                ],
+                personality: { formality: 75, empathy: 90, assertiveness: 60 },
+                guardrails: [
+                  {
+                    name: "No Claim Guarantees",
+                    rule: "Never guarantee claim approval before underwriting review.",
+                  },
+                ],
+                starterPrompts: ["How do I submit a life insurance claim?"],
+                tags: ["insurance", "jakarta"],
+              }),
+            }),
+          ]);
+        }
+        return sseResponse([
+          JSON.stringify({
+            type: "response.output_text.delta",
+            delta: "I prepared your Jakarta Life Insurance CS agent blueprint.",
+          }),
+        ]);
+      }),
+    );
+
+    const assistantId = await owner.mutation(api.assistant.send, {
+      workspaceId,
+      content: "Build me a specialized CS agent for a life insurance company in Jakarta.",
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const messages = await owner.query(api.assistant.listMessages, { workspaceId });
+    const msg = messages.find((m) => m._id === assistantId);
+    const proposal = msg?.proposals?.[0];
+    expect(proposal?.kind).toBe("create_agent");
+
+    const applied = await owner.mutation(api.assistant.applyProposal, {
+      messageId: assistantId,
+      proposalId: proposal!.id,
+    });
+    expect(applied.kind).toBe("create_agent");
+
+    const created = await owner.query(api.agents.get, {
+      agentId: applied.createdId as Id<"agents">,
+    });
+    expect(created.name).toBe("Jakarta Life Insurance CS");
+    expect(created.skills).toHaveLength(1);
+    expect(created.guardrails).toHaveLength(1);
+    expect(created.traits?.empathy).toBe(90);
+    expect(created.starterPrompts).toContain("How do I submit a life insurance claim?");
+  });
+
+  it("supports edit_active_build on Personality tab without saving, and excludes push_to_center_pane when no board is open", async () => {
+    vi.useFakeTimers();
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({ subject: "a", tokenIdentifier: "test|a", name: "Nico" });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
+    const agentId = await owner.mutation(api.agents.create, {
+      workspaceId,
+      name: "CS Agent",
+      description: "Customer service",
+    });
+
+    let capturedBody: {
+      instructions?: string;
+      input?: Array<{ role?: string; content?: string }>;
+      tools?: Array<{ name?: string }>;
+    } | undefined;
+    let call = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: { body?: string }) => {
+        call += 1;
+        if (call === 1) {
+          capturedBody = JSON.parse(init?.body ?? "{}") as {
+            instructions?: string;
+            input?: Array<{ role?: string; content?: string }>;
+            tools?: Array<{ name?: string }>;
+          };
+          return sseResponse([
+            JSON.stringify({
+              type: "response.output_item.added",
+              output_index: 0,
+              item: { type: "function_call", call_id: "call_build_1", name: "edit_active_build" },
+            }),
+            JSON.stringify({
+              type: "response.function_call_arguments.delta",
+              output_index: 0,
+              delta: JSON.stringify({
+                empathy: 88,
+                addCadenceTags: ["Warm & empathetic"],
+                knowledgeBoundaries: "Only answer life insurance policy questions; never give legal advice.",
+              }),
+            }),
+          ]);
+        }
+        return sseResponse([
+          JSON.stringify({
+            type: "response.output_text.delta",
+            delta: "Updated Empathy to 88, added Warm & empathetic cadence, and updated Knowledge boundaries in your Personality draft.",
+          }),
+        ]);
+      }),
+    );
+
+    const assistantId = await owner.mutation(api.assistant.send, {
+      workspaceId,
+      agentId,
+      agentTab: "personality",
+      pageContext: "Personality",
+      canPushToCenterPane: false,
+      content: "Make it more empathetic and set knowledge boundaries.",
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // 1. No Presentation Board / text canvas is open -> push_to_center_pane must NOT be offered, edit_active_build MUST be offered.
+    const toolNames = (capturedBody?.tools ?? []).map((tool) => tool.name);
+    expect(toolNames).not.toContain("push_to_center_pane");
+    expect(toolNames).toContain("edit_active_build");
+    const sysPrompt = capturedBody?.instructions ?? "";
+    expect(sysPrompt).toContain("NONE (No Presentation Board, Document, or Code canvas is open right now)");
+
+    // 2. Live build patch is queued without mutating the saved DB agent.
+    const messages = await owner.query(api.assistant.listMessages, { workspaceId });
+    const msg = messages.find((m) => m._id === assistantId);
+    expect(msg?.directPush).toMatchObject({
+      kind: "build_patch",
+      targetTab: "personality",
+      status: "pending",
+    });
+    const savedAgent = await owner.query(api.agents.get, { agentId });
+    expect(savedAgent.traits?.empathy ?? 50).not.toBe(88);
   });
 });

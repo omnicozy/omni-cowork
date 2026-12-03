@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReference } from "convex/server";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
+  Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -12,6 +14,7 @@ import {
   ListChecks,
   PanelRightClose,
   RotateCcw,
+  Sparkles,
   X,
 } from "lucide-react";
 import {
@@ -47,6 +50,8 @@ import { getErrorMessage } from "@/lib/errors.ts";
 
 type DirectPushField = {
   id?: string;
+  kind?: "text" | "build_patch";
+  targetTab?: string;
   content?: string;
   markdown?: string;
   title?: string;
@@ -246,6 +251,7 @@ export default function OnboardingAssistantPanel({
   compactHeader,
 }: OnboardingAssistantPanelProps) {
   const { workspaceId } = useParams();
+  const navigate = useNavigate();
   const wsId = workspaceId as Id<"workspaces">;
   const { pathname } = useLocation();
   const setup = useQuery(api.assistant.getSetupStatus, { workspaceId: wsId });
@@ -255,7 +261,10 @@ export default function OnboardingAssistantPanel({
   const clearHistory = useMutation(api.assistant.clearHistory);
   const renameAgent = useMutation(api.agents.rename);
   const setOnboardingStepState = useMutation(api.assistant.setOnboardingStepState);
+  const applyProposal = useMutation(api.assistant.applyProposal);
+  const dismissProposal = useMutation(api.assistant.dismissProposal);
   const markDirectPushApplied = useMutation(markAssistantDirectPushAppliedRef);
+  const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
 
   const { user } = useAuth();
   const userName = user?.profile?.name?.trim() || "You";
@@ -313,6 +322,22 @@ export default function OnboardingAssistantPanel({
       const dp = (m as unknown as { directPush?: DirectPushField }).directPush;
       const pushText = dp?.content?.trim() || dp?.markdown?.trim();
       if (dp?.status === "pending" && pushText) {
+        if (dp.kind === "build_patch") {
+          const applied = bridge.applyBuildPatch({
+            pushId: dp.id ?? `assistant:${m._id}`,
+            patchJson: pushText,
+            targetTab: dp.targetTab,
+          });
+          if (applied) {
+            void markDirectPushApplied({ messageId: m._id, status: "applied" }).catch(() => {});
+          } else if (!fallbackMarkedIdsRef.current.has(m._id)) {
+            fallbackMarkedIdsRef.current.add(m._id);
+            void markDirectPushApplied({ messageId: m._id, status: "fallback" }).catch(() => {
+              fallbackMarkedIdsRef.current.delete(m._id);
+            });
+          }
+          continue;
+        }
         if (bridge.hasCenterPaneTarget()) {
           void bridge
             .pushToCenterPane({
@@ -362,6 +387,7 @@ export default function OnboardingAssistantPanel({
         imageDataUrl: payload.imageDataUrl || autoSnapshot,
         imageAutoCaptured: !payload.imageDataUrl && autoSnapshot ? true : undefined,
         canPushToCenterPane: bridge?.hasCenterPaneTarget() ?? false,
+        centerPaneLabel: bridge?.getCenterPaneLabel(),
       });
       return true;
     } catch (error) {
@@ -740,6 +766,7 @@ export default function OnboardingAssistantPanel({
               const dp = (m as unknown as { directPush?: DirectPushField }).directPush;
               const fallbackText = dp?.content?.trim() || dp?.markdown?.trim();
               const showFallback =
+                dp?.kind !== "build_patch" &&
                 Boolean(fallbackText) &&
                 (dp?.status === "fallback" ||
                   (dp?.status === "pending" && !bridge?.canPushToCenterPane));
@@ -758,6 +785,117 @@ export default function OnboardingAssistantPanel({
                       (m.status === "pending" || m.status === "streaming") && <TypingDots />
                     )}
                     {showFallback && fallbackText && <DirectPushFallback content={fallbackText} />}
+                    {m.proposals && m.proposals.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        {m.proposals.map((p) => {
+                          let bp: {
+                            skills?: unknown[];
+                            guardrails?: unknown[];
+                            starterPrompts?: unknown[];
+                          } = {};
+                          if (p.kind === "create_agent" && p.payloadJson) {
+                            try {
+                              bp = JSON.parse(p.payloadJson) as typeof bp;
+                            } catch {
+                              bp = {};
+                            }
+                          }
+                          return (
+                            <div key={p.id} className="rounded-lg border bg-card p-3 text-xs shadow-xs">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                                    {p.kind === "create_agent" ? (
+                                      <Bot className="size-3.5 shrink-0 text-primary" />
+                                    ) : (
+                                      <Sparkles className="size-3.5 shrink-0 text-primary" />
+                                    )}
+                                    <span className="truncate">{p.title}</span>
+                                  </div>
+                                  {p.subtitle && (
+                                    <p className="mt-0.5 text-[11px] text-muted-foreground">{p.subtitle}</p>
+                                  )}
+                                </div>
+                                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
+                                  {p.status}
+                                </span>
+                              </div>
+                              {p.kind === "create_agent" && (
+                                <div className="mt-2 flex flex-wrap gap-1">
+                                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                    Instructions
+                                  </span>
+                                  {(bp.skills?.length ?? 0) > 0 && (
+                                    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                      {bp.skills!.length} Skills
+                                    </span>
+                                  )}
+                                  {(bp.guardrails?.length ?? 0) > 0 && (
+                                    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                      {bp.guardrails!.length} Guardrails
+                                    </span>
+                                  )}
+                                  {(bp.starterPrompts?.length ?? 0) > 0 && (
+                                    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                      {bp.starterPrompts!.length} Starter Prompts
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {p.kind !== "create_agent" && p.body && (
+                                <p className="mt-2 line-clamp-3 whitespace-pre-wrap rounded bg-muted/40 p-2 text-[11px] text-muted-foreground">
+                                  {p.body}
+                                </p>
+                              )}
+                              {p.status === "pending" && (
+                                <div className="mt-2.5 flex items-center gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    className="h-7 cursor-pointer gap-1 text-xs"
+                                    disabled={busyProposalId === p.id}
+                                    onClick={() => {
+                                      setBusyProposalId(p.id);
+                                      void applyProposal({ messageId: m._id, proposalId: p.id })
+                                        .then((res) => {
+                                          toast.success(
+                                            res.kind === "create_agent"
+                                              ? `${p.title} created!`
+                                              : `Updated ${p.title}`,
+                                          );
+                                          if (res.kind === "create_agent" && res.createdId) {
+                                            navigate(`/w/${wsId}/agents/${res.createdId}/instructions`);
+                                          }
+                                        })
+                                        .catch((err) => {
+                                          toast.error(err instanceof Error ? err.message : "Could not apply");
+                                        })
+                                        .finally(() => setBusyProposalId(null));
+                                    }}
+                                  >
+                                    <Check className="size-3" />
+                                    {p.kind === "create_agent" ? "Create & Open Agent" : "Apply Update"}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 cursor-pointer text-xs text-muted-foreground"
+                                    disabled={busyProposalId === p.id}
+                                    onClick={() => {
+                                      setBusyProposalId(p.id);
+                                      void dismissProposal({ messageId: m._id, proposalId: p.id }).finally(() =>
+                                        setBusyProposalId(null),
+                                      );
+                                    }}
+                                  >
+                                    Dismiss
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                     {m.status === "error" && (
                       <p className="text-xs text-destructive">{m.error ?? "Something went wrong."}</p>
                     )}
