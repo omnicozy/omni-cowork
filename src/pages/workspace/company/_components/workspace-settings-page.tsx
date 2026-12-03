@@ -1,12 +1,21 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { useParams } from "react-router-dom";
-import { Crown, Feather, User } from "lucide-react";
+import { useNavigate, useParams } from "react-router-dom";
+import { AlertTriangle, Crown, Feather, Trash2, User } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { CONFIG_LIMITS } from "@/convex/lib/agent_config.ts";
 import type { WorkspaceDefaults } from "@/convex/lib/workspace_settings.ts";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { Label } from "@/components/ui/label.tsx";
@@ -282,9 +291,124 @@ export function PersonalSettingsPage() {
   );
 }
 
+function DangerZoneCard({
+  workspaceId,
+  companyName,
+}: {
+  workspaceId: Id<"workspaces">;
+  companyName: string;
+}) {
+  const navigate = useNavigate();
+  const workspaces = useQuery(api.workspaces.listMine, {});
+  const removeWorkspace = useMutation(api.workspaces.remove);
+  const [open, setOpen] = useState(false);
+  const [confirmInput, setConfirmInput] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
+  const nameMatches = confirmInput.trim() === companyName.trim();
+
+  const handleDelete = async () => {
+    if (!nameMatches || deleting) return;
+    setDeleting(true);
+    const fallback = workspaces?.find((w) => w._id !== workspaceId);
+    try {
+      await removeWorkspace({
+        workspaceId,
+        confirmName: confirmInput.trim(),
+      });
+      toast.success(`Deleted "${companyName}"`);
+      setOpen(false);
+      navigate(fallback ? `/w/${fallback._id}` : "/", { replace: true });
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not delete company"));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 rounded-xl border border-destructive/40 bg-destructive/5 p-6">
+      <div className="flex items-start gap-3">
+        <AlertTriangle className="mt-0.5 size-5 shrink-0 text-destructive" />
+        <div className="space-y-1">
+          <h2 className="text-base font-semibold text-destructive">Danger Zone</h2>
+          <p className="text-xs text-muted-foreground">
+            Permanently delete <span className="font-medium text-foreground">{companyName}</span>. This removes all AI agents, Company Brain documents, Playbooks &amp; Rules, Project Suites, channel connections, and cancels any active subscription. Billing invoices remain archived for compliance.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex justify-end border-t border-destructive/20 pt-4">
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          className="cursor-pointer gap-1.5"
+          onClick={() => {
+            setConfirmInput("");
+            setOpen(true);
+          }}
+        >
+          <Trash2 className="size-3.5" />
+          Delete Company
+        </Button>
+      </div>
+
+      <AlertDialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!deleting) {
+            setOpen(next);
+            if (!next) setConfirmInput("");
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {companyName}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This action is permanent and cannot be undone. All agents, documents, playbooks,
+              rules, projects, and active channel sessions for this company will be deleted.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="confirm-delete-company" className="text-xs">
+              Type <span className="font-semibold text-foreground">{companyName}</span> to permanently delete this company
+            </Label>
+            <Input
+              id="confirm-delete-company"
+              value={confirmInput}
+              onChange={(e) => setConfirmInput(e.target.value)}
+              placeholder={companyName}
+              disabled={deleting}
+              autoComplete="off"
+            />
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="cursor-pointer" disabled={deleting}>
+              Cancel
+            </AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              className="cursor-pointer"
+              disabled={!nameMatches || deleting}
+              onClick={() => void handleDelete()}
+            >
+              {deleting && <Spinner className="size-3.5" />}
+              Delete company permanently
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
 export default function WorkspaceSettingsPage() {
   const { workspaceId } = useParams();
   const wsId = workspaceId as Id<"workspaces">;
+  const workspace = useQuery(api.workspaces.get, { workspaceId: wsId });
   const defaults = useQuery(api.workspaces.getDefaults, { workspaceId: wsId });
 
   return (
@@ -306,6 +430,9 @@ export default function WorkspaceSettingsPage() {
               <DefaultsForm key={JSON.stringify(defaults)} workspaceId={wsId} initial={defaults} />
             )}
           </div>
+          {workspace?.role === "owner" && (
+            <DangerZoneCard workspaceId={wsId} companyName={workspace.name} />
+          )}
         </div>
       </div>
     </div>
