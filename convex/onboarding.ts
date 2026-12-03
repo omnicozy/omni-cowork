@@ -6,7 +6,12 @@ import { cleanConfig, DEFAULT_CONFIG } from "./lib/agent_config";
 import { requireAdminRole, requireMember } from "./lib/auth";
 import { assertWithinLimit } from "./lib/billing";
 import { isSystemAgent } from "./lib/chief_of_staff";
-import { buildAdminGreeting, buildMemberGreeting } from "./lib/onboarding_script";
+import {
+  buildAdminGreeting,
+  buildMemberGreeting,
+  TOUR_PAGE_ROUTES,
+  type TourPageKey,
+} from "./lib/onboarding_script";
 import { cleanText } from "./lib/validation";
 import { loadWorkspaceSettings } from "./lib/workspace_settings";
 
@@ -81,6 +86,7 @@ export const getState = query({
     ]);
 
     const status = (progress?.guidedStatus as string | undefined) ?? "not_started";
+    const draft = (progress?.guidedDraft as Record<string, unknown> | undefined) ?? {};
     const activePersonalMemories = personalMemories.filter((m) => !m.supersededAt);
     const shouldAutoStart =
       status === "not_started" &&
@@ -91,8 +97,11 @@ export const getState = query({
       role: membership.role,
       status,
       mode: (progress?.guidedMode as "company_admin" | "member_personal" | undefined) ?? mode,
-      draft: (progress?.guidedDraft as Record<string, unknown> | undefined) ?? {},
+      draft,
       shouldAutoStart,
+      tourActive: Boolean(draft.tourActive),
+      tourRoute: typeof draft.tourRoute === "string" ? draft.tourRoute : undefined,
+      tourNavSeq: typeof draft.tourNavSeq === "number" ? draft.tourNavSeq : undefined,
     };
   },
 });
@@ -113,6 +122,7 @@ export const startInMeetingRoom = mutation({
       : "member_personal";
 
     const cosAgentId = await ensureChiefOfStaffForWorkspace(ctx, args.workspaceId, user._id);
+    const cosAgent = await ctx.db.get("agents", cosAgentId);
 
     const rooms = await ctx.db
       .query("rooms")
@@ -165,8 +175,8 @@ export const startInMeetingRoom = mutation({
 
     if (existingMessages.length === 0) {
       const greeting = isAdmin
-        ? buildAdminGreeting(companyName)
-        : buildMemberGreeting(companyName);
+        ? buildAdminGreeting(companyName, cosAgent?.name)
+        : buildMemberGreeting(companyName, cosAgent?.name);
       await ctx.db.insert("roomMessages", {
         roomId: meetingRoom._id,
         sender: { type: "agent", agentId: cosAgentId },
@@ -419,5 +429,53 @@ export const setStatus = mutation({
     await upsertProgress(ctx, args.workspaceId, user._id, {
       guidedStatus: args.status,
     });
+  },
+});
+
+/**
+ * Internal mutation called by Chief of Staff (`navigate_workspace`) to jump the user
+ * across main workspace pages and continue the guided tour in the right-hand side panel.
+ */
+export const navigateForTour = internalMutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    userId: v.id("users"),
+    page: v.string(),
+    startTour: v.optional(v.boolean()),
+    finishTour: v.optional(v.boolean()),
+    tourIntro: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const route =
+      args.page in TOUR_PAGE_ROUTES
+        ? TOUR_PAGE_ROUTES[args.page as TourPageKey]
+        : "";
+    const existing = await loadProgressRow(ctx, args.workspaceId, args.userId);
+    const prev = (existing?.guidedDraft as Record<string, unknown> | undefined) ?? {};
+    const tourNavSeq = Date.now();
+
+    if (args.startTour) {
+      await ctx.db.insert("assistantMessages", {
+        workspaceId: args.workspaceId,
+        userId: args.userId,
+        role: "assistant",
+        status: "done",
+        pageContext: route,
+        content:
+          args.tourIntro?.trim() ||
+          "Welcome to **Company Brain**! Every doc and overview you save here becomes shared knowledge for all your AI teammates. Say **Next** whenever you're ready to see **Playbooks & Rules**!",
+      });
+    }
+
+    await upsertProgress(ctx, args.workspaceId, args.userId, {
+      ...(args.startTour ? { guidedStatus: "completed" } : {}),
+      guidedDraft: {
+        ...prev,
+        tourActive: args.finishTour ? false : true,
+        tourRoute: route,
+        tourNavSeq,
+      },
+    });
+    return { route, tourNavSeq };
   },
 });

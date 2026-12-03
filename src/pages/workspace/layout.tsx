@@ -31,6 +31,8 @@ function WorkspaceShell() {
   const heartbeat = useMutation(api.meeting.heartbeat);
   const ensuredWsRef = useRef<string | null>(null);
   const autoOnboardedRef = useRef<string | null>(null);
+  const tourSeededRef = useRef<string | null>(null);
+  const lastTourSeqRef = useRef<number | null>(null);
   const hasAccess = Boolean(
     workspaceId && workspaces?.some((w) => w._id === workspaceId),
   );
@@ -83,6 +85,29 @@ function WorkspaceShell() {
     startInMeetingRoom,
     navigate,
     location.pathname,
+  ]);
+
+  useEffect(() => {
+    if (!workspaceId || !hasAccess || onboardingState === undefined) return;
+    const seq = onboardingState.tourNavSeq ?? null;
+    if (tourSeededRef.current !== workspaceId) {
+      tourSeededRef.current = workspaceId;
+      lastTourSeqRef.current = seq;
+      return;
+    }
+    if (seq !== null && seq !== lastTourSeqRef.current) {
+      lastTourSeqRef.current = seq;
+      rightPane?.setOpen(true);
+      navigate(`/w/${workspaceId}${onboardingState.tourRoute ?? ""}`);
+    }
+  }, [
+    workspaceId,
+    hasAccess,
+    onboardingState,
+    onboardingState?.tourNavSeq,
+    onboardingState?.tourRoute,
+    rightPane,
+    navigate,
   ]);
 
   if (workspaces === undefined) {

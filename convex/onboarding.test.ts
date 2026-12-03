@@ -88,5 +88,39 @@ describe("slice 1 meeting room onboarding", () => {
     const memberDone = await asMember.query(api.onboarding.getState, { workspaceId });
     expect(memberDone.status).toBe("completed");
     expect(memberDone.shouldAutoStart).toBe(false);
+
+    // Guided App Tour navigation transitions from Meeting Room to Company Brain and Agents Roster.
+    await t.mutation(internal.onboarding.navigateForTour, {
+      workspaceId,
+      userId: adminId,
+      page: "company_brain",
+      startTour: true,
+      tourIntro: "Welcome to Company Brain! Ready for the next stop?",
+    });
+    const tourStarted = await asAdmin.query(api.onboarding.getState, { workspaceId });
+    expect(tourStarted.status).toBe("completed");
+    expect(tourStarted.tourActive).toBe(true);
+    expect(tourStarted.tourRoute).toBe("/knowledge");
+    expect(tourStarted.tourNavSeq).toBeTypeOf("number");
+
+    const assistantMsgs = await t.run(async (ctx) =>
+      ctx.db
+        .query("assistantMessages")
+        .withIndex("by_workspace_and_user", (q) =>
+          q.eq("workspaceId", workspaceId).eq("userId", adminId),
+        )
+        .collect(),
+    );
+    expect(assistantMsgs.some((m) => m.content.includes("Welcome to Company Brain!"))).toBe(true);
+
+    await t.mutation(internal.onboarding.navigateForTour, {
+      workspaceId,
+      userId: adminId,
+      page: "agents_roster",
+      finishTour: true,
+    });
+    const tourFinished = await asAdmin.query(api.onboarding.getState, { workspaceId });
+    expect(tourFinished.tourActive).toBe(false);
+    expect(tourFinished.tourRoute).toBe("");
   });
 });

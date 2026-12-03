@@ -12,6 +12,8 @@ import { knowledgeTools } from "./lib/knowledge_runner";
 import { buildIntegrationToolset } from "./lib/integration_tools";
 import {
   buildOnboardingSystemPrompt,
+  NAVIGATE_WORKSPACE_TOOL,
+  parseNavigateWorkspaceArgs,
   parseOnboardingDraftArgs,
   UPDATE_ONBOARDING_DRAFT_TOOL,
 } from "./lib/onboarding_script";
@@ -439,7 +441,7 @@ export const run = internalAction({
         extraBoardTools.push(EDIT_ACTIVE_BUILD_TOOL);
       }
       if (onboarding?.active) {
-        extraBoardTools.push(UPDATE_ONBOARDING_DRAFT_TOOL);
+        extraBoardTools.push(UPDATE_ONBOARDING_DRAFT_TOOL, NAVIGATE_WORKSPACE_TOOL);
       }
     }
 
@@ -463,6 +465,19 @@ export const run = internalAction({
                 patch,
               });
               return `Saved onboarding draft (${Object.keys(patch).join(", ")}).`;
+            }
+            if (name === "navigate_workspace" && onboarding?.active) {
+              const nav = parseNavigateWorkspaceArgs(rawArguments);
+              if (!nav) return "Invalid workspace page.";
+              await ctx.runMutation(internal.onboarding.navigateForTour, {
+                workspaceId: onboarding.workspaceId,
+                userId: onboarding.userId,
+                page: nav.page,
+                startTour: nav.startTour,
+                finishTour: nav.finishTour,
+                tourIntro: nav.tourIntro,
+              });
+              return `Navigated user to ${nav.page} and opened Chief of Staff side panel to continue the tour.`;
             }
             if (name === "browser_open") {
               let parsed: { url?: string } = {};

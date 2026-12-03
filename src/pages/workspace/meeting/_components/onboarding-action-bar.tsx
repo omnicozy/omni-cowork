@@ -1,6 +1,17 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { Bot, Brain, Check, CheckCircle2, FileText, Sparkles, User, X } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import {
+  ArrowUpRight,
+  Bot,
+  Brain,
+  Check,
+  CheckCircle2,
+  FileText,
+  Sparkles,
+  User,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
@@ -14,6 +25,7 @@ export default function OnboardingActionBar({
 }: {
   workspaceId: Id<"workspaces">;
 }) {
+  const navigate = useNavigate();
   const state = useQuery(api.onboarding.getState, { workspaceId });
   const addDoc = useMutation(api.knowledge.addDoc);
   const markKnowledgePushed = useMutation(api.onboarding.markKnowledgePushed);
@@ -126,8 +138,13 @@ export default function OnboardingActionBar({
               size="sm"
               variant={draft.pushedCompanyKnowledge ? "outline" : "default"}
               className="h-7 cursor-pointer gap-1 px-2 text-xs"
+              title={draft.pushedCompanyKnowledge ? "Open in Company Brain" : "Save to Company Brain"}
               disabled={!hasKnowledge || busy === "knowledge"}
-              onClick={() => void handleSaveKnowledge()}
+              onClick={() =>
+                draft.pushedCompanyKnowledge
+                  ? navigate(`/w/${workspaceId}/knowledge`)
+                  : void handleSaveKnowledge()
+              }
             >
               {busy === "knowledge" ? (
                 <Spinner className="size-3" />
@@ -137,13 +154,19 @@ export default function OnboardingActionBar({
                 <Brain className="size-3" />
               )}
               {draft.pushedCompanyKnowledge ? "Company Brain" : "Save Company Brain"}
+              {draft.pushedCompanyKnowledge && <ArrowUpRight className="size-3 opacity-70" />}
             </Button>
             <Button
               size="sm"
               variant={draft.pushedCompanyRules ? "outline" : "default"}
               className="h-7 cursor-pointer gap-1 px-2 text-xs"
+              title={draft.pushedCompanyRules ? "Open in Playbooks & Rules" : "Save to Playbooks & Rules"}
               disabled={!hasRules || busy === "rules"}
-              onClick={() => void handleSaveRules()}
+              onClick={() =>
+                draft.pushedCompanyRules
+                  ? navigate(`/w/${workspaceId}/sops?tab=rules`)
+                  : void handleSaveRules()
+              }
             >
               {busy === "rules" ? (
                 <Spinner className="size-3" />
@@ -153,13 +176,19 @@ export default function OnboardingActionBar({
                 <FileText className="size-3" />
               )}
               {draft.pushedCompanyRules ? "Rules Saved" : "Save Rules"}
+              {draft.pushedCompanyRules && <ArrowUpRight className="size-3 opacity-70" />}
             </Button>
             <Button
               size="sm"
               variant={draft.pushedStarterAgent ? "outline" : "default"}
               className="h-7 cursor-pointer gap-1 px-2 text-xs"
+              title={draft.pushedStarterAgent ? "View in Agents Roster" : "Create Starter AI Coworker"}
               disabled={!hasAgent || busy === "agent"}
-              onClick={() => void handleCreateAgent()}
+              onClick={() =>
+                draft.pushedStarterAgent
+                  ? navigate(`/w/${workspaceId}`)
+                  : void handleCreateAgent()
+              }
             >
               {busy === "agent" ? (
                 <Spinner className="size-3" />
@@ -169,6 +198,7 @@ export default function OnboardingActionBar({
                 <Bot className="size-3" />
               )}
               {draft.pushedStarterAgent ? "Agent Created" : "Create Starter Agent"}
+              {draft.pushedStarterAgent && <ArrowUpRight className="size-3 opacity-70" />}
             </Button>
           </>
         )}
@@ -176,8 +206,13 @@ export default function OnboardingActionBar({
           size="sm"
           variant={draft.pushedPersonal ? "outline" : "default"}
           className="h-7 cursor-pointer gap-1 px-2 text-xs"
+          title={draft.pushedPersonal ? "Open Personal Settings" : "Save Personal Preferences"}
           disabled={!hasPersonal || busy === "personal"}
-          onClick={() => void handleSavePersonal()}
+          onClick={() =>
+            draft.pushedPersonal
+              ? navigate(`/w/${workspaceId}/account`)
+              : void handleSavePersonal()
+          }
         >
           {busy === "personal" ? (
             <Spinner className="size-3" />
@@ -187,6 +222,7 @@ export default function OnboardingActionBar({
             <User className="size-3" />
           )}
           {draft.pushedPersonal ? "Personal Saved" : "Save Personal"}
+          {draft.pushedPersonal && <ArrowUpRight className="size-3 opacity-70" />}
         </Button>
 
         <Button
@@ -196,6 +232,7 @@ export default function OnboardingActionBar({
           onClick={() => {
             void setStatus({ workspaceId, status: "completed" });
             toast.success("Onboarding complete! Your workspace is ready.");
+            navigate(`/w/${workspaceId}`);
           }}
         >
           <CheckCircle2 className="size-3 text-emerald-600" /> Finish
