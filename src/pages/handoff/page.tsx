@@ -16,13 +16,14 @@ import {
   SelectValue,
 } from "@/components/ui/select.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
+import { SignInButton } from "@/components/ui/signin.tsx";
 import { useAuth } from "@/hooks/use-auth.ts";
 import { getErrorMessage } from "@/lib/errors.ts";
 
 export default function HandoffClaimPage() {
   const { token } = useParams();
   const navigate = useNavigate();
-  const { isAuthenticated, isLoading: authLoading, signinRedirect } = useAuth();
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const handoff = useQuery(api.handoffs.getHandoffByToken, token ? { token } : "skip");
   const workspaces = useQuery(
     api.handoffs.listTargetWorkspaces,
@@ -115,9 +116,7 @@ export default function HandoffClaimPage() {
                 <p className="text-xs text-muted-foreground">
                   Sign in to install this agent into your company&apos;s OMNI-COWORK workspace.
                 </p>
-                <Button onClick={() => void signinRedirect()} className="w-full">
-                  Sign in to Install Agent
-                </Button>
+                <SignInButton className="w-full" signInText="Sign in to Install Agent" />
               </div>
             ) : (
               <div className="space-y-3">

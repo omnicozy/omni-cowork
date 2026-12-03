@@ -107,4 +107,61 @@ describe("ontology & auto-improve", () => {
     const agent = await owner.query(api.agents.get, { agentId });
     expect(agent.skills?.some((s) => s.name === "Warm WhatsApp Greeting")).toBe(true);
   });
+
+  it("blocks cross-user personal memory tampering, viewer mutations, and unauthenticated analyzeNow", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({ subject: "o1", tokenIdentifier: "test|o1", name: "Owner" });
+    const member2 = t.withIdentity({ subject: "m2", tokenIdentifier: "test|m2", name: "Member" });
+    const viewer = t.withIdentity({ subject: "v1", tokenIdentifier: "test|v1", name: "Viewer" });
+    const ownerId = await owner.mutation(api.users.updateCurrentUser, {});
+    const member2Id = await member2.mutation(api.users.updateCurrentUser, {});
+    const viewerId = await viewer.mutation(api.users.updateCurrentUser, {});
+
+    const ws = await owner.mutation(api.workspaces.create, { name: "SecCo" });
+    const agentId = await owner.mutation(api.agents.create, {
+      workspaceId: ws,
+      name: "Analyst",
+      description: "Data",
+    });
+
+    const { userMemId, companyMemId } = await t.run(async (ctx) => {
+      await ctx.db.insert("workspaceMembers", { workspaceId: ws, userId: member2Id, role: "member" });
+      await ctx.db.insert("workspaceMembers", { workspaceId: ws, userId: viewerId, role: "viewer" });
+      const uId = await ctx.db.insert("userMemories", {
+        workspaceId: ws,
+        userId: ownerId,
+        text: "Owner private preference",
+      });
+      const cId = await ctx.db.insert("companyMemories", {
+        workspaceId: ws,
+        text: "Company policy",
+        createdAt: new Date().toISOString(),
+      });
+      return { userMemId: uId, companyMemId: cId };
+    });
+
+    // Member cannot delete/supersede another user's private memory
+    await expect(
+      member2.mutation(api.ontology.supersedeOrDeleteNode, {
+        workspaceId: ws,
+        rawTable: "userMemories",
+        rawId: userMemId,
+        mode: "delete",
+      }),
+    ).rejects.toThrow();
+
+    // Viewer cannot delete shared company memories
+    await expect(
+      viewer.mutation(api.ontology.supersedeOrDeleteNode, {
+        workspaceId: ws,
+        rawTable: "companyMemories",
+        rawId: companyMemId,
+        mode: "delete",
+      }),
+    ).rejects.toThrow();
+
+    // Unauthenticated & viewer callers cannot trigger auto_improve.analyzeNow
+    await expect(t.action(api.auto_improve.analyzeNow, { agentId })).rejects.toThrow();
+    await expect(viewer.action(api.auto_improve.analyzeNow, { agentId })).rejects.toThrow();
+  });
 });

@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { requireMember } from "./lib/auth";
+import { requireEditorRole, requireMember } from "./lib/auth";
 import { cleanText } from "./lib/validation";
 import { RULE_LIMITS } from "./lib/company_rules";
 
@@ -19,7 +19,7 @@ function cleanFields(args: { title: string; text: string; enabled: boolean }) {
 async function requireRule(ctx: MutationCtx, id: Id<"companyRules">): Promise<Doc<"companyRules">> {
   const rule = await ctx.db.get("companyRules", id);
   if (!rule) throw new ConvexError({ code: "NOT_FOUND", message: "Rule not found" });
-  await requireMember(ctx, rule.workspaceId);
+  await requireEditorRole(ctx, rule.workspaceId);
   return rule;
 }
 
@@ -38,7 +38,7 @@ export const list = query({
 export const create = mutation({
   args: { workspaceId: v.id("workspaces"), ...ruleFields },
   handler: async (ctx, args): Promise<Id<"companyRules">> => {
-    await requireMember(ctx, args.workspaceId);
+    await requireEditorRole(ctx, args.workspaceId);
     const existing = await ctx.db
       .query("companyRules")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))

@@ -202,7 +202,7 @@ export const setOnboardingStepState = mutation({
     state: v.union(v.literal("done"), v.literal("skipped"), v.literal("reset")),
   },
   handler: async (ctx, args) => {
-    const { user, membership } = await requireMember(ctx, args.workspaceId);
+    const { user } = await requireMember(ctx, args.workspaceId);
     if (!(ONBOARDING_STEP_KEYS as readonly string[]).includes(args.stepKey)) {
       throw new ConvexError({ code: "BAD_REQUEST", message: "Unknown onboarding step" });
     }
@@ -247,7 +247,7 @@ export const setOnboardingStepState = mutation({
 export const listMessages = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    const { user, membership } = await requireMember(ctx, args.workspaceId);
+    const { user } = await requireMember(ctx, args.workspaceId);
     const messages = await ctx.db
       .query("assistantMessages")
       .withIndex("by_workspace_and_user", (q) =>
@@ -273,7 +273,7 @@ export const send = mutation({
     centerPaneLabel: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<Id<"assistantMessages">> => {
-    const { user, membership } = await requireMember(ctx, args.workspaceId);
+    const { user } = await requireMember(ctx, args.workspaceId);
     const content = cleanText(args.content, "Message", { min: 1, max: MESSAGE_MAX_LEN });
     const pageContext = args.pageContext?.trim().slice(0, 200) || undefined;
     const centerPaneLabel = args.centerPaneLabel?.trim().slice(0, 120) || undefined;
@@ -331,7 +331,7 @@ export const send = mutation({
 export const clearHistory = mutation({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    const { user, membership } = await requireMember(ctx, args.workspaceId);
+    const { user } = await requireMember(ctx, args.workspaceId);
     const messages = await ctx.db
       .query("assistantMessages")
       .withIndex("by_workspace_and_user", (q) =>
@@ -702,26 +702,6 @@ export const getRunContext = internalQuery({
           ? { id: scopedAgent._id, name: scopedAgent.name, config: activeAgentInfo }
           : undefined,
     };
-  },
-});
-
-export const saveUserPreference = internalMutation({
-  args: {
-    workspaceId: v.id("workspaces"),
-    userId: v.id("users"),
-    preference: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const cleaned = args.preference.trim().slice(0, 400);
-    if (!cleaned) return null;
-    await ctx.db.insert("userMemories", {
-      workspaceId: args.workspaceId,
-      userId: args.userId,
-      text: cleaned,
-      kind: "preference",
-      updatedAt: new Date().toISOString(),
-    });
-    return null;
   },
 });
 

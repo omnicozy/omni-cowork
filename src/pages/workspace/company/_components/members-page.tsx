@@ -74,13 +74,6 @@ function RoleIcon({ role }: { role: WorkspaceRole }) {
   return <User className="size-3.5 text-muted-foreground" />;
 }
 
-function getInitials(name: string | null, email: string | null): string {
-  const source = name?.trim() || email?.trim() || "?";
-  const parts = source.split(/\s+/);
-  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  return source.slice(0, 2).toUpperCase();
-}
-
 export default function MembersPage() {
   const { workspaceId } = useParams();
   const wsId = workspaceId as Id<"workspaces">;

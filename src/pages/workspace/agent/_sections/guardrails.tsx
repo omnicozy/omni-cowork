@@ -82,10 +82,10 @@ export default function GuardrailsSection() {
         hint="Enabled company rules apply automatically across all agents."
         action={
           <Link
-            to={`/w/${agent.workspaceId}/rules`}
+            to={`/w/${agent.workspaceId}/sops?tab=rules`}
             className="text-xs font-medium text-primary hover:underline"
           >
-            Manage Rules &amp; Guardrails
+            Manage Playbooks &amp; Rules
           </Link>
         }
       >
@@ -93,7 +93,7 @@ export default function GuardrailsSection() {
           <Skeleton className="h-16 w-full" />
         ) : activeCompanyRules.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            No active company rules yet. Add company-wide rules in Rules &amp; Guardrails.
+            No active company rules yet. Add company-wide rules in Playbooks &amp; Rules.
           </p>
         ) : (
           <ul className="space-y-2">

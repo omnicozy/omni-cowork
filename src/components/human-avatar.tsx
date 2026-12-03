@@ -15,7 +15,7 @@ const SIZES = {
 };
 
 /**
- * Round glass-pill avatar for human users across chats, rosters, and Team & Access.
+ * Round glass-pill avatar for human users across chats, rosters, and Team & Permissions.
  */
 export default function HumanAvatar({
   name,

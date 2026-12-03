@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Authenticated, Unauthenticated, useQuery } from "convex/react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion.tsx";
@@ -11,7 +11,6 @@ import SiteFooter from "@/components/site-footer.tsx";
 import PricingGrid from "@/components/pricing/pricing-grid.tsx";
 import CheckoutDialog from "@/components/pricing/checkout-dialog.tsx";
 import EnterpriseDialog from "@/components/pricing/enterprise-dialog.tsx";
-import { useAuth } from "@/hooks/use-auth.ts";
 import type { BillingInterval, PlanId } from "@/convex/lib/plans.ts";
 
 const FAQ = [
@@ -107,11 +106,11 @@ function WorkspacePlans(props: {
 }
 
 function SignedOutPlans() {
-  const { signinRedirect } = useAuth();
+  const navigate = useNavigate();
   return (
     <PricingGrid
       ctaLabel={(id) => (id === "enterprise" ? "Sign in to contact sales" : id === "free" ? "Start free" : "Get started")}
-      onSelect={() => void signinRedirect()}
+      onSelect={() => navigate("/")}
     />
   );
 }

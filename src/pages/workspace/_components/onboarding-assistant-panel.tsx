@@ -1,21 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReference } from "convex/server";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Bot,
   Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Circle,
   GraduationCap,
   HelpCircle,
-  ListChecks,
   PanelRightClose,
   RotateCcw,
   Sparkles,
-  X,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -35,10 +29,9 @@ import { useOptionalAgentDraft } from "../agent/_lib/use-agent-draft.ts";
 import {
   parseQuotedMessage,
   useOptionalWorkspaceEditorBridge,
-} from "../_lib/workspace-editor-bridge.tsx";
+} from "../_lib/workspace-editor-bridge-core.ts";
 import SentMessageQuotes from "@/components/sent-message-quotes.tsx";
 import DirectPushFallback from "@/components/direct-push-fallback.tsx";
-import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import AgentAvatar from "@/components/agent-avatar.tsx";
@@ -129,16 +122,6 @@ function describePageContext(pathname: string, agentName?: string): {
         "Draft an SOP for handling customer support escalations.",
         "Suggest 3 essential company rules every AI agent must follow.",
         "What core SOPs should a small business create first?",
-      ],
-    };
-  }
-  if (pathname.endsWith("/rules")) {
-    return {
-      label: "Playbooks & Rules",
-      prompts: [
-        "Suggest 3 essential company rules every AI agent must follow.",
-        "Draft a guardrail rule preventing unauthorized refunds or discounts.",
-        "Draft a rule for escalating legal or sensitive questions to humans.",
       ],
     };
   }

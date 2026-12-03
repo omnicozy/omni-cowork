@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Download, Search } from "lucide-react";
+import { LINEAGE_ACTION_LABELS } from "@/lib/lineage-labels.ts";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -20,20 +21,6 @@ export type LineageEntry = {
   summary: string;
   resultNote?: string;
   createdAt: string;
-};
-
-export const LINEAGE_ACTION_LABELS: Record<string, string> = {
-  sop_lookup: "SOP Lookup",
-  knowledge_search: "Knowledge Search",
-  project_doc_search: "Project Docs",
-  project_memory: "Project Memory",
-  user_memory: "User Memory",
-  agent_memory: "Agent Memory",
-  run_competency_check: "Accuracy Check",
-  assistant_apply_proposal: "Assistant Proposal",
-  canvas_update: "Canvas Update",
-  canvas_create: "Canvas Create",
-  apply_company_template: "Company Template",
 };
 
 function formatDateTime(iso: string): string {

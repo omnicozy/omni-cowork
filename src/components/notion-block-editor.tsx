@@ -18,6 +18,7 @@ import {
   Upload,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ConfirmDeleteDialog } from "@/components/confirm-delete.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { compressImageFileToDataUrl } from "@/lib/chat-attachments.ts";
@@ -32,7 +33,7 @@ import {
   type DocBlock,
 } from "@/lib/doc-blocks.ts";
 import { cn } from "@/lib/utils.ts";
-import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 
 type SlashCommandDef = {
   id: string;
@@ -218,6 +219,7 @@ export default function NotionBlockEditor({
   const [draggedBlockId, setDraggedBlockId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ blockId: string; position: "before" | "after" } | null>(null);
   const [editingListItem, setEditingListItem] = useState<{ blockId: string; idx: number } | null>(null);
+  const [pendingDeleteBlockId, setPendingDeleteBlockId] = useState<string | null>(null);
   const activeSelRef = useRef<DocBlockSelection | null>(null);
   const imgUploadTargetRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -299,9 +301,7 @@ export default function NotionBlockEditor({
   };
 
   const blocksRef = useRef(blocks);
-  blocksRef.current = blocks;
   const commitRef = useRef(commit);
-  commitRef.current = commit;
 
   const applyDirectPush = (incomingMarkdown: string): (() => void) => {
     const prevBlocks = blocksRef.current;
@@ -317,7 +317,12 @@ export default function NotionBlockEditor({
   };
 
   const applyDirectPushRef = useRef(applyDirectPush);
-  applyDirectPushRef.current = applyDirectPush;
+
+  useEffect(() => {
+    blocksRef.current = blocks;
+    commitRef.current = commit;
+    applyDirectPushRef.current = applyDirectPush;
+  });
 
   useEffect(() => {
     if (!onRegisterApplyPush) return;
@@ -672,7 +677,7 @@ export default function NotionBlockEditor({
                   <button
                     type="button"
                     onClick={() => {
-                      removeBlock(block.id);
+                      setPendingDeleteBlockId(block.id);
                       setGutterMenu(null);
                     }}
                     className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-destructive hover:bg-destructive/10"
@@ -1095,6 +1100,19 @@ export default function NotionBlockEditor({
           );
         })}
       </div>
+      <ConfirmDeleteDialog
+        open={pendingDeleteBlockId !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteBlockId(null);
+        }}
+        title="Delete block?"
+        description="Are you sure you want to remove this block from the document?"
+        confirmLabel="Delete"
+        onConfirm={() => {
+          if (pendingDeleteBlockId) removeBlock(pendingDeleteBlockId);
+          setPendingDeleteBlockId(null);
+        }}
+      />
     </div>
   );
 }

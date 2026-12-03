@@ -346,7 +346,7 @@ export default function CustomerBillingAddons({
               <div className="space-y-1">
                 <Label>Reference / Sender Note (optional)</Label>
                 <Input
-                  placeholder="e.g. BCA transfer from Nico"
+                  placeholder="e.g. Bank transfer ref #12345"
                   value={proofNote}
                   onChange={(e) => setProofNote(e.target.value)}
                 />

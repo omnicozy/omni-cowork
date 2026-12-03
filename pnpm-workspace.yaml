@@ -10,7 +10,7 @@ blockExoticSubdeps: true
 
 minimumReleaseAge: 4320
 minimumReleaseAgeExclude:
-  - "@usehercules/*"
+  - "vite"
 allowBuilds:
   "@swc/core": true
   "@whiskeysockets/baileys": false
@@ -23,3 +23,13 @@ overrides:
   "undici@8": "^8.12.2"
   # GHSA-rj75-hqrm-r3gf, fixed in 6.1.5. @tailwindcss/typography pins 6.0.10.
   "postcss-selector-parser@6.0.10": "^6.1.5"
+  # GHSA-37g9-w4hg-h9qr: ws memory exhaustion DoS fix
+  "ws": "^8.23.1"
+  # GHSA-6j4f-fj2g-mc7p / GHSA-q2hr-2g5m-vwhr / GHSA-qhr7-859c-m2p7
+  "brace-expansion": "^5.0.12"
+  # GHSA-ghv9-86vm-4v8m
+  "cross-spawn": "^7.1.0"
+  # GHSA-c859-jr93-m5j4 / GHSA-g3hv-75wg-m249
+  "minimatch": "^11.0.8"
+  # GHSA-68fv-2mgg-jv7q
+  "source-map-js": "^1.2.2"

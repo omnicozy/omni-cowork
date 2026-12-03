@@ -4,6 +4,7 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { saasIntervalValidator } from "./schema";
 import { detectGatewayProvider } from "./secrets";
+import { validateAppRedirectUrl } from "../lib/validation";
 
 export const startOnlineCheckout = action({
   args: {
@@ -61,7 +62,7 @@ export const startOnlineCheckout = action({
       };
     }
 
-    const baseReturnUrl = args.returnUrl?.trim() || "http://localhost:5173";
+    const baseReturnUrl = validateAppRedirectUrl(args.returnUrl);
 
     if (provider === "stripe") {
       const body = new URLSearchParams({

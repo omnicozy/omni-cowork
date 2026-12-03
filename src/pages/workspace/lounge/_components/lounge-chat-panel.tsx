@@ -70,9 +70,11 @@ export default function LoungeChatPanel({
 
   const live = messages?.filter((m) => m.status === "pending" || m.status === "streaming") ?? [];
 
+  const lastMessageContent = messages?.at(-1)?.content;
+
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages?.length, messages?.at(-1)?.content]);
+  }, [messages?.length, lastMessageContent]);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#0b141a] text-zinc-100">

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { Check, Eraser, FilePlus2, Maximize2, Minimize2, Redo2, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
@@ -134,17 +134,21 @@ export default function BoardBlock({
     index: 0,
   });
   const [titleInput, setTitleInput] = useState(block.title);
+  const [prevBlockContent, setPrevBlockContent] = useState(block.content);
+  const [prevBlockTitle, setPrevBlockTitle] = useState(block.title);
   const [savingDoc, setSavingDoc] = useState(false);
   const saveTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
+  if (block.content !== prevBlockContent) {
+    setPrevBlockContent(block.content);
     setDocContent(block.content);
     setDocHistory({ stack: [block.content], index: 0 });
-  }, [block.content]);
+  }
 
-  useEffect(() => {
+  if (block.title !== prevBlockTitle) {
+    setPrevBlockTitle(block.title);
     setTitleInput(block.title);
-  }, [block.title]);
+  }
 
   const scheduleDocSave = (next: string) => {
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);

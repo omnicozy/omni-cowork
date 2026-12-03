@@ -27,6 +27,7 @@ import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Doc, Id } from "@/convex/_generated/dataModel.d.ts";
 import { CANVAS_LIMITS } from "@/convex/lib/project_context.ts";
+import { ConfirmDeleteDialog } from "@/components/confirm-delete.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
@@ -42,7 +43,7 @@ import NotionBlockEditor from "@/components/notion-block-editor.tsx";
 import AnnotationToolbar, { AnnotationOverlay } from "@/components/annotation-toolbar.tsx";
 import InteractiveBoard from "@/pages/workspace/meeting/_components/interactive-board.tsx";
 import type { BoardAnnotation, BoardTool } from "@/pages/workspace/meeting/_components/board-block.tsx";
-import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 import { getErrorMessage } from "@/lib/errors.ts";
 import { cn } from "@/lib/utils.ts";
 
@@ -163,7 +164,6 @@ function CanvasEditor({
   const [activeEmoji, setActiveEmoji] = useState("👍");
   const [annotations, setAnnotations] = useState<BoardAnnotation[]>([]);
   const [redoAnnotations, setRedoAnnotations] = useState<BoardAnnotation[]>([]);
-  const [draftShape, setDraftShape] = useState<Extract<BoardAnnotation, { type: "rect" | "circle" | "line" | "arrow" }> | null>(null);
   const [fullWidth, setFullWidth] = useState(false);
   const stageSurfaceRef = useRef<HTMLDivElement>(null);
   const [webView, setWebView] = useState<"live" | "reader" | "search">("live");
@@ -226,9 +226,12 @@ function CanvasEditor({
 
   const bridge = useOptionalWorkspaceEditorBridge();
   const contentRef = useRef(content);
-  contentRef.current = content;
   const handleContentChangeRef = useRef(handleContentChange);
-  handleContentChangeRef.current = handleContentChange;
+
+  useEffect(() => {
+    contentRef.current = content;
+    handleContentChangeRef.current = handleContentChange;
+  });
 
   useEffect(() => {
     if (!bridge || archived || item.kind !== "code") return;
@@ -297,17 +300,20 @@ function CanvasEditor({
   useEffect(() => {
     if (item.kind !== "web" || !item.url || webView !== "live") return;
     let cancelled = false;
-    setBrowserBusy(true);
-    void browserNavigate({ roomId, itemId: item._id, url: item.url })
-      .then((snap) => {
+    const targetUrl = item.url;
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      setBrowserBusy(true);
+      try {
+        const snap = await browserNavigate({ roomId, itemId: item._id, url: targetUrl });
         if (!cancelled) setLiveBrowser(snap);
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) setLiveBrowser(null);
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setBrowserBusy(false);
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };
@@ -1036,6 +1042,7 @@ export function ProjectCanvasTabs({
   const createItem = useMutation(api.projects.createCanvasItem);
   const removeItem = useMutation(api.projects.removeCanvasItem);
   const [creating, setCreating] = useState(false);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<CanvasItem | null>(null);
   const seenIdsRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
@@ -1127,7 +1134,7 @@ export function ProjectCanvasTabs({
                 <button
                   type="button"
                   aria-label={`Close ${item.title}`}
-                  onClick={() => void handleRemove(item._id)}
+                  onClick={() => setPendingDeleteItem(item)}
                   className="cursor-pointer rounded p-0.5 text-muted-foreground opacity-60 hover:bg-muted hover:text-foreground group-hover:opacity-100"
                 >
                   <X className="size-3" />
@@ -1171,6 +1178,20 @@ export function ProjectCanvasTabs({
           </DropdownMenuContent>
         </DropdownMenu>
       )}
+      <ConfirmDeleteDialog
+        open={pendingDeleteItem !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteItem(null);
+        }}
+        title={`Delete "${pendingDeleteItem?.title ?? "tab"}"?`}
+        description="This closes and permanently removes this canvas tab from the project."
+        confirmLabel="Delete"
+        onConfirm={async () => {
+          if (!pendingDeleteItem) return;
+          await handleRemove(pendingDeleteItem._id);
+          setPendingDeleteItem(null);
+        }}
+      />
     </div>
   );
 }

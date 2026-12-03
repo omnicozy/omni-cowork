@@ -31,5 +31,7 @@ export const connectionTables = {
     provider: v.string(),
     redirectAfter: v.string(),
     expiresAt: v.number(),
-  }).index("by_state", ["state"]),
+  })
+    .index("by_state", ["state"])
+    .index("by_workspace", ["workspaceId"]),
 };

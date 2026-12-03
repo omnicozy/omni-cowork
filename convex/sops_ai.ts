@@ -31,7 +31,7 @@ export const generate = action({
     });
     const title = args.title.trim().slice(0, 120);
     if (!title) throw new ConvexError({ code: "BAD_REQUEST", message: "Enter a title first" });
-    let text = "";
+    let text: string;
     try {
       text = (
         await createResponse({

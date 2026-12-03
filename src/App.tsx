@@ -1,6 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { DefaultProviders } from "./components/providers/default.tsx";
-import AuthCallback from "./pages/auth/Callback.tsx";
 import Index from "./pages/Index.tsx";
 import InvitePage from "./pages/invite/page.tsx";
 import HandoffClaimPage from "./pages/handoff/page.tsx";
@@ -24,7 +23,6 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Index />} />
-          <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/invite/:token" element={<InvitePage />} />
           <Route path="/handoff/:token" element={<HandoffClaimPage />} />
           <Route path="/pricing" element={<PricingPage />} />

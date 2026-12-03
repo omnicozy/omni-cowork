@@ -28,10 +28,6 @@ import {
   MEMORY_KINDS,
   MEMORY_KIND_LABELS,
   PROJECT_LIMITS,
-  PROJECT_OWNER_LABELS,
-  PROJECT_OWNER_TYPES,
-  PROJECT_STAGES,
-  PROJECT_STAGE_LABELS,
   type MemoryKind,
   type ProjectOwnerType,
   type ProjectStage,
@@ -49,13 +45,11 @@ import {
 } from "@/components/ui/alert-dialog.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { Checkbox } from "@/components/ui/checkbox.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { Label } from "@/components/ui/label.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
-import AgentAvatar from "@/components/agent-avatar.tsx";
 import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import DocumentPreviewDialog from "@/components/document-preview-dialog.tsx";
 import { ACCEPTED_DOCUMENT_EXTENSIONS, parseAndUploadDocument } from "@/lib/document-parser.ts";
@@ -202,7 +196,7 @@ function OverviewForm({
               <Textarea
                 id="settings-meeting-participants"
                 rows={2}
-                placeholder="Note who is joining (online or in-person), e.g. Om Nico, Budi (Client), Pak Andi (in room), Gaia"
+                placeholder="Note who is joining (online or in-person), e.g. Alex (Lead), Jordan (Client), Sam"
                 value={participantsNote}
                 onChange={(e) => setParticipantsNote(e.target.value)}
               />
@@ -228,7 +222,7 @@ function OverviewForm({
                   id="settings-room-owner"
                   disabled={archived}
                   maxLength={PROJECT_LIMITS.clientName}
-                  placeholder="e.g. PT Trimegah, or Internal / Marketing"
+                  placeholder="e.g. Acme Corp, or Internal / Marketing"
                   value={projectOwner}
                   onChange={(e) => setProjectOwner(e.target.value)}
                 />
@@ -240,7 +234,7 @@ function OverviewForm({
                   id="settings-room-pic"
                   disabled={archived}
                   maxLength={PROJECT_LIMITS.primaryContact}
-                  placeholder="e.g. Rosiana Handojo"
+                  placeholder="e.g. Jordan Lee"
                   value={pic}
                   onChange={(e) => setPic(e.target.value)}
                 />
@@ -1062,16 +1056,15 @@ export default function ProjectSettingsView({
                               >
                                 <RotateCcw className="size-3.5" />
                               </Button>
-                              <Button
-                                type="button"
-                                size="icon"
-                                variant="ghost"
+                              <ConfirmDeleteButton
+                                itemName={mem.text.slice(0, 60)}
+                                itemType="project memory"
+                                ariaLabel="Delete memory"
                                 className="size-7 text-muted-foreground hover:text-destructive"
-                                aria-label="Delete memory"
-                                onClick={() => void removeMemory({ memoryId: mem._id })}
+                                onConfirm={() => removeMemory({ memoryId: mem._id })}
                               >
                                 <Trash2 className="size-3.5" />
-                              </Button>
+                              </ConfirmDeleteButton>
                             </div>
                           )}
                         </div>

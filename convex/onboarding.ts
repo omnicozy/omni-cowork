@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { ensureChiefOfStaffForWorkspace } from "./agents";
 import { cleanConfig, DEFAULT_CONFIG } from "./lib/agent_config";
@@ -22,13 +22,13 @@ function isAdminRole(role: string): boolean {
 }
 
 async function loadProgressRow(
-  ctx: { db: any },
+  ctx: Pick<QueryCtx, "db">,
   workspaceId: Id<"workspaces">,
   userId: Id<"users">,
 ) {
   return await ctx.db
     .query("onboardingProgress")
-    .withIndex("by_workspace_and_user", (q: any) =>
+    .withIndex("by_workspace_and_user", (q) =>
       q.eq("workspaceId", workspaceId).eq("userId", userId),
     )
     .unique();

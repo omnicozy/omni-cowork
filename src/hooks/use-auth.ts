@@ -24,18 +24,7 @@ export function useAuth() {
     user,
     isAuthenticated,
     isLoading,
-    signin: signIn,
-    signout: signOut,
-    signinRedirect: async () => {
-      window.location.href = "/";
-    },
     signIn,
     signOut,
-    error: null as Error | null,
   };
-}
-
-export function useUser() {
-  const { user, isAuthenticated, isLoading } = useAuth();
-  return { user, isAuthenticated, isLoading };
 }

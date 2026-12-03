@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 const RESUME_STORAGE_KEY = "lounge:youtube-resume";
 
@@ -135,37 +135,42 @@ export default function LoungeYoutubePlayer({
   const hasActivatedRef = useRef(playing);
   const lastReportedTitleRef = useRef<string | null>(null);
 
-  playingRef.current = playing;
-  onTrackChangeRef.current = onTrackChange;
-  if (playing) {
-    hasActivatedRef.current = true;
-  }
+  useEffect(() => {
+    playingRef.current = playing;
+    onTrackChangeRef.current = onTrackChange;
+    if (playing) {
+      hasActivatedRef.current = true;
+    }
+  }, [playing, onTrackChange]);
 
-  const syncFromTimeline = (p: YTPlayerInstance) => {
-    const data = p.getVideoData?.();
-    const title = data?.title?.trim();
-    const author = data?.author?.trim();
-    if (title) {
-      const formatted =
-        author && !title.toLowerCase().includes(author.toLowerCase())
-          ? `${title} — ${author}`
-          : title;
-      if (lastReportedTitleRef.current !== formatted) {
-        lastReportedTitleRef.current = formatted;
-        onTrackChangeRef.current?.(formatted);
+  const syncFromTimeline = useCallback(
+    (p: YTPlayerInstance) => {
+      const data = p.getVideoData?.();
+      const title = data?.title?.trim();
+      const author = data?.author?.trim();
+      if (title) {
+        const formatted =
+          author && !title.toLowerCase().includes(author.toLowerCase())
+            ? `${title} — ${author}`
+            : title;
+        if (lastReportedTitleRef.current !== formatted) {
+          lastReportedTitleRef.current = formatted;
+          onTrackChangeRef.current?.(formatted);
+        }
       }
-    }
 
-    const seconds = p.getCurrentTime?.();
-    const index = p.getPlaylistIndex?.();
-    if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
-      writeResumeState({
-        playlistId,
-        index: typeof index === "number" && index >= 0 ? index : 0,
-        seconds,
-      });
-    }
-  };
+      const seconds = p.getCurrentTime?.();
+      const index = p.getPlaylistIndex?.();
+      if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
+        writeResumeState({
+          playlistId,
+          index: typeof index === "number" && index >= 0 ? index : 0,
+          seconds,
+        });
+      }
+    },
+    [playlistId],
+  );
 
   useEffect(() => {
     if (!playing && !hasActivatedRef.current) return;
@@ -229,7 +234,7 @@ export default function LoungeYoutubePlayer({
     return () => {
       cancelled = true;
     };
-  }, [playing, playlistId, volume]);
+  }, [playing, playlistId, volume, syncFromTimeline]);
 
   // Capture song title & playback position from the timeline every 3 seconds while playing.
   useEffect(() => {
@@ -241,7 +246,7 @@ export default function LoungeYoutubePlayer({
       }
     }, 3_000);
     return () => window.clearInterval(timer);
-  }, [playing, playlistId]);
+  }, [playing, playlistId, syncFromTimeline]);
 
   useEffect(() => {
     const player = playerRef.current;
@@ -255,7 +260,7 @@ export default function LoungeYoutubePlayer({
       syncFromTimeline(player);
       player.pauseVideo();
     }
-  }, [playing, volume]);
+  }, [playing, volume, syncFromTimeline]);
 
   useEffect(() => {
     const saveBeforeUnload = () => {
@@ -272,7 +277,7 @@ export default function LoungeYoutubePlayer({
         playerRef.current = null;
       }
     };
-  }, [playlistId]);
+  }, [playlistId, syncFromTimeline]);
 
   return (
     <div

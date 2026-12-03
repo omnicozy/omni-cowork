@@ -4,7 +4,6 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { ALL_SECTIONS } from "@/lib/company-nav.ts";
 import TopBar from "../_components/top-bar.tsx";
 import PlaybooksRulesPage from "./_components/playbooks-rules-page.tsx";
-import RuleList from "./_components/rule-list.tsx";
 import KnowledgePage from "./_components/knowledge/knowledge-page.tsx";
 import GovernancePage from "./_components/governance/governance-page.tsx";
 import MembersPage from "./_components/members-page.tsx";
@@ -21,7 +20,6 @@ export default function CompanySectionPage({ slug }: { slug: string }) {
   if (slug === "settings") return <WorkspaceSettingsPage />;
   if (slug === "billing") return <BillingPage />;
   if (slug === "sops") return <PlaybooksRulesPage />;
-  if (slug === "rules") return <RuleList />;
   const SectionIcon = section.icon ?? Hourglass;
   return (
     <div className="flex h-full flex-col">

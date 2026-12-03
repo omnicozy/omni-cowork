@@ -5,6 +5,7 @@ import { CheckCircle2, Link2, Plug, Unplug } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
   Dialog,
@@ -187,15 +188,19 @@ export default function WorkspaceConnectionsCard({
           {isAdmin && (
             <div className="flex items-center gap-2">
               {googleConn ? (
-                <Button
-                  type="button"
+                <ConfirmDeleteButton
                   size="sm"
                   variant="outline"
-                  onClick={() => void handleDisconnect("google", "Google")}
+                  title="Disconnect Google?"
+                  description="Agents using this company Google account will lose access until reconnected."
+                  confirmLabel="Disconnect"
+                  ariaLabel="Disconnect Google"
+                  className="cursor-pointer text-foreground hover:text-destructive"
+                  onConfirm={() => handleDisconnect("google", "Google")}
                 >
                   <Unplug className="size-3.5" />
                   Disconnect
-                </Button>
+                </ConfirmDeleteButton>
               ) : (
                 <Button
                   type="button"
@@ -234,14 +239,18 @@ export default function WorkspaceConnectionsCard({
               {isAdmin && (
                 <div className="flex items-center gap-2">
                   {conn && (
-                    <Button
-                      type="button"
+                    <ConfirmDeleteButton
                       size="sm"
                       variant="ghost"
-                      onClick={() => void handleDisconnect(prov.id, prov.name)}
+                      title={`Disconnect ${prov.name}?`}
+                      description={`This removes the saved ${prov.name} API key for this workspace.`}
+                      confirmLabel="Disconnect"
+                      ariaLabel={`Disconnect ${prov.name}`}
+                      className="cursor-pointer text-muted-foreground hover:text-destructive"
+                      onConfirm={() => handleDisconnect(prov.id, prov.name)}
                     >
                       Disconnect
-                    </Button>
+                    </ConfirmDeleteButton>
                   )}
                   <Button
                     type="button"

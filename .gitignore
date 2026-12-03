@@ -31,6 +31,3 @@ tsconfig.tsbuildinfo
 .env*
 .whatsapp-sessions/
 
-# Original Hercules migration backups
-_hercules_backup/
-

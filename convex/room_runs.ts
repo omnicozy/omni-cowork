@@ -480,7 +480,7 @@ export const run = internalAction({
               return `Navigated user to ${nav.page} and opened Chief of Staff side panel to continue the tour.`;
             }
             if (name === "browser_open") {
-              let parsed: { url?: string } = {};
+              let parsed: { url?: string };
               try {
                 parsed = JSON.parse(rawArguments) as { url?: string };
               } catch {
@@ -501,7 +501,7 @@ export const run = internalAction({
               return formatSnapshotForAgent(snap);
             }
             if (name === "browser_act") {
-              let parsed: Record<string, unknown> = {};
+              let parsed: Record<string, unknown>;
               try {
                 parsed = JSON.parse(rawArguments) as Record<string, unknown>;
               } catch {
@@ -514,7 +514,7 @@ export const run = internalAction({
               return formatSnapshotForAgent(snap);
             }
             if (name === "edit_active_build") {
-              let parsed: Record<string, unknown> = {};
+              let parsed: Record<string, unknown>;
               try {
                 parsed = JSON.parse(rawArguments) as Record<string, unknown>;
               } catch {
@@ -563,7 +563,7 @@ export const run = internalAction({
               return `Applied live draft update to Personality (${Object.keys(patch).join(", ")}). Not saved or published.`;
             }
             if (name === "push_to_center_pane") {
-              let parsed: { title?: unknown; content?: unknown } = {};
+              let parsed: { title?: unknown; content?: unknown };
               try {
                 parsed = JSON.parse(rawArguments) as { title?: unknown; content?: unknown };
               } catch {
@@ -584,7 +584,7 @@ export const run = internalAction({
               return "Pushed directly into the user's center pane.";
             }
             if (name === "present_on_board") {
-              let parsed: { title?: string; kind?: string; content?: string } = {};
+              let parsed: { title?: string; kind?: string; content?: string };
               try {
                 parsed = JSON.parse(rawArguments) as { title?: string; kind?: string; content?: string };
               } catch {

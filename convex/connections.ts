@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { requireAdminRole, requireMember } from "./lib/auth";
+import { isBlockedNetworkHost, validateAppRedirectUrl } from "./lib/validation";
 
 export const CONNECTION_PROVIDERS = ["google", "growth_crm", "notion", "trello", "github"] as const;
 export type ConnectionProvider = (typeof CONNECTION_PROVIDERS)[number];
@@ -32,6 +33,12 @@ function cleanBaseUrl(raw: string | undefined): string | undefined {
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new ConvexError({ code: "BAD_REQUEST", message: "Only http/https URLs are supported." });
+  }
+  if (isBlockedNetworkHost(parsed.hostname)) {
+    throw new ConvexError({
+      code: "BAD_REQUEST",
+      message: "Local or private network URLs are not allowed.",
+    });
   }
   return parsed.origin;
 }
@@ -120,7 +127,7 @@ export const saveApiKeyConnection = mutation({
     const existing = await findConnectionRow(ctx, args.workspaceId, provider, args.agentId);
 
     if (existing) {
-      await ctx.db.patch(existing._id, {
+      await ctx.db.patch("workspaceConnections", existing._id, {
         status: "connected",
         accountLabel: label,
         baseUrl,
@@ -159,7 +166,7 @@ export const disconnect = mutation({
     const provider = validateProvider(args.provider);
     const existing = await findConnectionRow(ctx, args.workspaceId, provider, args.agentId);
     if (existing) {
-      await ctx.db.delete(existing._id);
+      await ctx.db.delete("workspaceConnections", existing._id);
     }
     return { ok: true };
   },
@@ -185,9 +192,7 @@ export const createGoogleAuthUrl = mutation({
     }
 
     const state = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
-    const safeRedirect = args.redirectAfter.startsWith("http")
-      ? args.redirectAfter
-      : "http://localhost:5173";
+    const safeRedirect = validateAppRedirectUrl(args.redirectAfter);
 
     await ctx.db.insert("oauthStates", {
       state,
@@ -239,7 +244,7 @@ export const consumeOAuthStateInternal = internalMutation({
       .withIndex("by_state", (q) => q.eq("state", args.state))
       .unique();
     if (!row) return null;
-    await ctx.db.delete(row._id);
+    await ctx.db.delete("oauthStates", row._id);
     if (row.expiresAt < Date.now()) return null;
     return row;
   },
@@ -261,7 +266,7 @@ export const upsertOAuthConnectionInternal = internalMutation({
     const existing = await findConnectionRow(ctx, args.workspaceId, args.provider, args.agentId);
     const now = Date.now();
     if (existing) {
-      await ctx.db.patch(existing._id, {
+      await ctx.db.patch("workspaceConnections", existing._id, {
         status: "connected",
         accountLabel: args.accountLabel,
         accessToken: args.accessToken,
@@ -296,7 +301,7 @@ export const updateAccessTokenInternal = internalMutation({
     expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
-    await ctx.db.patch(args.connectionId, {
+    await ctx.db.patch("workspaceConnections", args.connectionId, {
       accessToken: args.accessToken,
       expiresAt: args.expiresAt,
       status: "connected",

@@ -134,11 +134,11 @@ async function insertOrderRecord(
   const settings = await getPlatformSettingsOrDefault(ctx);
   const now = new Date().toISOString();
 
-  let amountCents = 0;
+  let amountCents: number;
   let creditsAmount: number | undefined;
   let planSlug = args.planSlug;
   let interval = args.interval;
-  let description = "";
+  let description: string;
 
   if (args.kind === "plan") {
     if (!planSlug) {

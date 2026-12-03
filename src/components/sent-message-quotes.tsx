@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Quote } from "lucide-react";
-import type { ParsedQuotedSnippet } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
+import type { ParsedQuotedSnippet } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 import { cn } from "@/lib/utils.ts";
 
 export default function SentMessageQuotes({

@@ -97,7 +97,7 @@ export function SidePanelAuth() {
               id="sp-email"
               type="email"
               required
-              placeholder="admin@polarisconsulting.co.id"
+              placeholder="you@company.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={submitting}

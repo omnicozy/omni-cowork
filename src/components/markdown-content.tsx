@@ -132,7 +132,7 @@ function renderInline(text: string, highlightNames?: string[]): React.ReactNode[
 
   if (lastIndex < text.length) {
     nodes.push(
-      <React.Fragment key={key++}>
+      <React.Fragment key={key}>
         {renderMentions(text.slice(lastIndex), highlightNames)}
       </React.Fragment>,
     );

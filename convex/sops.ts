@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { internalQuery, mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { requireMember } from "./lib/auth";
+import { requireEditorRole, requireMember } from "./lib/auth";
 import { COMPANY_CONTEXT_LIMITS } from "./lib/company_context";
 import { cleanText } from "./lib/validation";
 import { sopStatus, sopVisibility } from "./schema/sops";
@@ -37,7 +37,7 @@ function cleanFields(args: {
 async function requireSop(ctx: MutationCtx, id: Id<"sops">): Promise<Doc<"sops">> {
   const sop = await ctx.db.get("sops", id);
   if (!sop) throw new ConvexError({ code: "NOT_FOUND", message: "SOP not found" });
-  await requireMember(ctx, sop.workspaceId);
+  await requireEditorRole(ctx, sop.workspaceId);
   return sop;
 }
 
@@ -56,7 +56,7 @@ export const list = query({
 export const create = mutation({
   args: { workspaceId: v.id("workspaces"), ...sopFields },
   handler: async (ctx, args): Promise<Id<"sops">> => {
-    await requireMember(ctx, args.workspaceId);
+    await requireEditorRole(ctx, args.workspaceId);
     return await ctx.db.insert("sops", { workspaceId: args.workspaceId, ...cleanFields(args) });
   },
 });

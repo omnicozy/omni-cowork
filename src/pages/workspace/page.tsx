@@ -139,7 +139,7 @@ export default function WorkspaceHome() {
                           Hire your first specialist (or start solo with your {cosName})
                         </h2>
                         <p className="pt-1 text-sm text-muted-foreground">
-                          Work directly with your {cosName} anytime, or populate a ready-to-edit starter pack of 3 specialist agents, SOPs, rules, and company values.
+                          Work directly with your {cosName} anytime, or populate a ready-to-edit starter pack of 3 specialist agents, SOPs, and company rules.
                         </p>
                       </div>
                       <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-3">

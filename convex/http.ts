@@ -27,6 +27,7 @@ http.route({
   handler: httpAction(async (ctx, req) => {
     if (!isAuthorizedGateway(req)) return json({ error: "Unauthorized" }, 401);
     const body = (await req.json()) as {
+      channelId?: string;
       agentId?: string;
       status?: "disconnected" | "qr_ready" | "connected" | "error";
       phoneNumber?: string;
@@ -34,9 +35,12 @@ http.route({
       qrDataUrl?: string;
       lastError?: string;
     };
-    if (!body.agentId || !body.status) return json({ error: "Missing fields" }, 400);
+    if ((!body.channelId && !body.agentId) || !body.status) {
+      return json({ error: "Missing fields" }, 400);
+    }
     await ctx.runMutation(internal.channels.syncGatewayStatus, {
-      agentId: body.agentId as Id<"agents">,
+      ...(body.channelId ? { channelId: body.channelId as Id<"whatsappChannels"> } : {}),
+      ...(body.agentId ? { agentId: body.agentId as Id<"agents"> } : {}),
       status: body.status,
       phoneNumber: body.phoneNumber,
       displayName: body.displayName,
@@ -53,17 +57,19 @@ http.route({
   handler: httpAction(async (ctx, req) => {
     if (!isAuthorizedGateway(req)) return json({ error: "Unauthorized" }, 401);
     const body = (await req.json()) as {
+      channelId?: string;
       agentId?: string;
       remoteJid?: string;
       isGroup?: boolean;
       senderName?: string;
       text?: string;
     };
-    if (!body.agentId || !body.remoteJid || !body.text) {
+    if ((!body.channelId && !body.agentId) || !body.remoteJid || !body.text) {
       return json({ error: "Missing fields" }, 400);
     }
     const result = await ctx.runAction(internal.channels.handleInboundMessage, {
-      agentId: body.agentId as Id<"agents">,
+      ...(body.channelId ? { channelId: body.channelId as Id<"whatsappChannels"> } : {}),
+      ...(body.agentId ? { agentId: body.agentId as Id<"agents"> } : {}),
       remoteJid: body.remoteJid,
       isGroup: Boolean(body.isGroup),
       senderName: body.senderName,

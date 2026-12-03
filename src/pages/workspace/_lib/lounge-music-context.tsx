@@ -1,6 +1,4 @@
 import {
-  createContext,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -8,19 +6,13 @@ import {
 } from "react";
 import { useLocation } from "react-router-dom";
 import LoungeYoutubePlayer from "../lounge/_components/lounge-youtube-player.tsx";
+import {
+  LoungeMusicContext,
+  type LoungeMusicContextValue,
+} from "./use-lounge-music.ts";
 
 const LOUNGE_PLAYLIST_ID = "PLKil_dFG_87Sqm1tGYQ0gmOZOdDSYbgSw";
 const KEEP_PLAYING_KEY = "lounge:keep-playing";
-
-type LoungeMusicContextValue = {
-  lofiOn: boolean;
-  setLofiOn: (next: boolean | ((prev: boolean) => boolean)) => void;
-  keepPlaying: boolean;
-  setKeepPlaying: (next: boolean | ((prev: boolean) => boolean)) => void;
-  trackTitle: string | null;
-};
-
-const LoungeMusicContext = createContext<LoungeMusicContextValue | null>(null);
 
 export function LoungeMusicProvider({
   children,
@@ -79,12 +71,4 @@ export function LoungeMusicProvider({
       />
     </LoungeMusicContext.Provider>
   );
-}
-
-export function useLoungeMusic(): LoungeMusicContextValue {
-  const ctx = useContext(LoungeMusicContext);
-  if (!ctx) {
-    throw new Error("useLoungeMusic must be used inside LoungeMusicProvider");
-  }
-  return ctx;
 }

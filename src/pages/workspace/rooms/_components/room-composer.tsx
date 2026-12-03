@@ -20,7 +20,7 @@ import {
 import {
   formatQuotesForMessage,
   useOptionalWorkspaceEditorBridge,
-} from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
+} from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 
 type Participant = { _id: string; name: string; color: string; systemRole?: string | null };
 

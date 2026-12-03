@@ -7,7 +7,7 @@ import {
 } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { requireMember } from "./lib/auth";
+import { requireEditorRole, requireMember } from "./lib/auth";
 import { createResponse, MODEL_IDS } from "./lib/gateway";
 import { memoryKind } from "./schema/knowledge";
 
@@ -72,7 +72,7 @@ export const getKnowledgeGraph = query({
         .take(30),
       ctx.db
         .query("agentMemories")
-        .filter((q) => q.eq(q.field("workspaceId"), args.workspaceId))
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
         .take(40),
       ctx.db.query("contactProfiles").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(30),
     ]);
@@ -259,8 +259,27 @@ export const supersedeOrDeleteNode = mutation({
     mode: v.union(v.literal("supersede"), v.literal("delete")),
   },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { user } = await requireMember(ctx, args.workspaceId);
     const now = new Date().toISOString();
+
+    if (args.rawTable === "userMemories") {
+      const doc = await ctx.db.get("userMemories", args.rawId as Id<"userMemories">);
+      if (!doc || doc.workspaceId !== args.workspaceId) throw new ConvexError({ code: "NOT_FOUND", message: "Memory not found" });
+      if (doc.userId !== user._id) {
+        throw new ConvexError({
+          code: "FORBIDDEN",
+          message: "You can only modify your own personal memories.",
+        });
+      }
+      if (args.mode === "supersede") {
+        await ctx.db.patch("userMemories", doc._id, { supersededAt: now, updatedAt: now });
+      } else {
+        await ctx.db.delete("userMemories", doc._id);
+      }
+      return null;
+    }
+
+    await requireEditorRole(ctx, args.workspaceId);
 
     if (args.rawTable === "companyMemories") {
       const doc = await ctx.db.get("companyMemories", args.rawId as Id<"companyMemories">);
@@ -273,14 +292,6 @@ export const supersedeOrDeleteNode = mutation({
         await ctx.db.patch("projectMemories", doc._id, { supersededAt: now, updatedAt: now });
       } else {
         await ctx.db.delete("projectMemories", doc._id);
-      }
-    } else if (args.rawTable === "userMemories") {
-      const doc = await ctx.db.get("userMemories", args.rawId as Id<"userMemories">);
-      if (!doc || doc.workspaceId !== args.workspaceId) throw new ConvexError({ code: "NOT_FOUND", message: "Memory not found" });
-      if (args.mode === "supersede") {
-        await ctx.db.patch("userMemories", doc._id, { supersededAt: now, updatedAt: now });
-      } else {
-        await ctx.db.delete("userMemories", doc._id);
       }
     } else if (args.rawTable === "agentMemories") {
       const doc = await ctx.db.get("agentMemories", args.rawId as Id<"agentMemories">);

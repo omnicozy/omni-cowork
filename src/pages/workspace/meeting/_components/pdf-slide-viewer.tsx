@@ -16,13 +16,18 @@ export default function PdfSlideViewer({
   const [pageNum, setPageNum] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [prevDataUrl, setPrevDataUrl] = useState(dataUrl);
   const pdfDocRef = useRef<{ numPages: number; getPage: (n: number) => Promise<unknown> } | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
+  if (dataUrl !== prevDataUrl) {
+    setPrevDataUrl(dataUrl);
     setLoading(true);
     setError(null);
     setPageNum(1);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
 
     (async () => {
       try {

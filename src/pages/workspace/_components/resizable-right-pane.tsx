@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils.ts";
 import {
   clampRightPaneWidth,
@@ -24,7 +24,17 @@ export default function ResizableRightPane({
   const startWidthRef = useRef(DEFAULT_RIGHT_PANE_WIDTH);
 
   const width = rightPane?.width ?? fallbackWidth;
-  const setWidth = rightPane?.setWidth ?? ((n: number) => setFallbackWidth(clampRightPaneWidth(n)));
+  const setRightPaneWidth = rightPane?.setWidth;
+  const setWidth = useCallback(
+    (n: number) => {
+      if (setRightPaneWidth) {
+        setRightPaneWidth(n);
+      } else {
+        setFallbackWidth(clampRightPaneWidth(n));
+      }
+    },
+    [setRightPaneWidth],
+  );
   const resetWidth = rightPane?.resetWidth ?? (() => setFallbackWidth(DEFAULT_RIGHT_PANE_WIDTH));
 
   useEffect(() => {

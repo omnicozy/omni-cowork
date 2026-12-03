@@ -103,4 +103,102 @@ describe("draft and publish", () => {
       { id: "g1", name: "No promises", rule: "Stay factual.", enabled: true },
     ]);
   });
+
+  it("blocks viewers from removing agents and cascades channel & memory cleanup on delete", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({ subject: "own", tokenIdentifier: "test|own" });
+    const viewer = t.withIdentity({ subject: "vw", tokenIdentifier: "test|vw" });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    const viewerId = await viewer.mutation(api.users.updateCurrentUser, {});
+
+    const workspaceId = await owner.mutation(api.workspaces.create, { name: "CascadeCo" });
+    const agentId = await owner.mutation(api.agents.create, {
+      workspaceId,
+      name: "Temp Specialist",
+      description: "",
+    });
+
+    const { dedicatedChannelId, workspaceChannelId } = await t.run(async (ctx) => {
+      await ctx.db.insert("workspaceMembers", { workspaceId, userId: viewerId, role: "viewer" });
+      await ctx.db.insert("agentMemories", {
+        workspaceId,
+        agentId,
+        text: "Agent-specific fact",
+      });
+      const dedId = await ctx.db.insert("whatsappChannels", {
+        workspaceId,
+        agentId,
+        scope: "agent",
+        label: "Temp Direct",
+        status: "disconnected",
+        autoReplyEnabled: true,
+        ignoreGroups: true,
+        dailyLimitEnabled: false,
+        dailyLimitCount: 100,
+        dailySentCount: 0,
+        scheduleEnabled: false,
+        activeDays: [1, 2, 3, 4, 5],
+        startHour: 9,
+        endHour: 18,
+        timezoneOffsetMinutes: 0,
+        updatedAt: new Date().toISOString(),
+      });
+      const wsChId = await ctx.db.insert("whatsappChannels", {
+        workspaceId,
+        scope: "workspace",
+        label: "Company Main",
+        routingMode: "team",
+        defaultAgentId: agentId,
+        allowedAgentIds: [agentId],
+        status: "disconnected",
+        autoReplyEnabled: true,
+        ignoreGroups: true,
+        dailyLimitEnabled: false,
+        dailyLimitCount: 100,
+        dailySentCount: 0,
+        scheduleEnabled: false,
+        activeDays: [1, 2, 3, 4, 5],
+        startHour: 9,
+        endHour: 18,
+        timezoneOffsetMinutes: 0,
+        updatedAt: new Date().toISOString(),
+      });
+      await ctx.db.insert("agentChannelOverrides", {
+        workspaceId,
+        channelId: wsChId,
+        agentId,
+        scheduleEnabled: false,
+        activeDays: [1, 2, 3, 4, 5],
+        startHour: 9,
+        endHour: 18,
+        dailyLimitEnabled: false,
+        dailyLimitCount: 50,
+        dailySentCount: 0,
+        updatedAt: new Date().toISOString(),
+      });
+      return { dedicatedChannelId: dedId, workspaceChannelId: wsChId };
+    });
+
+    await expect(viewer.mutation(api.agents.remove, { agentId })).rejects.toThrow();
+
+    await owner.mutation(api.agents.remove, { agentId });
+
+    await t.run(async (ctx) => {
+      const mems = await ctx.db
+        .query("agentMemories")
+        .withIndex("by_agent", (q) => q.eq("agentId", agentId))
+        .collect();
+      const overrides = await ctx.db
+        .query("agentChannelOverrides")
+        .withIndex("by_agent", (q) => q.eq("agentId", agentId))
+        .collect();
+      const dedicated = await ctx.db.get("whatsappChannels", dedicatedChannelId);
+      const wsChannel = await ctx.db.get("whatsappChannels", workspaceChannelId);
+      expect(mems).toHaveLength(0);
+      expect(overrides).toHaveLength(0);
+      expect(dedicated).toBeNull();
+      expect(wsChannel?.defaultAgentId).toBeUndefined();
+      expect(wsChannel?.allowedAgentIds).toEqual([]);
+    });
+  });
 });

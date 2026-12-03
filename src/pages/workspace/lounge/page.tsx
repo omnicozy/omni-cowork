@@ -23,7 +23,7 @@ import {
 } from "@/lib/lounge-locale.ts";
 import TopBar from "../_components/top-bar.tsx";
 import ResizableRightPane from "../_components/resizable-right-pane.tsx";
-import { useLoungeMusic } from "../_lib/lounge-music-context.tsx";
+import { useLoungeMusic } from "../_lib/use-lounge-music.ts";
 import type { RoomComposerPayload } from "../rooms/_components/room-composer.tsx";
 import LoungeBarStage, { type LoungeMenuItem } from "./_components/lounge-bar-stage.tsx";
 import LoungeChatPanel from "./_components/lounge-chat-panel.tsx";
@@ -153,6 +153,7 @@ export default function LoungePage() {
     participants.length,
     latestMessageId,
     idleAgentStreak,
+    activeLoungeLocale,
     sparkAmbientChitChat,
   ]);
 

@@ -213,5 +213,7 @@ export const roomTables = {
     fileMimeType: v.optional(v.string()),
     annotationsJson: v.optional(v.string()),
     createdAt: v.number(),
-  }).index("by_canvas_item", ["canvasItemId"]),
+  })
+    .index("by_canvas_item", ["canvasItemId"])
+    .index("by_room", ["roomId"]),
 };

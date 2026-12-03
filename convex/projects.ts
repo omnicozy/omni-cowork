@@ -3,7 +3,7 @@ import { action, internalMutation, internalQuery, mutation, query } from "./_gen
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
-import { requireMember, requireRoomAccess } from "./lib/auth";
+import { requireEditorRole, requireMember, requireRoomAccess } from "./lib/auth";
 import { assertWithinLimit } from "./lib/billing";
 import { isChiefOfStaff } from "./lib/chief_of_staff";
 import { KNOWLEDGE_LIMITS, chunkText, formatPassages, summarizeText } from "./lib/knowledge";
@@ -87,6 +87,7 @@ export const addDoc = mutation({
   },
   handler: async (ctx, args): Promise<Id<"projectDocs">> => {
     const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     assertNotArchived(room);
     const title = cleanText(args.title, "Document title", { min: 1, max: PROJECT_LIMITS.docTitle });
     const body = cleanText(args.body, "Document content", { min: 1, max: PROJECT_LIMITS.docBody });
@@ -149,6 +150,7 @@ export const removeDoc = mutation({
     const doc = await ctx.db.get("projectDocs", args.docId);
     if (!doc) throw new ConvexError({ code: "NOT_FOUND", message: "Document not found" });
     const { room } = await requireRoomAccess(ctx, doc.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     assertNotArchived(room);
     const chunks = await ctx.db
       .query("projectDocChunks")
@@ -184,6 +186,7 @@ export const addMemory = mutation({
   },
   handler: async (ctx, args): Promise<Id<"projectMemories">> => {
     const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     assertNotArchived(room);
     const text = cleanText(args.text, "Memory note", { min: 1, max: PROJECT_LIMITS.memoryText })
       .replace(/\s+/g, " ");
@@ -233,6 +236,7 @@ export const removeMemory = mutation({
     const memory = await ctx.db.get("projectMemories", args.memoryId);
     if (!memory) throw new ConvexError({ code: "NOT_FOUND", message: "Memory not found" });
     const { room } = await requireRoomAccess(ctx, memory.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     assertNotArchived(room);
     await ctx.db.delete("projectMemories", memory._id);
     return null;
@@ -243,6 +247,7 @@ export const clearMemories = mutation({
   args: { roomId: v.id("rooms") },
   handler: async (ctx, args) => {
     const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     assertNotArchived(room);
     const items = await ctx.db
       .query("projectMemories")
@@ -393,7 +398,8 @@ export const deleteThread = mutation({
   handler: async (ctx, args) => {
     const thread = await ctx.db.get("projectThreads", args.threadId);
     if (!thread) throw new ConvexError({ code: "NOT_FOUND", message: "Chat thread not found" });
-    await requireRoomAccess(ctx, thread.roomId);
+    const { room } = await requireRoomAccess(ctx, thread.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     const messages = await ctx.db
       .query("roomMessages")
       .withIndex("by_room_and_thread", (q) =>
@@ -428,6 +434,7 @@ export const createCanvasItem = mutation({
   },
   handler: async (ctx, args): Promise<Id<"projectCanvasItems">> => {
     const { room } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     assertNotArchived(room);
     const existing = await ctx.db
       .query("projectCanvasItems")
@@ -469,6 +476,7 @@ export const updateCanvasItem = mutation({
     const item = await ctx.db.get("projectCanvasItems", args.itemId);
     if (!item) throw new ConvexError({ code: "NOT_FOUND", message: "Canvas tab not found" });
     const { room } = await requireRoomAccess(ctx, item.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     assertNotArchived(room);
 
     const patch: {
@@ -589,7 +597,8 @@ export const removeCanvasItem = mutation({
   handler: async (ctx, args) => {
     const item = await ctx.db.get("projectCanvasItems", args.itemId);
     if (!item) throw new ConvexError({ code: "NOT_FOUND", message: "Canvas tab not found" });
-    await requireRoomAccess(ctx, item.roomId);
+    const { room } = await requireRoomAccess(ctx, item.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     await ctx.db.delete("projectCanvasItems", item._id);
     return null;
   },
@@ -601,6 +610,7 @@ export const undoCanvasUpdate = mutation({
     const item = await ctx.db.get("projectCanvasItems", args.itemId);
     if (!item) throw new ConvexError({ code: "NOT_FOUND", message: "Canvas tab not found" });
     const { room } = await requireRoomAccess(ctx, item.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     assertNotArchived(room);
     if (item.previousContent === undefined) {
       return null;
@@ -870,6 +880,21 @@ export const assertMemberForWeb = internalQuery({
   },
 });
 
+export const assertEditorForRoomAction = internalQuery({
+  args: { roomId: v.id("rooms"), userId: v.id("users") },
+  handler: async (ctx, args): Promise<boolean> => {
+    const room = await ctx.db.get("rooms", args.roomId);
+    if (!room) return false;
+    const membership = await ctx.db
+      .query("workspaceMembers")
+      .withIndex("by_workspace_and_user", (q) =>
+        q.eq("workspaceId", room.workspaceId).eq("userId", args.userId),
+      )
+      .unique();
+    return Boolean(membership && membership.role !== "viewer");
+  },
+});
+
 export const searchWeb = action({
   args: { roomId: v.id("rooms"), query: v.string() },
   handler: async (
@@ -946,6 +971,7 @@ export const requestPromotionToCompany = mutation({
   },
   handler: async (ctx, args): Promise<Id<"companyPromotionRequests">> => {
     const { room, user } = await requireRoomAccess(ctx, args.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
     if (room.ownerType !== "internal") {
       throw new ConvexError({
         code: "BAD_REQUEST",
@@ -1248,50 +1274,5 @@ export const startOrRevisitBrief = mutation({
       briefThreadId,
       isRevisit,
     };
-  },
-});
-
-export const seedDummyPromotion = internalMutation({
-  args: { workspaceId: v.id("workspaces") },
-  handler: async (ctx, args) => {
-    const rooms = await ctx.db
-      .query("rooms")
-      .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
-      .take(20);
-    const room = rooms.find((r) => r.ownerType === "internal") ?? rooms[0];
-    if (!room) throw new ConvexError({ code: "NOT_FOUND", message: "No project suite found" });
-
-    const members = await ctx.db
-      .query("workspaceMembers")
-      .withIndex("by_workspace_and_user", (q) => q.eq("workspaceId", args.workspaceId))
-      .take(5);
-    const member = members[0];
-    const user = member ? await ctx.db.get("users", member.userId) : null;
-    if (!user) throw new ConvexError({ code: "NOT_FOUND", message: "No workspace member found" });
-
-    const text = "Standard client kickoff calls run 45 minutes and require a written agenda 24 hours prior.";
-    const now = new Date().toISOString();
-    const memoryId = await ctx.db.insert("projectMemories", {
-      roomId: room._id,
-      workspaceId: args.workspaceId,
-      text,
-      kind: "decision",
-      updatedAt: now,
-    });
-    const reqId = await ctx.db.insert("companyPromotionRequests", {
-      workspaceId: args.workspaceId,
-      roomId: room._id,
-      roomName: room.name,
-      kind: "memory",
-      sourceId: memoryId,
-      title: text,
-      content: text,
-      memoryKind: "decision",
-      requestedBy: user._id,
-      requestedByName: user.name?.trim() || user.email || "Nico R",
-      status: "pending",
-      createdAt: now,
-    });
-    return { reqId, roomName: room.name, text };
   },
 });

@@ -14,7 +14,7 @@ export function detectComputerLoungeLocale(): {
     return { locale: "id-ID", isJaksel: true, label: "Jaksel (ID)" };
   }
   const navLang = (navigator.language || "en-US").trim();
-  let tz = "";
+  let tz: string;
   try {
     tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
   } catch {

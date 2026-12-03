@@ -211,12 +211,11 @@ function SidePanelWorkspace() {
   const { signOut } = useAuthActions();
   const workspaces = useQuery(api.workspaces.listMine);
 
-  const [workspaceId, setWorkspaceId] = useState<Id<"workspaces"> | null>(null);
+  const [selectedWorkspaceId, setWorkspaceId] = useState<Id<"workspaces"> | null>(null);
   const [pickingCompany, setPickingCompany] = useState(false);
-  const [mode, setMode] = useState<ChatMode>("agent");
-  const [modeInitialized, setModeInitialized] = useState(false);
-  const [agentId, setAgentId] = useState<Id<"agents"> | null>(null);
-  const [roomId, setRoomId] = useState<Id<"rooms"> | null>(null);
+  const [selectedMode, setMode] = useState<ChatMode | null>(null);
+  const [selectedAgentId, setAgentId] = useState<Id<"agents"> | null>(null);
+  const [selectedRoomId, setRoomId] = useState<Id<"rooms"> | null>(null);
   const [threadId, setThreadId] = useState<Id<"projectThreads"> | undefined>(undefined);
   const [sessionId, setSessionId] = useState<Id<"testSessions"> | undefined>(undefined);
   const [showHistory, setShowHistory] = useState(false);
@@ -250,13 +249,10 @@ function SidePanelWorkspace() {
   const feedEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Default to first workspace
-  useEffect(() => {
-    if (!workspaces || workspaces.length === 0) return;
-    if (!workspaceId || !workspaces.some((w) => w._id === workspaceId)) {
-      setWorkspaceId(workspaces[0]._id);
-    }
-  }, [workspaces, workspaceId]);
+  const workspaceId =
+    selectedWorkspaceId && workspaces?.some((w) => w._id === selectedWorkspaceId)
+      ? selectedWorkspaceId
+      : workspaces?.[0]?._id ?? null;
 
   const agents = useQuery(api.agents.list, workspaceId ? { workspaceId } : "skip");
   const rooms = useQuery(api.rooms.list, workspaceId ? { workspaceId } : "skip");
@@ -267,40 +263,22 @@ function SidePanelWorkspace() {
     [rooms],
   );
 
-  // Default to Agent mode when enabled agents exist, otherwise fall back to Project mode
-  useEffect(() => {
-    if (modeInitialized || agents === undefined) return;
-    if (enabledAgents.length > 0) {
-      setMode("agent");
-    } else if (activeProjects.length > 0) {
-      setMode("project");
-    }
-    setModeInitialized(true);
-  }, [agents, enabledAgents.length, activeProjects.length, modeInitialized]);
+  const mode: ChatMode =
+    selectedMode ?? (enabledAgents.length === 0 && activeProjects.length > 0 ? "project" : "agent");
 
-  // Default to Chief of Staff (or first enabled agent) when no specific agent is chosen
-  useEffect(() => {
-    if (enabledAgents.length === 0) {
-      setAgentId(null);
-      return;
-    }
-    if (!agentId || !enabledAgents.some((a) => a._id === agentId)) {
-      const cos = enabledAgents.find((a) => a.systemRole === "chief_of_staff");
-      setAgentId((cos ?? enabledAgents[0])._id);
-      setSessionId(undefined);
-    }
-  }, [enabledAgents, agentId]);
+  const agentId =
+    enabledAgents.length === 0
+      ? null
+      : selectedAgentId && enabledAgents.some((a) => a._id === selectedAgentId)
+        ? selectedAgentId
+        : (enabledAgents.find((a) => a.systemRole === "chief_of_staff") ?? enabledAgents[0])._id;
 
-  // Default to first active project
-  useEffect(() => {
-    if (activeProjects.length === 0) {
-      setRoomId(null);
-      return;
-    }
-    if (!roomId || !activeProjects.some((r) => r._id === roomId)) {
-      setRoomId(activeProjects[0]._id);
-    }
-  }, [activeProjects, roomId]);
+  const roomId =
+    activeProjects.length === 0
+      ? null
+      : selectedRoomId && activeProjects.some((r) => r._id === selectedRoomId)
+        ? selectedRoomId
+        : activeProjects[0]._id;
 
   const activeAgent = useQuery(
     api.agents.get,
@@ -356,13 +334,29 @@ function SidePanelWorkspace() {
   }, []);
 
   useEffect(() => {
-    void refreshActiveTab();
+    let cancelled = false;
+    void (async () => {
+      const meta = await getActiveTabMeta();
+      if (cancelled) return;
+      setActiveTab(meta);
+      if (meta && !meta.restricted) {
+        const extracted = await extractPageContext();
+        if (!cancelled) {
+          setSelectionPreview(extracted.pageContext?.selection ?? "");
+        }
+      } else {
+        setSelectionPreview("");
+      }
+    })();
     const unsub = subscribeToTabChanges((tab) => {
       setActiveTab(tab);
       setSelectionPreview("");
     });
-    return unsub;
-  }, [refreshActiveTab]);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, []);
 
   // Auto-scroll chat feed
   const messageCount = mode === "agent" ? (agentMessages?.length ?? 0) : (projectMessages?.length ?? 0);
@@ -511,18 +505,21 @@ function SidePanelWorkspace() {
     }
   };
 
-  const allowedTabIds = useMemo(
-    () => [
-      ...(typeof activeTab?.id === "number" ? [activeTab.id] : []),
-      ...pinnedTabs.map((t) => t.id),
-    ],
-    [activeTab?.id, pinnedTabs],
-  );
+  const getTabAllowlist = (tab: ActiveTabMeta | null, extra: PinnedTabInfo[]): number[] => [
+    ...(typeof tab?.id === "number" ? [tab.id] : []),
+    ...extra.map((t) => t.id),
+  ];
+
+  const allowedTabIds = getTabAllowlist(activeTab, pinnedTabs);
 
   const buildFullPageContext = useCallback(
     async (opts?: { withScreenshot?: boolean }): Promise<CapturedPageContext | undefined> => {
       if (!seePage) return undefined;
-      const extracted = await extractPageContext(undefined, allowedTabIds);
+      const tabAllowlist = [
+        ...(typeof activeTab?.id === "number" ? [activeTab.id] : []),
+        ...pinnedTabs.map((t) => t.id),
+      ];
+      const extracted = await extractPageContext(undefined, tabAllowlist);
       if (!extracted.ok || !extracted.pageContext) return undefined;
       const pageCtx: CapturedPageContext = { ...extracted.pageContext, canAct };
       if (opts?.withScreenshot) {
@@ -535,7 +532,7 @@ function SidePanelWorkspace() {
         const extraTabs: PinnedTabContext[] = [];
         for (const pt of pinnedTabs.slice(0, 4)) {
           if (pt.id === activeTab?.id) continue;
-          const ptRes = await extractPageContext(pt.id, allowedTabIds);
+          const ptRes = await extractPageContext(pt.id, tabAllowlist);
           if (ptRes.ok && ptRes.pageContext) {
             extraTabs.push({
               tabId: pt.id,
@@ -553,7 +550,7 @@ function SidePanelWorkspace() {
       }
       return pageCtx;
     },
-    [seePage, canAct, allowedTabIds, pinnedTabs, activeTab?.id],
+    [seePage, canAct, pinnedTabs, activeTab],
   );
 
   const handleOpenPinDrawer = async () => {
@@ -610,11 +607,16 @@ function SidePanelWorkspace() {
     if (handledProposalIdsRef.current.has(latest._id)) return;
     handledProposalIdsRef.current.add(latest._id);
 
+    const tabAllowlist = [
+      ...(typeof activeTab?.id === "number" ? [activeTab.id] : []),
+      ...pinnedTabs.map((t) => t.id),
+    ];
+
     const { proposal } = parseBrowserActions(latest.content);
     if (!canAct || !proposal || proposal.hasCritical) {
-      setOperatorStatus(null);
+      void Promise.resolve().then(() => setOperatorStatus(null));
       if (canAct && !proposal) {
-        void hideAgentCursor(undefined, allowedTabIds);
+        void hideAgentCursor(undefined, tabAllowlist);
       }
       return;
     }
@@ -640,7 +642,7 @@ function SidePanelWorkspace() {
         const res = await executeBrowserStep({
           action: act as unknown as Record<string, unknown>,
           agentName: actorName,
-          allowedTabIds,
+          allowedTabIds: tabAllowlist,
         });
         if (!res.ok) {
           toast.error(res.error ?? `Stopped on "${act.label}"`);
@@ -697,7 +699,7 @@ function SidePanelWorkspace() {
         }
       } else {
         setOperatorStatus(null);
-        void hideAgentCursor(undefined, allowedTabIds);
+        void hideAgentCursor(undefined, tabAllowlist);
       }
     })();
 
@@ -710,7 +712,8 @@ function SidePanelWorkspace() {
     projectMessages,
     activeAgent?.name,
     canAct,
-    allowedTabIds,
+    activeTab,
+    pinnedTabs,
     includeScreenshot,
     buildFullPageContext,
     agentId,
@@ -854,7 +857,7 @@ function SidePanelWorkspace() {
                       setRoomId(null);
                       setThreadId(undefined);
                       setSessionId(undefined);
-                      setModeInitialized(false);
+                      setMode(null);
                       setShowHistory(false);
                       setShowTeamDrawer(false);
                       setPickingCompany(false);
@@ -1298,7 +1301,7 @@ function SidePanelWorkspace() {
           !agentId ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground">
               <Bot className="size-6 opacity-50" />
-              <p>Create or enable an OMNI-AGENT in OMNI-COWORK to start chatting.</p>
+              <p>Create or enable an AI agent in OMNI-COWORK to start chatting.</p>
             </div>
           ) : !sessionId || (agentMessages ?? []).length === 0 ? (
             <div className="flex h-full flex-col justify-between py-4">
@@ -1616,8 +1619,28 @@ function MicPermissionSetup() {
   }, []);
 
   useEffect(() => {
-    void requestMic();
-  }, [requestMic]);
+    let cancelled = false;
+    void navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        if (!cancelled) {
+          setStatus("granted");
+          setTimeout(() => window.close(), 1200);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setStatus("denied");
+          setErrMsg(err instanceof Error ? err.message : "Microphone access was denied.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">

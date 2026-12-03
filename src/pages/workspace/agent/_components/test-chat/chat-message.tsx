@@ -4,7 +4,7 @@ import HumanAvatar from "@/components/human-avatar.tsx";
 import MarkdownContent from "@/components/markdown-content.tsx";
 import SentMessageQuotes from "@/components/sent-message-quotes.tsx";
 import { useAuth } from "@/hooks/use-auth.ts";
-import { parseQuotedMessage } from "../../../_lib/workspace-editor-bridge.tsx";
+import { parseQuotedMessage } from "../../../_lib/workspace-editor-bridge-core.ts";
 import MessageTrace from "./message-trace.tsx";
 
 function TypingDots() {

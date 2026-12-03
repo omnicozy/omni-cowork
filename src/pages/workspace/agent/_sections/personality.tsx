@@ -5,7 +5,7 @@ import { Label } from "@/components/ui/label.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
 import { DEFAULT_TRAITS, TRAIT_LIMITS, resolveTraits } from "@/convex/lib/personality.ts";
 import type { AgentTraits } from "@/convex/schema/agents.ts";
-import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 import { useAgentDraft } from "../_lib/use-agent-draft.ts";
 import CadenceTags from "../_components/cadence-tags.tsx";
 import SectionCard from "../_components/section-card.tsx";
@@ -37,9 +37,12 @@ export default function PersonalitySection() {
   const bridge = useOptionalWorkspaceEditorBridge();
   const traits = resolveTraits(draft.traits);
   const traitsRef = useRef(traits);
-  traitsRef.current = traits;
   const setFieldRef = useRef(setField);
-  setFieldRef.current = setField;
+
+  useEffect(() => {
+    traitsRef.current = traits;
+    setFieldRef.current = setField;
+  });
 
   const update = <K extends keyof AgentTraits>(key: K, value: AgentTraits[K]) =>
     setField("traits", { ...traits, [key]: value });

@@ -25,17 +25,19 @@ function findBrowserExecutable() {
 }
 
 function isBlockedHost(hostname) {
-  const h = hostname.toLowerCase();
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
     h === "localhost" ||
     h === "::1" ||
-    h === "[::1]" ||
+    h === "::" ||
     h.endsWith(".local") ||
     h.endsWith(".internal") ||
     h.endsWith(".localdomain")
   ) {
     return true;
   }
+  if (/^(fc|fd|fe80|::ffff:)/i.test(h)) return true;
+  if (/^(0x[0-9a-f]+|\d+)$/i.test(h)) return true;
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   if (!m) return false;
   const [a, b] = [Number(m[1]), Number(m[2])];
@@ -43,6 +45,7 @@ function isBlockedHost(hostname) {
     a === 0 ||
     a === 10 ||
     a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
@@ -50,18 +53,29 @@ function isBlockedHost(hostname) {
   );
 }
 
+function badRequest(message) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  return err;
+}
+
 function validatePublicUrl(rawUrl) {
   let candidate = String(rawUrl ?? "").trim();
-  if (!candidate) throw new Error("URL is required");
+  if (!candidate) throw badRequest("URL is required");
   if (!/^https?:\/\//i.test(candidate)) {
     candidate = `https://${candidate}`;
   }
-  const parsed = new URL(candidate);
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw badRequest("Enter a valid http:// or https:// URL");
+  }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("Only http:// and https:// URLs are allowed");
+    throw badRequest("Only http:// and https:// URLs are allowed");
   }
   if (isBlockedHost(parsed.hostname)) {
-    throw new Error("Local or private network URLs are blocked");
+    throw badRequest("Local or private network URLs are blocked");
   }
   return parsed.toString();
 }
@@ -125,8 +139,21 @@ async function getOrCreateSession(sessionId) {
   return entry;
 }
 
+async function assertPageUrlAllowed(page) {
+  const current = page.url();
+  if (current && current.startsWith("http")) {
+    try {
+      validatePublicUrl(current);
+    } catch (err) {
+      await page.goto("about:blank").catch(() => {});
+      throw err;
+    }
+  }
+}
+
 async function capturePageState(entry) {
   const { page } = entry;
+  await assertPageUrlAllowed(page);
   entry.lastUsed = Date.now();
   const url = page.url();
   const title = await page.title().catch(() => "");
@@ -197,10 +224,34 @@ async function capturePageState(entry) {
   };
 }
 
-function sendJson(res, status, data) {
+const ALLOWED_ORIGINS = new Set(
+  [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    process.env.SITE_URL?.trim(),
+    process.env.ALLOWED_ORIGIN?.trim(),
+  ]
+    .filter(Boolean)
+    .map((u) => {
+      try {
+        return new URL(u).origin;
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean),
+);
+
+function getAllowedOrigin(req) {
+  const origin = typeof req?.headers?.origin === "string" ? req.headers.origin : "";
+  return ALLOWED_ORIGINS.has(origin) ? origin : "http://localhost:5173";
+}
+
+function sendJson(res, status, data, req) {
   res.writeHead(status, {
     "Content-Type": "application/json",
-    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Origin": getAllowedOrigin(req),
+    Vary: "Origin",
     "Access-Control-Allow-Headers": "Content-Type, x-browser-gateway-secret",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   });
@@ -212,17 +263,25 @@ async function readJsonBody(req) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 512_000) throw new Error("Request body too large");
+    if (total > 512_000) {
+      req.destroy();
+      throw badRequest("Request body too large");
+    }
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
-  return raw ? JSON.parse(raw) : {};
+  try {
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    throw badRequest("Invalid JSON");
+  }
 }
 
 const server = http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
-      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Origin": getAllowedOrigin(req),
+      Vary: "Origin",
       "Access-Control-Allow-Headers": "Content-Type, x-browser-gateway-secret",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     });
@@ -231,19 +290,19 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (GATEWAY_SECRET && req.headers["x-browser-gateway-secret"] !== GATEWAY_SECRET) {
-    sendJson(res, 401, { ok: false, error: "Unauthorized" });
+    sendJson(res, 401, { ok: false, error: "Unauthorized" }, req);
     return;
   }
 
   const reqPath = (req.url || "/").split("?")[0];
   try {
     if (req.method === "GET" && reqPath === "/health") {
-      sendJson(res, 200, { ok: true, engine: "chromium", sessions: sessions.size });
+      sendJson(res, 200, { ok: true, engine: "chromium", sessions: sessions.size }, req);
       return;
     }
 
     if (req.method !== "POST") {
-      sendJson(res, 404, { ok: false, error: "Not found" });
+      sendJson(res, 404, { ok: false, error: "Not found" }, req);
       return;
     }
 
@@ -252,7 +311,7 @@ const server = http.createServer(async (req, res) => {
 
     if (reqPath === "/session/close") {
       await closeSession(sessionId);
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, { ok: true }, req);
       return;
     }
 
@@ -264,9 +323,10 @@ const server = http.createServer(async (req, res) => {
       await page.goto(targetUrl, { waitUntil: "load", timeout: 15_000 }).catch(() =>
         page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 15_000 }),
       );
+      await assertPageUrlAllowed(page);
       await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(800);
-      sendJson(res, 200, await capturePageState(entry));
+      sendJson(res, 200, await capturePageState(entry), req);
       return;
     }
 
@@ -274,9 +334,10 @@ const server = http.createServer(async (req, res) => {
       if (body.url && (page.url() === "about:blank" || !page.url().startsWith("http"))) {
         const targetUrl = validatePublicUrl(body.url);
         await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
+        await assertPageUrlAllowed(page);
         await page.waitForTimeout(600);
       }
-      sendJson(res, 200, await capturePageState(entry));
+      sendJson(res, 200, await capturePageState(entry), req);
       return;
     }
 
@@ -288,7 +349,7 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.elementIndex === "number") {
         const match = entry.elements.find((el) => el.index === body.elementIndex);
         if (!match) {
-          sendJson(res, 400, { ok: false, error: `Element #${body.elementIndex} not found` });
+          sendJson(res, 400, { ok: false, error: `Element #${body.elementIndex} not found` }, req);
           return;
         }
         targetX = match.x;
@@ -308,7 +369,7 @@ const server = http.createServer(async (req, res) => {
           await page.waitForTimeout(150);
           await page.mouse.click(targetX, Math.max(1, targetY - scrollY));
         } else {
-          sendJson(res, 400, { ok: false, error: "Provide x/y, elementIndex, or selector to click" });
+          sendJson(res, 400, { ok: false, error: "Provide x/y, elementIndex, or selector to click" }, req);
           return;
         }
         await page.waitForTimeout(500);
@@ -350,20 +411,24 @@ const server = http.createServer(async (req, res) => {
         await page.reload({ waitUntil: "domcontentloaded", timeout: 12000 });
         await page.waitForTimeout(500);
       } else {
-        sendJson(res, 400, { ok: false, error: `Unsupported browser action: ${action}` });
+        sendJson(res, 400, { ok: false, error: `Unsupported browser action: ${action}` }, req);
         return;
       }
 
-      sendJson(res, 200, await capturePageState(entry));
+      sendJson(res, 200, await capturePageState(entry), req);
       return;
     }
 
-    sendJson(res, 404, { ok: false, error: "Unknown endpoint" });
+    sendJson(res, 404, { ok: false, error: "Unknown endpoint" }, req);
   } catch (err) {
-    sendJson(res, 500, {
+    const status = err && typeof err === "object" && "statusCode" in err && err.statusCode === 400 ? 400 : 500;
+    if (status === 500) {
+      console.error("[browser-gateway] request failed:", err);
+    }
+    sendJson(res, status, {
       ok: false,
-      error: err instanceof Error ? err.message : "Browser gateway error",
-    });
+      error: status === 400 && err instanceof Error ? err.message : "Browser gateway error",
+    }, req);
   }
 });
 

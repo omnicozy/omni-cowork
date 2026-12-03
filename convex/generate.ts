@@ -24,7 +24,7 @@ export const starterPrompts = action({
   handler: async (ctx, args): Promise<string[]> => {
     const agent: { name: string; description: string; instructions: string } =
       await ctx.runQuery(internal.generate.getForGeneration, args);
-    let content = "";
+    let content: string;
     try {
       content = await createResponse({
         modelSpec: MODEL,

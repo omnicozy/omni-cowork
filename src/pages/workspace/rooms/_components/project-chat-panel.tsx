@@ -14,7 +14,7 @@ import { getErrorMessage } from "@/lib/errors.ts";
 import { cn } from "@/lib/utils.ts";
 import { summarizeForMemory } from "@/sidepanel/browser-actions.ts";
 import { captureBoardSnapshot, captureWorkspaceSnapshot } from "@/pages/workspace/meeting/_lib/capture-board.ts";
-import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 import RoomComposer, { type RoomComposerPayload } from "./room-composer.tsx";
 import RoomMessage from "./room-message.tsx";
 

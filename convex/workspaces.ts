@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { getCurrentUser, requireAdminRole, requireMember, requireOwner, requireUser } from "./lib/auth";
+import { getCurrentUser, requireAdminRole, requireEditorRole, requireMember, requireOwner, requireUser } from "./lib/auth";
 import { clampLimit, cleanConfig, CONFIG_LIMITS, DEFAULT_CONFIG } from "./lib/agent_config";
 import { assertWithinLimit } from "./lib/billing";
 import { RULE_LIMITS } from "./lib/company_rules";
@@ -163,29 +163,13 @@ export const rename = mutation({
   },
 });
 
-export const stripWorkspaceSuffixes = internalMutation({
-  args: {},
-  handler: async (ctx) => {
-    const all = await ctx.db.query("workspaces").collect();
-    const updated: Array<{ id: string; from: string; to: string }> = [];
-    for (const ws of all) {
-      const cleaned = ws.name.replace(/\s+workspace$/i, "").trim();
-      if (cleaned && cleaned !== ws.name) {
-        await ctx.db.patch("workspaces", ws._id, { name: cleaned });
-        updated.push({ id: ws._id, from: ws.name, to: cleaned });
-      }
-    }
-    return updated;
-  },
-});
-
 export const applyTemplate = mutation({
   args: {
     workspaceId: v.id("workspaces"),
     templateId: v.string(),
   },
   handler: async (ctx, args) => {
-    const { user } = await requireMember(ctx, args.workspaceId);
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
     const result = await seedCompanyTemplate(ctx, {
       workspaceId: args.workspaceId,
       templateId: args.templateId,
@@ -225,7 +209,7 @@ export const saveDefaults = mutation({
     defaultMaxStepsPerRun: v.number(),
   },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    await requireEditorRole(ctx, args.workspaceId);
     const next = {
       defaultModel: args.defaultModel,
       defaultMaxRunsPerDay: clampLimit(
@@ -282,8 +266,10 @@ async function deleteRows<
     | "assistantMessages"
     | "onboardingProgress"
     | "whatsappMessages"
+    | "agentChannelOverrides"
     | "whatsappChannels"
     | "workspaceConnections"
+    | "oauthStates"
     | "decisionLineage"
     | "competencyChecks"
     | "discoverySessions"
@@ -425,8 +411,12 @@ export const purgeDeletedWorkspace = internalMutation({
           .query("agentChunks")
           .withIndex("by_doc", (q) => q.eq("docId", doc._id))
           .take(PURGE_BATCH);
-        if (await deleteRows(ctx, "agentChunks", chunks)) agentHasChildMore = true;
-        else await ctx.db.delete("agentDocs", doc._id);
+        if (await deleteRows(ctx, "agentChunks", chunks)) {
+          agentHasChildMore = true;
+        } else {
+          if (doc.storageId) await ctx.storage.delete(doc.storageId).catch(() => {});
+          await ctx.db.delete("agentDocs", doc._id);
+        }
       }
       if (agentDocs.length === 20) agentHasChildMore = true;
 
@@ -462,6 +452,9 @@ export const purgeDeletedWorkspace = internalMutation({
           .query("projectBoardBlocks")
           .withIndex("by_canvas_item", (q) => q.eq("canvasItemId", item._id))
           .take(PURGE_BATCH);
+        for (const b of blocks) {
+          if (b.fileStorageId) await ctx.storage.delete(b.fileStorageId).catch(() => {});
+        }
         if (await deleteRows(ctx, "projectBoardBlocks", blocks)) roomCanvasMore = true;
         else await ctx.db.delete("projectCanvasItems", item._id);
       }
@@ -487,22 +480,31 @@ export const purgeDeletedWorkspace = internalMutation({
       if (await deleteRows(ctx, "knowledgeChunks", chunks)) {
         hasMore = true;
       } else {
+        if (doc.storageId) await ctx.storage.delete(doc.storageId).catch(() => {});
         await ctx.db.delete("knowledgeDocs", doc._id);
       }
     }
 
-    // 4. WhatsApp channels & messages.
+    // 4. WhatsApp channels, overrides & messages.
     const waChannels = await ctx.db
       .query("whatsappChannels")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", wsId))
       .take(20);
     if (waChannels.length === 20) hasMore = true;
     for (const ch of waChannels) {
-      const msgs = await ctx.db
-        .query("whatsappMessages")
-        .withIndex("by_channel", (q) => q.eq("channelId", ch._id))
-        .take(PURGE_BATCH);
-      if (await deleteRows(ctx, "whatsappMessages", msgs)) {
+      const [msgs, overrides] = await Promise.all([
+        ctx.db
+          .query("whatsappMessages")
+          .withIndex("by_channel", (q) => q.eq("channelId", ch._id))
+          .take(PURGE_BATCH),
+        ctx.db
+          .query("agentChannelOverrides")
+          .withIndex("by_channel", (q) => q.eq("channelId", ch._id))
+          .take(PURGE_BATCH),
+      ]);
+      const anyMsgs = await deleteRows(ctx, "whatsappMessages", msgs);
+      const anyOverrides = await deleteRows(ctx, "agentChannelOverrides", overrides);
+      if (anyMsgs || anyOverrides) {
         hasMore = true;
       } else {
         await ctx.db.delete("whatsappChannels", ch._id);
@@ -522,6 +524,9 @@ export const purgeDeletedWorkspace = internalMutation({
         ctx.db.query("meetingViews").withIndex("by_meeting", (q) => q.eq("meetingId", m._id)).take(PURGE_BATCH),
         ctx.db.query("meetingMessages").withIndex("by_meeting", (q) => q.eq("meetingId", m._id)).take(PURGE_BATCH),
       ]);
+      for (const b of blocks) {
+        if (b.fileStorageId) await ctx.storage.delete(b.fileStorageId).catch(() => {});
+      }
       const anyChild =
         (await deleteRows(ctx, "meetingBlocks", blocks)) ||
         (await deleteRows(ctx, "meetingThreads", threads)) ||
@@ -554,6 +559,7 @@ export const purgeDeletedWorkspace = internalMutation({
       ctx.db.query("usageCounters").withIndex("by_workspace_and_month", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
       ctx.db.query("workspaceMembers").withIndex("by_workspace_and_user", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
       ctx.db.query("workspaceInvites").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("oauthStates").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
     ]);
 
     const flatChecks = await Promise.all([
@@ -575,6 +581,7 @@ export const purgeDeletedWorkspace = internalMutation({
       deleteRows(ctx, "usageCounters", flatResults[15]),
       deleteRows(ctx, "workspaceMembers", flatResults[16]),
       deleteRows(ctx, "workspaceInvites", flatResults[17]),
+      deleteRows(ctx, "oauthStates", flatResults[18]),
     ]);
     if (flatChecks.some(Boolean)) hasMore = true;
 

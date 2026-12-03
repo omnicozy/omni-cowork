@@ -3,7 +3,6 @@ import {
   Brain,
   CreditCard,
   FileText,
-  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   TrendingUp,

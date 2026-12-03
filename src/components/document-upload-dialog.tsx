@@ -179,7 +179,7 @@ export default function DocumentUploadDialog({
                     Drag &amp; drop files here, or click to browse
                   </p>
                   <p className="mt-1 max-w-md text-xs text-muted-foreground">
-                    Supports PDF, Word (.docx), Excel (.xlsx, .xls, .csv), Markdown (.md), TXT, JSON, and HTML up to 15 MB.
+                    Supports PDF, Word (.docx), Excel (.xlsx, .csv), Markdown (.md), TXT, JSON, and HTML up to 15 MB.
                   </p>
                   <Button
                     type="button"

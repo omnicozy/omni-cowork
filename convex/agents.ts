@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
+import { mutation, query, type MutationCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireAdminRole, requireAgentAccess, requireEditorRole, requireMember } from "./lib/auth";
 import { cleanText } from "./lib/validation";
@@ -364,7 +364,20 @@ export const rename = mutation({
 });
 
 async function deleteAgentCascade(ctx: MutationCtx, agent: Doc<"agents">) {
-  const [versions, counters, sessions, checks] = await Promise.all([
+  const [
+    versions,
+    counters,
+    sessions,
+    checks,
+    memories,
+    improveSettings,
+    improvements,
+    overrides,
+    handoffs,
+    contacts,
+    connections,
+    channels,
+  ] = await Promise.all([
     ctx.db
       .query("agentVersions")
       .withIndex("by_agent_and_version", (q) => q.eq("agentId", agent._id))
@@ -381,13 +394,80 @@ async function deleteAgentCascade(ctx: MutationCtx, agent: Doc<"agents">) {
       .query("competencyChecks")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
       .take(200),
+    ctx.db
+      .query("agentMemories")
+      .withIndex("by_agent", (q) => q.eq("agentId", agent._id))
+      .take(500),
+    ctx.db
+      .query("autoImproveSettings")
+      .withIndex("by_agent", (q) => q.eq("agentId", agent._id))
+      .take(20),
+    ctx.db
+      .query("agentImprovements")
+      .withIndex("by_agent", (q) => q.eq("agentId", agent._id))
+      .take(500),
+    ctx.db
+      .query("agentChannelOverrides")
+      .withIndex("by_agent", (q) => q.eq("agentId", agent._id))
+      .take(100),
+    ctx.db
+      .query("agentHandoffs")
+      .withIndex("by_source_agent", (q) => q.eq("sourceAgentId", agent._id))
+      .take(200),
+    ctx.db
+      .query("contactProfiles")
+      .withIndex("by_agent_and_jid", (q) => q.eq("agentId", agent._id))
+      .take(500),
+    ctx.db
+      .query("workspaceConnections")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
+      .take(100),
+    ctx.db
+      .query("whatsappChannels")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
+      .take(100),
   ]);
 
   await Promise.all([
     ...versions.map((v) => ctx.db.delete("agentVersions", v._id)),
     ...counters.map((c) => ctx.db.delete("agentRunCounters", c._id)),
     ...checks.filter((c) => c.agentId === agent._id).map((c) => ctx.db.delete("competencyChecks", c._id)),
+    ...memories.map((m) => ctx.db.delete("agentMemories", m._id)),
+    ...improveSettings.map((s) => ctx.db.delete("autoImproveSettings", s._id)),
+    ...improvements.map((i) => ctx.db.delete("agentImprovements", i._id)),
+    ...overrides.map((o) => ctx.db.delete("agentChannelOverrides", o._id)),
+    ...handoffs.map((h) => ctx.db.delete("agentHandoffs", h._id)),
+    ...contacts.map((c) => ctx.db.delete("contactProfiles", c._id)),
+    ...connections
+      .filter((c) => c.agentId === agent._id)
+      .map((c) => ctx.db.delete("workspaceConnections", c._id)),
   ]);
+
+  for (const ch of channels) {
+    const isDedicated = (ch.scope ?? "agent") === "agent" && ch.agentId === agent._id;
+    if (isDedicated) {
+      const [chMsgs, chOverrides] = await Promise.all([
+        ctx.db.query("whatsappMessages").withIndex("by_channel", (q) => q.eq("channelId", ch._id)).take(500),
+        ctx.db.query("agentChannelOverrides").withIndex("by_channel", (q) => q.eq("channelId", ch._id)).take(100),
+      ]);
+      await Promise.all([
+        ...chMsgs.map((m) => ctx.db.delete("whatsappMessages", m._id)),
+        ...chOverrides.map((o) => ctx.db.delete("agentChannelOverrides", o._id)),
+      ]);
+      await ctx.db.delete("whatsappChannels", ch._id);
+      continue;
+    }
+    const hadAllowed = (ch.allowedAgentIds ?? []).includes(agent._id);
+    const hadDefault = ch.defaultAgentId === agent._id;
+    if (hadAllowed || hadDefault) {
+      await ctx.db.patch("whatsappChannels", ch._id, {
+        ...(hadDefault ? { defaultAgentId: undefined } : {}),
+        ...(hadAllowed
+          ? { allowedAgentIds: (ch.allowedAgentIds ?? []).filter((id) => id !== agent._id) }
+          : {}),
+      });
+    }
+  }
 
   for (const session of sessions) {
     const msgs = await ctx.db
@@ -410,6 +490,7 @@ async function deleteAgentCascade(ctx: MutationCtx, agent: Doc<"agents">) {
       .withIndex("by_doc", (q) => q.eq("docId", doc._id))
       .take(200);
     await Promise.all(chunks.map((c) => ctx.db.delete("agentChunks", c._id)));
+    if (doc.storageId) await ctx.storage.delete(doc.storageId).catch(() => {});
     await ctx.db.delete("agentDocs", doc._id);
   }
 
@@ -420,6 +501,7 @@ export const remove = mutation({
   args: { agentId: v.id("agents") },
   handler: async (ctx, args) => {
     const agent = await requireAgentAccess(ctx, args.agentId);
+    await requireEditorRole(ctx, agent.workspaceId);
     if (isChiefOfStaff(agent)) {
       throw new ConvexError({
         code: "BAD_REQUEST",
@@ -428,16 +510,5 @@ export const remove = mutation({
     }
     await deleteAgentCascade(ctx, agent);
     return null;
-  },
-});
-
-export const purgeAllAgentsAcrossWorkspaces = internalMutation({
-  args: {},
-  handler: async (ctx) => {
-    const allAgents = await ctx.db.query("agents").take(500);
-    for (const agent of allAgents) {
-      await deleteAgentCascade(ctx, agent);
-    }
-    return { deletedAgents: allAgents.length };
   },
 });

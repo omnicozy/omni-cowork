@@ -27,7 +27,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Textarea } from "@/components/ui/textarea.tsx";
 import { splitByTopHeadings } from "@/lib/center-pane-insert.ts";
 import { cn } from "@/lib/utils.ts";
-import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 import BoardBlock, { type BoardAnnotation, type BoardTool, type GenericBoardBlock } from "./board-block.tsx";
 
 const PALETTE_COLORS = [
@@ -244,7 +244,7 @@ export default function InteractiveBoard({
     if (!last) return;
     const block = blocks.find((b) => b._id === last.blockId);
     if (!block) return;
-    let items: BoardAnnotation[] = [];
+    let items: BoardAnnotation[];
     try {
       items = JSON.parse(block.annotationsJson || "[]");
     } catch {
@@ -261,7 +261,7 @@ export default function InteractiveBoard({
     if (!entry) return;
     const block = blocks.find((b) => b._id === entry.blockId);
     if (!block) return;
-    let items: BoardAnnotation[] = [];
+    let items: BoardAnnotation[];
     try {
       items = JSON.parse(block.annotationsJson || "[]");
     } catch {

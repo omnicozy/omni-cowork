@@ -1,16 +1,6 @@
 import { useState } from "react";
 import { GraduationCap } from "lucide-react";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty.tsx";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog.tsx";
 import { SKILL_LIMITS } from "@/convex/lib/skills.ts";
 import type { AgentSkill } from "@/convex/schema/agents.ts";
 import { useAgentDraft } from "../_lib/use-agent-draft.ts";
@@ -28,7 +18,6 @@ export default function SkillsSection() {
   const { draft, setField } = useAgentDraft();
   const skills = draft.skills ?? [];
   const [editing, setEditing] = useState<Editing | null>(null);
-  const [deleting, setDeleting] = useState<AgentSkill | null>(null);
 
   const update = (next: AgentSkill[]) => setField("skills", next);
 
@@ -90,7 +79,7 @@ export default function SkillsSection() {
                     },
                   })
                 }
-                onDelete={() => setDeleting(s)}
+                onDelete={() => update(skills.filter((x) => x.id !== s.id))}
               />
             ))}
           </ul>
@@ -108,28 +97,6 @@ export default function SkillsSection() {
         onSubmit={submit}
         onClose={() => setEditing(null)}
       />
-
-      <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete {deleting?.name}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              The agent will stop using this skill once you save.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                if (deleting) update(skills.filter((s) => s.id !== deleting.id));
-                setDeleting(null);
-              }}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

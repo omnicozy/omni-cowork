@@ -20,7 +20,7 @@ import {
   YAxis,
 } from "recharts";
 import { api } from "@/convex/_generated/api.js";
-import { LINEAGE_ACTION_LABELS } from "@/components/decision-lineage-list.tsx";
+import { LINEAGE_ACTION_LABELS } from "@/lib/lineage-labels.ts";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Progress } from "@/components/ui/progress.tsx";

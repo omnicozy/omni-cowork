@@ -122,30 +122,16 @@ export default function OntologyGraphTab({ workspaceId }: { workspaceId: Id<"wor
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [orbitPhase, setOrbitPhase] = useState(0);
+  const [positioned, setPositioned] = useState<PositionedNode[]>([]);
   const [busy, setBusy] = useState(false);
 
   const smoothPosRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const hoveredRef = useRef(false);
-  hoveredRef.current = hoveredId !== null;
+  const orbitPhaseRef = useRef(0);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      return;
-    }
-    let frameId = 0;
-    let lastTime = performance.now();
-    const tick = (now: number) => {
-      const dt = Math.min(0.1, (now - lastTime) / 1000);
-      lastTime = now;
-      if (!hoveredRef.current) {
-        setOrbitPhase((prev) => (prev + dt * 0.065) % (Math.PI * 200));
-      }
-      frameId = window.requestAnimationFrame(tick);
-    };
-    frameId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(frameId);
-  }, []);
+    hoveredRef.current = hoveredId !== null;
+  }, [hoveredId]);
 
   const graph = useQuery(api.ontology.getKnowledgeGraph, {
     workspaceId,
@@ -155,28 +141,56 @@ export default function OntologyGraphTab({ workspaceId }: { workspaceId: Id<"wor
   });
   const supersedeOrDelete = useMutation(api.ontology.supersedeOrDeleteNode);
 
-  const { positioned, posMap, width, height, companyId } = useMemo(() => {
+  useEffect(() => {
     const nodes = graph?.nodes ?? [];
     const edges = graph?.edges ?? [];
-    const targets = computeTargets(nodes, edges, focusedId, orbitPhase);
-    const cache = smoothPosRef.current;
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 
-    const smoothed = targets.map((t) => {
-      const prev = cache.get(t.id);
-      if (!prev) {
-        cache.set(t.id, { x: t.x, y: t.y });
-        return t;
+    const step = (phase: number, instant: boolean) => {
+      const targets = computeTargets(nodes, edges, focusedId, phase);
+      const cache = smoothPosRef.current;
+      const next = targets.map((t) => {
+        const prev = cache.get(t.id);
+        if (!prev || instant) {
+          cache.set(t.id, { x: t.x, y: t.y });
+          return t;
+        }
+        const nx = prev.x + (t.x - prev.x) * 0.14;
+        const ny = prev.y + (t.y - prev.y) * 0.14;
+        cache.set(t.id, { x: nx, y: ny });
+        return { ...t, x: nx, y: ny };
+      });
+      setPositioned(next);
+    };
+
+    if (reduceMotion) {
+      const frame = window.requestAnimationFrame(() => step(orbitPhaseRef.current, true));
+      return () => window.cancelAnimationFrame(frame);
+    }
+
+    let frameId = 0;
+    let lastTime = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+      if (!hoveredRef.current) {
+        orbitPhaseRef.current = (orbitPhaseRef.current + dt * 0.065) % (Math.PI * 200);
       }
-      const nx = prev.x + (t.x - prev.x) * 0.14;
-      const ny = prev.y + (t.y - prev.y) * 0.14;
-      cache.set(t.id, { x: nx, y: ny });
-      return { ...t, x: nx, y: ny };
-    });
+      step(orbitPhaseRef.current, false);
+      frameId = window.requestAnimationFrame(tick);
+    };
+    frameId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(frameId);
+  }, [graph?.nodes, graph?.edges, focusedId]);
 
-    const map = new Map(smoothed.map((n) => [n.id, n]));
+  const { posMap, width, height, companyId } = useMemo(() => {
+    const nodes = graph?.nodes ?? [];
+    const map = new Map(positioned.map((n) => [n.id, n]));
     const comp = nodes.find((n) => n.type === "company")?.id ?? null;
-    return { positioned: smoothed, posMap: map, width: GRAPH_WIDTH, height: GRAPH_HEIGHT, companyId: comp };
-  }, [graph?.nodes, graph?.edges, focusedId, orbitPhase]);
+    return { posMap: map, width: GRAPH_WIDTH, height: GRAPH_HEIGHT, companyId: comp };
+  }, [positioned, graph]);
 
   const selected = useMemo(
     () => positioned.find((n) => n.id === selectedId) ?? null,
@@ -186,7 +200,7 @@ export default function OntologyGraphTab({ workspaceId }: { workspaceId: Id<"wor
   const selectedEdgeCount = useMemo(() => {
     if (!selectedId || !graph?.edges) return 0;
     return graph.edges.filter((e) => e.from === selectedId || e.to === selectedId).length;
-  }, [selectedId, graph?.edges]);
+  }, [selectedId, graph]);
 
   const handleNodeAction = async (mode: "supersede" | "delete") => {
     if (!selected?.rawTable || !selected.rawId) return;

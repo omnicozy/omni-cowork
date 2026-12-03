@@ -24,9 +24,17 @@ fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 const logger = pino({ level: "silent" });
 const sessions = new Map();
 
-function sanitizeAgentId(raw) {
+function sanitizeId(raw) {
   if (typeof raw !== "string") return "";
   return raw.replace(/[^a-zA-Z0-9_-]/g, "");
+}
+
+function makeSessionKey(kind, entityId) {
+  return kind === "channel" ? `ch_${entityId}` : entityId;
+}
+
+function sessionIdentityPayload(kind, entityId) {
+  return kind === "channel" ? { channelId: entityId } : { agentId: entityId };
 }
 
 function formatPhoneFromJid(jid) {
@@ -70,27 +78,28 @@ async function postConvex(route, payload) {
   return res.json().catch(() => ({}));
 }
 
-async function syncStatus(agentId, state) {
+async function syncStatus(kind, entityId, state) {
   try {
     await postConvex("/webhooks/whatsapp/status", {
-      agentId,
+      ...sessionIdentityPayload(kind, entityId),
       ...state,
     });
   } catch (err) {
-    console.error(`[wa-gateway] status sync error for ${agentId}:`, err.message);
+    console.error(`[wa-gateway] status sync error for ${kind}:${entityId}:`, err.message);
   }
 }
 
-async function startSession(agentId) {
-  const safeId = sanitizeAgentId(agentId);
-  if (!safeId) throw new Error("Invalid agentId");
+async function startSession(entityId, kind = "agent") {
+  const safeId = sanitizeId(entityId);
+  if (!safeId) throw new Error("Invalid session id");
 
-  const existing = sessions.get(safeId);
+  const sessionKey = makeSessionKey(kind, safeId);
+  const existing = sessions.get(sessionKey);
   if (existing && (existing.status === "connected" || existing.status === "qr_ready")) {
     return existing;
   }
 
-  const sessionDir = path.join(SESSIONS_DIR, safeId);
+  const sessionDir = path.join(SESSIONS_DIR, sessionKey);
   fs.mkdirSync(sessionDir, { recursive: true });
 
   const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
@@ -112,7 +121,10 @@ async function startSession(agentId) {
   });
 
   const entry = {
-    agentId: safeId,
+    sessionKey,
+    kind,
+    entityId: safeId,
+    ...(kind === "channel" ? { channelId: safeId } : { agentId: safeId }),
     sock,
     status: "disconnected",
     qrDataUrl: undefined,
@@ -120,7 +132,7 @@ async function startSession(agentId) {
     displayName: undefined,
     manualDisconnect: false,
   };
-  sessions.set(safeId, entry);
+  sessions.set(sessionKey, entry);
 
   sock.ev.on("creds.update", saveCreds);
 
@@ -132,9 +144,9 @@ async function startSession(agentId) {
         const qrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 2 });
         entry.status = "qr_ready";
         entry.qrDataUrl = qrDataUrl;
-        await syncStatus(safeId, { status: "qr_ready", qrDataUrl });
+        await syncStatus(kind, safeId, { status: "qr_ready", qrDataUrl });
       } catch (err) {
-        console.error(`[wa-gateway] QR error for ${safeId}:`, err.message);
+        console.error(`[wa-gateway] QR error for ${sessionKey}:`, err.message);
       }
     }
 
@@ -143,8 +155,8 @@ async function startSession(agentId) {
       entry.qrDataUrl = undefined;
       entry.phoneNumber = formatPhoneFromJid(sock.user?.id);
       entry.displayName = sock.user?.name || undefined;
-      console.log(`[wa-gateway] Connected ${safeId} (${entry.phoneNumber || "unknown"})`);
-      await syncStatus(safeId, {
+      console.log(`[wa-gateway] Connected ${sessionKey} (${entry.phoneNumber || "unknown"})`);
+      await syncStatus(kind, safeId, {
         status: "connected",
         phoneNumber: entry.phoneNumber,
         displayName: entry.displayName,
@@ -156,20 +168,20 @@ async function startSession(agentId) {
       const loggedOut = code === DisconnectReason.loggedOut;
 
       if (entry.manualDisconnect || loggedOut) {
-        sessions.delete(safeId);
+        sessions.delete(sessionKey);
         if (loggedOut) {
           fs.rmSync(sessionDir, { recursive: true, force: true });
         }
-        await syncStatus(safeId, { status: "disconnected" });
+        await syncStatus(kind, safeId, { status: "disconnected" });
         return;
       }
 
       // Transient disconnect — reconnect automatically.
-      sessions.delete(safeId);
+      sessions.delete(sessionKey);
       setTimeout(() => {
         if (fs.existsSync(sessionDir)) {
-          void startSession(safeId).catch((err) => {
-            console.error(`[wa-gateway] reconnect failed for ${safeId}:`, err.message);
+          void startSession(safeId, kind).catch((err) => {
+            console.error(`[wa-gateway] reconnect failed for ${sessionKey}:`, err.message);
           });
         }
       }, 2500);
@@ -190,7 +202,7 @@ async function startSession(agentId) {
 
       try {
         const res = await postConvex("/webhooks/whatsapp/inbound", {
-          agentId: safeId,
+          ...sessionIdentityPayload(kind, safeId),
           remoteJid,
           isGroup,
           senderName,
@@ -200,7 +212,7 @@ async function startSession(agentId) {
           await sock.sendMessage(remoteJid, { text: res.reply });
         }
       } catch (err) {
-        console.error(`[wa-gateway] inbound error for ${safeId}:`, err.message);
+        console.error(`[wa-gateway] inbound error for ${sessionKey}:`, err.message);
       }
     }
   });
@@ -208,11 +220,12 @@ async function startSession(agentId) {
   return entry;
 }
 
-async function disconnectSession(agentId) {
-  const safeId = sanitizeAgentId(agentId);
+async function disconnectSession(entityId, kind = "agent") {
+  const safeId = sanitizeId(entityId);
   if (!safeId) return;
-  const entry = sessions.get(safeId);
-  const sessionDir = path.join(SESSIONS_DIR, safeId);
+  const sessionKey = makeSessionKey(kind, safeId);
+  const entry = sessions.get(sessionKey);
+  const sessionDir = path.join(SESSIONS_DIR, sessionKey);
 
   if (entry) {
     entry.manualDisconnect = true;
@@ -225,18 +238,42 @@ async function disconnectSession(agentId) {
         // Ignore close errors.
       }
     }
-    sessions.delete(safeId);
+    sessions.delete(sessionKey);
   }
   fs.rmSync(sessionDir, { recursive: true, force: true });
-  await syncStatus(safeId, { status: "disconnected" });
+  await syncStatus(kind, safeId, { status: "disconnected" });
 }
 
-function sendJson(res, status, data) {
+const ALLOWED_ORIGINS = new Set(
+  [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    process.env.SITE_URL?.trim(),
+    process.env.ALLOWED_ORIGIN?.trim(),
+  ]
+    .filter(Boolean)
+    .map((u) => {
+      try {
+        return new URL(u).origin;
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean),
+);
+
+function getAllowedOrigin(req) {
+  const origin = typeof req?.headers?.origin === "string" ? req.headers.origin : "";
+  return ALLOWED_ORIGINS.has(origin) ? origin : "http://localhost:5173";
+}
+
+function sendJson(res, status, data, req) {
   res.writeHead(status, {
     "Content-Type": "application/json",
-    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Origin": getAllowedOrigin(req),
+    Vary: "Origin",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Headers": "Content-Type, x-wa-gateway-secret",
   });
   res.end(JSON.stringify(data));
 }
@@ -246,7 +283,10 @@ function readJson(req) {
     let raw = "";
     req.on("data", (chunk) => {
       raw += chunk;
-      if (raw.length > 100_000) reject(new Error("Payload too large"));
+      if (raw.length > 100_000) {
+        req.destroy();
+        reject(new Error("Payload too large"));
+      }
     });
     req.on("end", () => {
       if (!raw) return resolve({});
@@ -262,7 +302,11 @@ function readJson(req) {
 
 const server = http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") {
-    return sendJson(res, 200, { ok: true });
+    return sendJson(res, 200, { ok: true }, req);
+  }
+
+  if (GATEWAY_SECRET && req.headers["x-wa-gateway-secret"] !== GATEWAY_SECRET) {
+    return sendJson(res, 401, { ok: false, error: "Unauthorized" }, req);
   }
 
   const url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
@@ -273,47 +317,54 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         sessions: Array.from(sessions.values()).map((s) => ({
-          agentId: s.agentId,
+          sessionKey: s.sessionKey,
+          kind: s.kind,
+          ...(s.channelId ? { channelId: s.channelId } : {}),
+          ...(s.agentId ? { agentId: s.agentId } : {}),
           status: s.status,
           phoneNumber: s.phoneNumber,
         })),
-      });
+      }, req);
     }
 
-    if (req.method === "POST" && parts[0] === "sessions" && parts[1] && parts[2] === "connect") {
-      const entry = await startSession(parts[1]);
+    const sessionKind =
+      parts[0] === "channels" ? "channel" : parts[0] === "sessions" ? "agent" : null;
+
+    if (req.method === "POST" && sessionKind && parts[1] && parts[2] === "connect") {
+      const entry = await startSession(parts[1], sessionKind);
       return sendJson(res, 200, {
         ok: true,
         status: entry.status,
         qrDataUrl: entry.qrDataUrl,
         phoneNumber: entry.phoneNumber,
-      });
+      }, req);
     }
 
-    if (req.method === "POST" && parts[0] === "sessions" && parts[1] && parts[2] === "disconnect") {
-      await disconnectSession(parts[1]);
-      return sendJson(res, 200, { ok: true, status: "disconnected" });
+    if (req.method === "POST" && sessionKind && parts[1] && parts[2] === "disconnect") {
+      await disconnectSession(parts[1], sessionKind);
+      return sendJson(res, 200, { ok: true, status: "disconnected" }, req);
     }
 
-    if (req.method === "POST" && parts[0] === "sessions" && parts[1] && parts[2] === "send") {
-      const safeId = sanitizeAgentId(parts[1]);
-      const entry = sessions.get(safeId);
+    if (req.method === "POST" && sessionKind && parts[1] && parts[2] === "send") {
+      const safeId = sanitizeId(parts[1]);
+      const entry = sessions.get(makeSessionKey(sessionKind, safeId));
       if (!entry || entry.status !== "connected") {
-        return sendJson(res, 400, { error: "WhatsApp is not connected for this agent yet." });
+        return sendJson(res, 400, { error: "WhatsApp is not connected for this channel yet." }, req);
       }
       const body = await readJson(req);
       const jid = normalizeTargetJid(body.phone);
       const text = typeof body.text === "string" ? body.text.trim() : "";
       if (!jid || !text) {
-        return sendJson(res, 400, { error: "Phone number and message text are required." });
+        return sendJson(res, 400, { error: "Phone number and message text are required." }, req);
       }
       await entry.sock.sendMessage(jid, { text });
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true }, req);
     }
 
-    return sendJson(res, 404, { error: "Not found" });
+    return sendJson(res, 404, { error: "Not found" }, req);
   } catch (err) {
-    return sendJson(res, 500, { error: err instanceof Error ? err.message : "Server error" });
+    console.error("[wa-gateway] request failed:", err);
+    return sendJson(res, 500, { ok: false, error: "WhatsApp gateway error" }, req);
   }
 });
 
@@ -323,7 +374,10 @@ server.listen(PORT, "127.0.0.1", () => {
     const dirs = fs.readdirSync(SESSIONS_DIR, { withFileTypes: true });
     for (const d of dirs) {
       if (d.isDirectory()) {
-        void startSession(d.name).catch((err) => {
+        const isChannel = d.name.startsWith("ch_");
+        const entityId = isChannel ? d.name.slice(3) : d.name;
+        const kind = isChannel ? "channel" : "agent";
+        void startSession(entityId, kind).catch((err) => {
           console.error(`[wa-gateway] failed restoring ${d.name}:`, err.message);
         });
       }

@@ -19,16 +19,6 @@ import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
 import TopBar from "../../../_components/top-bar.tsx";
 
-const ACTION_LABELS: Record<string, string> = {
-  sop_lookup: "SOP Lookup",
-  knowledge_search: "Knowledge Search",
-  project_doc_search: "Project Docs",
-  project_memory: "Project Memory",
-  user_memory: "User Memory",
-  agent_memory: "Agent Memory",
-  run_competency_check: "Accuracy Check",
-};
-
 function formatDateTime(iso: string): string {
   try {
     return new Date(iso).toLocaleString(undefined, {

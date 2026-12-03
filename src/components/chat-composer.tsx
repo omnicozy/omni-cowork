@@ -30,7 +30,7 @@ import {
 import {
   formatQuotesForMessage,
   useOptionalWorkspaceEditorBridge,
-} from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
+} from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 
 export type ChatComposerSubmitPayload = {
   text: string;

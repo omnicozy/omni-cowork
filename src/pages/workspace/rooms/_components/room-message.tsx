@@ -12,7 +12,7 @@ import DirectPushFallback from "@/components/direct-push-fallback.tsx";
 import {
   parseQuotedMessage,
   useOptionalWorkspaceEditorBridge,
-} from "../../_lib/workspace-editor-bridge.tsx";
+} from "../../_lib/workspace-editor-bridge-core.ts";
 import MessageTrace from "../../agent/_components/test-chat/message-trace.tsx";
 
 export type RoomMessageView = FunctionReturnType<typeof api.rooms.listMessages>[number];
@@ -105,6 +105,7 @@ export default function RoomMessage({
   names: string[];
   onPinMemory?: (text: string) => Promise<void>;
 }) {
+  const bridge = useOptionalWorkspaceEditorBridge();
   if (message.senderType === "system") {
     return (
       <p className="mx-auto flex max-w-md items-start gap-1.5 rounded-md bg-muted px-3 py-1.5 text-xs text-muted-foreground">
@@ -112,7 +113,6 @@ export default function RoomMessage({
       </p>
     );
   }
-  const bridge = useOptionalWorkspaceEditorBridge();
   const isLive = message.status === "pending" || message.status === "streaming";
   const isAgent = message.senderType === "agent";
   const parsedHuman = !isAgent ? parseQuotedMessage(message.content) : null;

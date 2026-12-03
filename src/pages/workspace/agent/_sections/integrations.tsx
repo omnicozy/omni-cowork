@@ -88,7 +88,7 @@ export default function IntegrationsSection() {
           agentId: agId,
           redirectAfter: window.location.href.split("?")[0],
         });
-        window.location.href = res.url;
+        window.location.assign(res.url);
       } catch (err) {
         toast.error(getErrorMessage(err, "Could not start Google sign-in."));
         setConnectingGoogle(false);

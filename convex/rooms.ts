@@ -340,7 +340,7 @@ export const remove = mutation({
 export const purge = internalMutation({
   args: { roomId: v.id("rooms") },
   handler: async (ctx, args): Promise<null> => {
-    const [messages, runs, docs, chunks, memories, threads, canvasItems, promotions, discoveries] =
+    const [messages, runs, docs, chunks, memories, threads, canvasItems, boardBlocks, proposals, promotions, discoveries] =
       await Promise.all([
         ctx.db
           .query("roomMessages")
@@ -371,6 +371,14 @@ export const purge = internalMutation({
           .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
           .take(ROOM_LIMITS.purgeBatch),
         ctx.db
+          .query("projectBoardBlocks")
+          .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
+          .query("canvasProposals")
+          .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+          .take(ROOM_LIMITS.purgeBatch),
+        ctx.db
           .query("companyPromotionRequests")
           .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
           .take(ROOM_LIMITS.purgeBatch),
@@ -379,6 +387,12 @@ export const purge = internalMutation({
           .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
           .take(ROOM_LIMITS.purgeBatch),
       ]);
+    for (const doc of docs) {
+      if (doc.storageId) await ctx.storage.delete(doc.storageId).catch(() => {});
+    }
+    for (const block of boardBlocks) {
+      if (block.fileStorageId) await ctx.storage.delete(block.fileStorageId).catch(() => {});
+    }
     await Promise.all([
       ...messages.map((m) => ctx.db.delete("roomMessages", m._id)),
       ...runs.map((r) => ctx.db.delete("roomRuns", r._id)),
@@ -387,6 +401,8 @@ export const purge = internalMutation({
       ...memories.map((mem) => ctx.db.delete("projectMemories", mem._id)),
       ...threads.map((th) => ctx.db.delete("projectThreads", th._id)),
       ...canvasItems.map((ci) => ctx.db.delete("projectCanvasItems", ci._id)),
+      ...boardBlocks.map((bb) => ctx.db.delete("projectBoardBlocks", bb._id)),
+      ...proposals.map((cp) => ctx.db.delete("canvasProposals", cp._id)),
       ...promotions.map((pr) => ctx.db.delete("companyPromotionRequests", pr._id)),
       ...discoveries.map((ds) => ctx.db.delete("discoverySessions", ds._id)),
     ]);
@@ -398,27 +414,14 @@ export const purge = internalMutation({
       memories.length === ROOM_LIMITS.purgeBatch ||
       threads.length === ROOM_LIMITS.purgeBatch ||
       canvasItems.length === ROOM_LIMITS.purgeBatch ||
+      boardBlocks.length === ROOM_LIMITS.purgeBatch ||
+      proposals.length === ROOM_LIMITS.purgeBatch ||
       promotions.length === ROOM_LIMITS.purgeBatch ||
       discoveries.length === ROOM_LIMITS.purgeBatch
     ) {
       await ctx.scheduler.runAfter(0, internal.rooms.purge, args);
     }
     return null;
-  },
-});
-
-export const purgeAllRoomsInWorkspace = internalMutation({
-  args: { workspaceId: v.id("workspaces") },
-  handler: async (ctx, args) => {
-    const rooms = await ctx.db
-      .query("rooms")
-      .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
-      .take(200);
-    for (const room of rooms) {
-      await ctx.db.delete("rooms", room._id);
-      await ctx.scheduler.runAfter(0, internal.rooms.purge, { roomId: room._id });
-    }
-    return { deletedRooms: rooms.length };
   },
 });
 
@@ -1150,8 +1153,7 @@ async function wipeRoomContents(ctx: MutationCtx, roomId: Id<"rooms">) {
       ctx.db.query("canvasProposals").withIndex("by_room", (q) => q.eq("roomId", roomId)).collect(),
       ctx.db
         .query("projectBoardBlocks")
-        .withIndex("by_canvas_item")
-        .filter((q) => q.eq(q.field("roomId"), roomId))
+        .withIndex("by_room", (q) => q.eq("roomId", roomId))
         .collect(),
     ]);
 
@@ -1181,8 +1183,7 @@ export const resetMeetingRoom = mutation({
     const [boardBlocks, messages] = await Promise.all([
       ctx.db
         .query("projectBoardBlocks")
-        .withIndex("by_canvas_item")
-        .filter((q) => q.eq(q.field("roomId"), room._id))
+        .withIndex("by_room", (q) => q.eq("roomId", room._id))
         .collect(),
       ctx.db.query("roomMessages").withIndex("by_room", (q) => q.eq("roomId", room._id)).collect(),
     ]);

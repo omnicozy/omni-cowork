@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { Check, FileText, Globe, MoreVertical, Plus, Presentation, X } from "lucide-react";
+import { ConfirmDeleteDialog } from "@/components/confirm-delete.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
   DropdownMenu,
@@ -37,6 +39,7 @@ export default function RoomViewSwitcher({
   onCloseView?: (id: string) => void;
   disabled?: boolean;
 }) {
+  const [pendingCloseView, setPendingCloseView] = useState<UnifiedViewItem | null>(null);
   const activeView = views.find((v) => v.id === activeViewId) ?? views[0];
 
   return (
@@ -90,9 +93,10 @@ export default function RoomViewSwitcher({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onCloseView(view.id);
+                      setPendingCloseView(view);
                     }}
                     title={`Close ${view.title}`}
+                    aria-label={`Close ${view.title}`}
                     className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-destructive"
                   >
                     <X className="size-3" />
@@ -123,6 +127,21 @@ export default function RoomViewSwitcher({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <ConfirmDeleteDialog
+        open={pendingCloseView !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingCloseView(null);
+        }}
+        title={`Remove "${pendingCloseView?.title ?? "view"}"?`}
+        description="This permanently removes this view and its content."
+        confirmLabel="Remove"
+        onConfirm={() => {
+          if (pendingCloseView && onCloseView) {
+            onCloseView(pendingCloseView.id);
+          }
+          setPendingCloseView(null);
+        }}
+      />
     </div>
   );
 }

@@ -26,6 +26,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
 import TopBar from "../../_components/top-bar.tsx";
 import MyPersonalMemoryCard from "./my-personal-memory-card.tsx";
+import WorkspaceChannelsCard from "./workspace-channels-card.tsx";
 import WorkspaceConnectionsCard from "./workspace-connections-card.tsx";
 
 const MODELS = [
@@ -423,6 +424,7 @@ export default function WorkspaceSettingsPage() {
             </p>
           </div>
           <WorkspaceConnectionsCard workspaceId={wsId} />
+          <WorkspaceChannelsCard workspaceId={wsId} />
           <div className="space-y-2">
             {defaults === undefined ? (
               <Skeleton className="h-64 w-full" />

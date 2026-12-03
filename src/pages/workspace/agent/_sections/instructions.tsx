@@ -6,7 +6,7 @@ import {
   type MarkdownBlockSelection,
 } from "@/lib/center-pane-insert.ts";
 import { cn } from "@/lib/utils.ts";
-import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge.tsx";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 import { useAgentDraft } from "../_lib/use-agent-draft.ts";
 import { CONFIG_UI_LIMITS } from "../_lib/limits.ts";
 import { joinBlocks, newBlockId, parseBlocks, type InstructionBlock as Block } from "../_lib/instruction-blocks.ts";
@@ -23,25 +23,36 @@ export default function InstructionsSection() {
   const [synced, setSynced] = useState(draft.instructions);
   const [editingId, setEditingId] = useState<string | null>(null);
   const activeSelRef = useRef<MarkdownBlockSelection | null>(null);
+  const lastCommittedRef = useRef(draft.instructions);
 
   if (draft.instructions !== synced) {
     setSynced(draft.instructions);
     setBlocks(parseBlocks(draft.instructions));
     setEditingId(null);
-    activeSelRef.current = null;
   }
 
   const commit = (next: Block[]) => {
     const joined = joinBlocks(next);
+    lastCommittedRef.current = joined;
     setBlocks(next);
     setSynced(joined);
     setField("instructions", joined);
   };
 
   const blocksRef = useRef(blocks);
-  blocksRef.current = blocks;
   const commitRef = useRef(commit);
-  commitRef.current = commit;
+
+  useEffect(() => {
+    blocksRef.current = blocks;
+    commitRef.current = commit;
+  });
+
+  useEffect(() => {
+    if (draft.instructions !== lastCommittedRef.current) {
+      lastCommittedRef.current = draft.instructions;
+      activeSelRef.current = null;
+    }
+  }, [draft.instructions]);
 
   // Clicking empty space outside instruction blocks clears active editing & selection,
   // while preserving them when clicking into the right-pane chat or quote overlay.

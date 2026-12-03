@@ -11,7 +11,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { cleanConfig, pickConfig } from "./lib/agent_config";
-import { requireAgentAccess } from "./lib/auth";
+import { requireAgentAccess, requireEditorRole } from "./lib/auth";
 import { CHIEF_OF_STAFF_CORE_INSTRUCTIONS, isChiefOfStaff } from "./lib/chief_of_staff";
 import { createResponse, MODEL_IDS } from "./lib/gateway";
 
@@ -43,6 +43,7 @@ export const updateSettings = mutation({
   },
   handler: async (ctx, args) => {
     const agent = await requireAgentAccess(ctx, args.agentId);
+    await requireEditorRole(ctx, agent.workspaceId);
     const existing = await ctx.db
       .query("autoImproveSettings")
       .withIndex("by_agent", (q) => q.eq("agentId", args.agentId))
@@ -87,6 +88,7 @@ export const resolveImprovement = mutation({
     const item = await ctx.db.get("agentImprovements", args.improvementId);
     if (!item) throw new ConvexError({ code: "NOT_FOUND", message: "Suggestion not found" });
     const agent = await requireAgentAccess(ctx, item.agentId);
+    await requireEditorRole(ctx, agent.workspaceId);
     if (item.status !== "pending") return null;
 
     const now = new Date().toISOString();
@@ -143,22 +145,21 @@ export const loadAnalysisContext = internalQuery({
   handler: async (ctx, args) => {
     const agent = await ctx.db.get("agents", args.agentId);
     if (!agent) return null;
-    const [checks, waChannel, profiles] = await Promise.all([
+    const [workspaceChecks, waChannel, profiles] = await Promise.all([
       ctx.db
         .query("competencyChecks")
         .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
-        .filter((q) => q.eq(q.field("agentId"), agent._id))
-        .take(15),
+        .take(100),
       ctx.db
         .query("whatsappChannels")
         .withIndex("by_agent", (q) => q.eq("agentId", agent._id))
         .unique(),
       ctx.db
         .query("contactProfiles")
-        .withIndex("by_workspace", (q) => q.eq("workspaceId", agent.workspaceId))
-        .filter((q) => q.eq(q.field("agentId"), agent._id))
+        .withIndex("by_agent_and_jid", (q) => q.eq("agentId", agent._id))
         .take(15),
     ]);
+    const checks = workspaceChecks.filter((c) => c.agentId === agent._id).slice(0, 15);
     const waMessages = waChannel
       ? await ctx.db
           .query("whatsappMessages")
@@ -338,9 +339,21 @@ async function runAnalysisForAgent(
   return { count };
 }
 
+export const assertEditorForAgent = internalQuery({
+  args: { agentId: v.id("agents") },
+  handler: async (ctx, args) => {
+    const agent = await requireAgentAccess(ctx, args.agentId);
+    await requireEditorRole(ctx, agent.workspaceId);
+    return agent._id;
+  },
+});
+
 export const analyzeNow = action({
   args: { agentId: v.id("agents") },
   handler: async (ctx, args): Promise<{ count: number }> => {
+    await ctx.runQuery(internal.auto_improve.assertEditorForAgent, {
+      agentId: args.agentId,
+    });
     return await runAnalysisForAgent(ctx, args.agentId);
   },
 });

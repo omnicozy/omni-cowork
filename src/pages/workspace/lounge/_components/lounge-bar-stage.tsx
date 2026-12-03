@@ -13,7 +13,7 @@ export type LoungeMenuItem = {
   chatText: string;
 };
 
-export const LOUNGE_MENU_JAKSEL: LoungeMenuItem[] = [
+const LOUNGE_MENU_JAKSEL: LoungeMenuItem[] = [
   {
     id: "espresso",
     emoji: "☕",
@@ -56,7 +56,7 @@ export const LOUNGE_MENU_JAKSEL: LoungeMenuItem[] = [
   },
 ];
 
-export const LOUNGE_MENU_EN: LoungeMenuItem[] = [
+const LOUNGE_MENU_EN: LoungeMenuItem[] = [
   {
     id: "espresso",
     emoji: "☕",
@@ -98,8 +98,6 @@ export const LOUNGE_MENU_EN: LoungeMenuItem[] = [
     chatText: "🥐 Grabbed a Warm Croissant! Ngl, best snack break of the day.",
   },
 ];
-
-export const LOUNGE_MENU = LOUNGE_MENU_JAKSEL;
 
 export default function LoungeBarStage({
   activeDrinkId,

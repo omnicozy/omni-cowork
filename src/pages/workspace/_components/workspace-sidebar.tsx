@@ -14,7 +14,6 @@ import {
   Plus,
   Presentation,
   Settings,
-  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   TrendingUp,

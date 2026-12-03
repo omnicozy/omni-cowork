@@ -221,7 +221,7 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
                   <Input
                     id="auth-name"
                     type="text"
-                    placeholder="Nico R"
+                    placeholder="Alex Rivera"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     disabled={submitting}

@@ -1,7 +1,7 @@
 import { KNOWLEDGE_LIMITS } from "@/convex/lib/knowledge.ts";
 
 export const ACCEPTED_DOCUMENT_EXTENSIONS =
-  ".pdf,.docx,.xlsx,.xls,.csv,.md,.markdown,.txt,.json,.html,.htm,.xml,.yaml,.yml,.log";
+  ".pdf,.docx,.xlsx,.csv,.md,.markdown,.txt,.json,.html,.htm,.xml,.yaml,.yml,.log";
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
@@ -57,16 +57,30 @@ async function extractDocxText(buffer: ArrayBuffer): Promise<string> {
   return result.value.trim();
 }
 
+function formatCsvCell(value: unknown): string {
+  if (value == null) return "";
+  const str = value instanceof Date ? value.toISOString() : String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 async function extractSpreadsheetText(buffer: ArrayBuffer): Promise<string> {
-  const XLSX = await import("xlsx");
-  const workbook = XLSX.read(buffer, { type: "array" });
+  const { default: readXlsxFile } = await import("read-excel-file/browser");
+  const sheets = await readXlsxFile(buffer);
   const parts: string[] = [];
-  for (const sheetName of workbook.SheetNames) {
-    const sheet = workbook.Sheets[sheetName];
-    if (!sheet) continue;
-    const csv = XLSX.utils.sheet_to_csv(sheet, { blankrows: false }).trim();
+  for (const s of sheets) {
+    const csvLines: string[] = [];
+    for (const row of s.data) {
+      if (row.every((cell) => cell == null || String(cell).trim() === "")) {
+        continue;
+      }
+      csvLines.push(row.map(formatCsvCell).join(","));
+    }
+    const csv = csvLines.join("\n").trim();
     if (csv) {
-      parts.push(`## Sheet: ${sheetName}\n${csv}`);
+      parts.push(`## Sheet: ${s.sheet}\n${csv}`);
     }
   }
   return parts.join("\n\n");
@@ -78,7 +92,7 @@ export async function parseDocumentFile(file: File): Promise<ParsedDocument> {
   }
 
   const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-  let rawText = "";
+  let rawText: string;
 
   if (ext === "pdf" || file.type === "application/pdf") {
     rawText = await extractPdfText(await file.arrayBuffer());
@@ -87,11 +101,11 @@ export async function parseDocumentFile(file: File): Promise<ParsedDocument> {
     file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
   ) {
     rawText = await extractDocxText(await file.arrayBuffer());
+  } else if (ext === "xls" || file.type === "application/vnd.ms-excel") {
+    throw new Error("Legacy .xls files are not supported — please save as .xlsx or .csv first.");
   } else if (
     ext === "xlsx" ||
-    ext === "xls" ||
-    file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
-    file.type === "application/vnd.ms-excel"
+    file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   ) {
     rawText = await extractSpreadsheetText(await file.arrayBuffer());
   } else {

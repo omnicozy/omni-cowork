@@ -82,6 +82,21 @@ async function assertRoomMember(ctx: ActionCtx, roomId: Id<"rooms">) {
   if (!allowed) throw new ConvexError({ code: "FORBIDDEN", message: "Access denied" });
 }
 
+async function assertRoomEditor(ctx: ActionCtx, roomId: Id<"rooms">) {
+  const user = await ctx.runQuery(api.users.getCurrentUser, {});
+  if (!user) throw new ConvexError({ code: "UNAUTHENTICATED", message: "Sign in first" });
+  const allowed = await ctx.runQuery(internal.projects.assertEditorForRoomAction, {
+    roomId,
+    userId: user._id,
+  });
+  if (!allowed) {
+    throw new ConvexError({
+      code: "FORBIDDEN",
+      message: "Viewers have read-only access and cannot control the live browser",
+    });
+  }
+}
+
 export function browserSessionId(roomId: string, itemId?: string): string {
   return itemId ? `${roomId}:${itemId}` : `${roomId}:default`;
 }
@@ -93,7 +108,7 @@ export const navigate = action({
     url: v.string(),
   },
   handler: async (ctx, args): Promise<BrowserSnapshot> => {
-    await assertRoomMember(ctx, args.roomId);
+    await assertRoomEditor(ctx, args.roomId);
     return await callBrowserGateway("/session/navigate", {
       sessionId: browserSessionId(args.roomId, args.itemId),
       url: args.url,
@@ -140,7 +155,7 @@ export const act = action({
     direction: v.optional(v.union(v.literal("up"), v.literal("down"))),
   },
   handler: async (ctx, args): Promise<BrowserSnapshot> => {
-    await assertRoomMember(ctx, args.roomId);
+    await assertRoomEditor(ctx, args.roomId);
     return await callBrowserGateway("/session/act", {
       sessionId: browserSessionId(args.roomId, args.itemId),
       action: args.action,

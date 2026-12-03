@@ -6,7 +6,7 @@ import type { RunTrace } from "./schema/test_chat";
 import { checkStatus, lineageOutcome } from "./schema/governance";
 import { pickConfig, resolveEffectiveSettings } from "./lib/agent_config";
 import { loadWorkspaceSettings } from "./lib/workspace_settings";
-import { requireMember } from "./lib/auth";
+import { requireEditorRole, requireMember } from "./lib/auth";
 import { loadCompanyContextForRun } from "./lib/company_context";
 import { loadCompanyRules } from "./lib/company_rules";
 import { evaluateCompetencyAnswer } from "./lib/competency";
@@ -127,7 +127,7 @@ export const createCheck = mutation({
     shouldAbstain: v.boolean(),
   },
   handler: async (ctx, args): Promise<Id<"competencyChecks">> => {
-    await requireMember(ctx, args.workspaceId);
+    await requireEditorRole(ctx, args.workspaceId);
     const agent = await ctx.db.get("agents", args.agentId);
     if (!agent || agent.workspaceId !== args.workspaceId) {
       throw new ConvexError({ code: "NOT_FOUND", message: "Agent not found in this company" });
@@ -161,7 +161,7 @@ export const removeCheck = mutation({
   handler: async (ctx, args) => {
     const check = await ctx.db.get("competencyChecks", args.checkId);
     if (!check) throw new ConvexError({ code: "NOT_FOUND", message: "Check not found" });
-    await requireMember(ctx, check.workspaceId);
+    await requireEditorRole(ctx, check.workspaceId);
     await ctx.db.delete("competencyChecks", args.checkId);
     return null;
   },

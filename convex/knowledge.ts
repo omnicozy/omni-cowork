@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { requireAdminRole, requireAgentAccess, requireMember, requireUser } from "./lib/auth";
+import { requireAdminRole, requireAgentAccess, requireEditorRole, requireMember, requireUser } from "./lib/auth";
 import { docVisibility } from "./schema/knowledge";
 import { cleanText } from "./lib/validation";
 import { assertWithinLimit } from "./lib/billing";
@@ -229,7 +229,7 @@ export const removeMemory = mutation({
   handler: async (ctx, args) => {
     const memory = await ctx.db.get("agentMemories", args.memoryId);
     if (!memory) throw new ConvexError({ code: "NOT_FOUND", message: "Memory not found" });
-    await requireMember(ctx, memory.workspaceId);
+    await requireEditorRole(ctx, memory.workspaceId);
     await ctx.db.delete("agentMemories", args.memoryId);
     return null;
   },
@@ -238,7 +238,8 @@ export const removeMemory = mutation({
 export const clearMemories = mutation({
   args: { agentId: v.id("agents") },
   handler: async (ctx, args) => {
-    await requireAgentAccess(ctx, args.agentId);
+    const agent = await requireAgentAccess(ctx, args.agentId);
+    await requireEditorRole(ctx, agent.workspaceId);
     const rows = await ctx.db
       .query("agentMemories")
       .withIndex("by_agent", (q) => q.eq("agentId", args.agentId))

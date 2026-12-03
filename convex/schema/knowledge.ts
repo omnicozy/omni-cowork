@@ -65,7 +65,9 @@ export const knowledgeTables = {
     kind: v.optional(memoryKind),
     supersededAt: v.optional(v.string()),
     updatedAt: v.optional(v.string()),
-  }).index("by_agent", ["agentId"]),
+  })
+    .index("by_agent", ["agentId"])
+    .index("by_workspace", ["workspaceId"]),
   // Personal preferences & notes for one logged-in user inside one company.
   userMemories: defineTable({
     workspaceId: v.id("workspaces"),

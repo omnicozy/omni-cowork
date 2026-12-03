@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatQuotesForMessage, parseQuotedMessage } from "./workspace-editor-bridge.tsx";
+import { formatQuotesForMessage, parseQuotedMessage } from "./workspace-editor-bridge-core.ts";
 
 describe("parseQuotedMessage", () => {
   it("parses a multi-line quote where ] closes the final > line", () => {
