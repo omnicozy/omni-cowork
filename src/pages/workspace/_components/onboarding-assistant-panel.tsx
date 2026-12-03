@@ -254,13 +254,14 @@ export default function OnboardingAssistantPanel({
   const navigate = useNavigate();
   const wsId = workspaceId as Id<"workspaces">;
   const { pathname } = useLocation();
-  const setup = useQuery(api.assistant.getSetupStatus, { workspaceId: wsId });
   const agents = useQuery(api.agents.list, { workspaceId: wsId });
+  const workspace = useQuery(api.workspaces.get, { workspaceId: wsId });
+  const onboardingState = useQuery(api.onboarding.getState, { workspaceId: wsId });
   const messages = useQuery(api.assistant.listMessages, { workspaceId: wsId });
   const send = useMutation(api.assistant.send);
   const clearHistory = useMutation(api.assistant.clearHistory);
   const renameAgent = useMutation(api.agents.rename);
-  const setOnboardingStepState = useMutation(api.assistant.setOnboardingStepState);
+  const startInMeetingRoom = useMutation(api.onboarding.startInMeetingRoom);
   const applyProposal = useMutation(api.assistant.applyProposal);
   const dismissProposal = useMutation(api.assistant.dismissProposal);
   const markDirectPushApplied = useMutation(markAssistantDirectPushAppliedRef);
@@ -274,33 +275,6 @@ export default function OnboardingAssistantPanel({
   const cosName = cos?.name ?? "Chief of Staff";
 
   const [sending, setSending] = useState(false);
-  const [checklistOpen, setChecklistOpen] = useState(true);
-  const [tuckedState, setTuckedState] = useState<{
-    wsId: string;
-    pref: "tucked" | "open" | null;
-  }>(() => {
-    let pref: "tucked" | "open" | null = null;
-    try {
-      const saved = window.localStorage.getItem(`cos-checklist-tucked:${wsId}`);
-      if (saved === "true") pref = "tucked";
-      else if (saved === "false") pref = "open";
-    } catch {
-      // Ignore storage errors.
-    }
-    return { wsId, pref };
-  });
-
-  const tuckedPref: "tucked" | "open" | null = (() => {
-    if (tuckedState.wsId === wsId) return tuckedState.pref;
-    try {
-      const saved = window.localStorage.getItem(`cos-checklist-tucked:${wsId}`);
-      if (saved === "true") return "tucked";
-      if (saved === "false") return "open";
-    } catch {
-      // Ignore storage errors.
-    }
-    return null;
-  })();
   const [cosNameInput, setCosNameInput] = useState("");
   const [renamingCos, setRenamingCos] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
@@ -423,112 +397,53 @@ export default function OnboardingAssistantPanel({
     }
   };
 
-  const handleStepState = async (stepKey: string, state: "done" | "skipped" | "reset") => {
-    try {
-      await setOnboardingStepState({ workspaceId: wsId, stepKey, state });
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Could not update onboarding step"));
-    }
-  };
-
-  const journey = setup?.journey ?? [];
-  const completedCount = journey.filter((s) => s.done).length;
-  const totalSteps = journey.length || 5;
-  const requiredSteps = journey.filter((s) => !s.optional);
-  const coreFinished =
-    requiredSteps.length > 0 && requiredSteps.every((s) => s.done);
-  const allFinished =
-    journey.length > 0 && journey.every((s) => s.done || s.skipped);
-  const isChecklistTucked =
-    tuckedPref === "tucked" || (tuckedPref === null && (allFinished || coreFinished));
-  const nextStep = journey.find((s) => !s.done && !s.skipped) ?? null;
-
-  const setChecklistTucked = (tucked: boolean) => {
-    setTuckedState({ wsId, pref: tucked ? "tucked" : "open" });
-    if (!tucked) setChecklistOpen(true);
-    try {
-      window.localStorage.setItem(
-        `cos-checklist-tucked:${wsId}`,
-        tucked ? "true" : "false",
-      );
-    } catch {
-      // Ignore storage errors.
-    }
-  };
-
   return (
     <div data-right-pane className="flex h-full min-h-0 flex-col bg-sidebar">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-        {allFinished ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label="Help and tutorial"
-                title="Help & Getting Started tutorial"
-                className={`box-border flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border backdrop-blur-sm transition-opacity hover:opacity-90 ${CHIEF_OF_STAFF_BADGE_CLASSES}`}
-              >
-                <HelpCircle className="size-4" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-56">
-              <DropdownMenuItem
-                className="cursor-pointer gap-2 text-xs"
-                disabled={sending || live}
-                onSelect={() => {
-                  void handleSend(
-                    `Please explain the "${page.label}" page I currently have open in plain English, including what I can do here and a few quick tips.`,
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="Help and onboarding"
+              title="Help & Meeting Room Onboarding"
+              className={`box-border flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border backdrop-blur-sm transition-opacity hover:opacity-90 ${CHIEF_OF_STAFF_BADGE_CLASSES}`}
+            >
+              <HelpCircle className="size-4" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-56">
+            <DropdownMenuItem
+              className="cursor-pointer gap-2 text-xs"
+              disabled={sending || live}
+              onSelect={() => {
+                void handleSend(
+                  `Please explain the "${page.label}" page I currently have open in plain English, including what I can do here and a few quick tips.`,
+                );
+              }}
+            >
+              <HelpCircle className="size-3.5 text-primary" />
+              <span>Help with this page</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="cursor-pointer gap-2 text-xs"
+              onSelect={() => {
+                void startInMeetingRoom({ workspaceId: wsId })
+                  .then(() => navigate(`/w/${wsId}/meeting`))
+                  .catch((err) =>
+                    toast.error(getErrorMessage(err, "Could not open Meeting Room onboarding")),
                   );
-                }}
-              >
-                <HelpCircle className="size-3.5 text-primary" />
-                <span>Help with this page</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                className="cursor-pointer gap-2 text-xs"
-                onSelect={() => setChecklistTucked(!isChecklistTucked)}
-              >
-                <GraduationCap className="size-3.5 text-primary" />
-                <span>
-                  {isChecklistTucked
-                    ? "Show Getting Started tutorial"
-                    : "Hide Getting Started tutorial"}
-                </span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : (
-          <span
-            className={`box-border flex size-8 shrink-0 items-center justify-center rounded-md border backdrop-blur-sm ${CHIEF_OF_STAFF_BADGE_CLASSES}`}
-            title="Onboarding Guide"
-          >
-            <GraduationCap className="size-4" />
-          </span>
-        )}
+              }}
+            >
+              <GraduationCap className="size-3.5 text-primary" />
+              <span>Meeting Room Onboarding</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">
             {cosName}
           </h2>
         </div>
-        {setup && isChecklistTucked && !allFinished && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 cursor-pointer gap-1.5 rounded-full px-2.5 text-[11px] font-medium"
-            onClick={() => setChecklistTucked(false)}
-            title="Show Getting Started checklist"
-          >
-            {coreFinished ? (
-              <CheckCircle2 className="size-3 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <ListChecks className="size-3 text-muted-foreground" />
-            )}
-            <span>Setup</span>
-            <span className="text-muted-foreground">
-              {completedCount}/{totalSteps}
-            </span>
-          </Button>
-        )}
         <Button
           size="icon"
           variant="ghost"
@@ -553,134 +468,6 @@ export default function OnboardingAssistantPanel({
         )}
       </header>
 
-      {setup && !isChecklistTucked && (
-        <div className="shrink-0 border-b bg-card/50 px-3 py-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setChecklistOpen((v) => !v)}
-              className="flex min-w-0 flex-1 cursor-pointer items-center justify-between text-left"
-            >
-              <div>
-                <span className="text-xs font-medium">
-                  Getting started: {completedCount} / {totalSteps}
-                </span>
-                <p className="text-[11px] text-muted-foreground">
-                  {coreFinished
-                    ? "Core setup complete! Hide this anytime."
-                    : "Go at your own pace — skip or pause anytime."}
-                </p>
-              </div>
-              {checklistOpen ? (
-                <ChevronUp className="size-3.5 shrink-0 text-muted-foreground" />
-              ) : (
-                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setChecklistTucked(true)}
-              className="mt-0.5 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              title="Tuck checklist into header"
-            >
-              <span>Hide</span>
-              <X className="size-3" />
-            </button>
-          </div>
-          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-            <div
-              className="h-full rounded-full bg-primary transition-all"
-              style={{ width: `${(completedCount / totalSteps) * 100}%` }}
-            />
-          </div>
-          {checklistOpen && (
-            <div className="mt-2.5 space-y-2">
-              {nextStep && (
-                <div className="rounded-md border border-primary/25 bg-primary/5 px-2.5 py-2 text-[11px]">
-                  <span className="font-semibold text-primary">Next up:</span>{" "}
-                  <span className="text-foreground">{nextStep.description}</span>
-                </div>
-              )}
-              <ul className="space-y-1.5">
-                {journey.map((step) => (
-                  <li key={step.key} className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <button
-                        type="button"
-                        aria-label={step.done ? `Mark ${step.title} not done` : `Mark ${step.title} done`}
-                        onClick={() => void handleStepState(step.key, step.done ? "reset" : "done")}
-                        className="shrink-0 cursor-pointer"
-                      >
-                        {step.done ? (
-                          <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                        ) : (
-                          <Circle
-                            className={
-                              step.skipped
-                                ? "size-3.5 text-muted-foreground/40"
-                                : "size-3.5 text-muted-foreground hover:text-primary"
-                            }
-                          />
-                        )}
-                      </button>
-                      <Link
-                        to={step.route}
-                        className={
-                          step.done
-                            ? "min-w-0 truncate text-muted-foreground line-through hover:underline"
-                            : step.skipped
-                              ? "min-w-0 truncate text-muted-foreground/60 hover:underline"
-                              : "min-w-0 truncate hover:underline"
-                        }
-                      >
-                        {step.title}
-                      </Link>
-                      {step.optional && !step.done && (
-                        <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[9px] font-normal">
-                          Optional
-                        </Badge>
-                      )}
-                    </div>
-                    {!step.done && !step.skipped && (
-                      <div className="flex shrink-0 items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (step.key === "learn_cos") {
-                              void handleStepState(step.key, "done");
-                            }
-                            void handleSend(step.prompt);
-                          }}
-                          className="cursor-pointer text-[11px] font-medium text-primary hover:underline"
-                        >
-                          {step.actionLabel}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleStepState(step.key, "skipped")}
-                          className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground hover:underline"
-                        >
-                          Skip
-                        </button>
-                      </div>
-                    )}
-                    {step.skipped && !step.done && (
-                      <button
-                        type="button"
-                        onClick={() => void handleStepState(step.key, "reset")}
-                        className="shrink-0 cursor-pointer text-[11px] text-muted-foreground hover:text-foreground hover:underline"
-                      >
-                        Resume
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
-
       <div className="min-h-0 flex-1 overflow-y-auto">
         {messages === undefined ? (
           <div className="space-y-4 p-4">
@@ -698,10 +485,10 @@ export default function OnboardingAssistantPanel({
                 Hi! I&apos;m {cosName}
               </p>
               <p className="pt-0.5 text-xs text-muted-foreground">
-                Your personal right-hand partner in {setup?.workspaceName ?? "OMNI-COWORK"}. Work directly with me anytime, or ask me to help hire specialists when you need them.
+                Your personal right-hand partner in {workspace?.name ?? "OMNI-COWORK"}. Work directly with me anytime, or ask me to help hire specialists when you need them.
               </p>
             </div>
-            {cos && setup?.isAdmin && (
+            {cos && onboardingState?.isAdmin && (
               <div className="flex w-full items-center gap-1.5 rounded-lg border bg-card p-2">
                 <Input
                   value={cosNameInput}

@@ -38,6 +38,7 @@ import ProjectCanvas from "../rooms/_components/project-canvas.tsx";
 import ProjectChatPanel from "../rooms/_components/project-chat-panel.tsx";
 import ProjectSettingsView from "../rooms/_components/project-settings-view.tsx";
 import MeetingVaultSheet from "./_components/meeting-vault-sheet.tsx";
+import OnboardingActionBar from "./_components/onboarding-action-bar.tsx";
 
 export default function MeetingPage() {
   const { workspaceId } = useParams();
@@ -317,15 +318,18 @@ export default function MeetingPage() {
               onOpenVault={() => setVaultOpen(true)}
             />
           ) : (
-            <ProjectCanvas
-              roomId={meetingRoomId}
-              roomName={room.name}
-              archived={false}
-              selectedId={effectiveCanvasId}
-              onSelectId={handleSelectCanvasId}
-              onOpenSettings={() => setShowSettings(true)}
-              onRegisterFlush={registerCanvasFlush}
-            />
+            <>
+              <OnboardingActionBar workspaceId={wsId} />
+              <ProjectCanvas
+                roomId={meetingRoomId}
+                roomName={room.name}
+                archived={false}
+                selectedId={effectiveCanvasId}
+                onSelectId={handleSelectCanvasId}
+                onOpenSettings={() => setShowSettings(true)}
+                onRegisterFlush={registerCanvasFlush}
+              />
+            </>
           )}
         </div>
       </div>

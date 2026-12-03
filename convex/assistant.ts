@@ -23,6 +23,11 @@ import { MODEL_IDS, type ChatMessage } from "./lib/gateway";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { cleanText } from "./lib/validation";
 import { runWebTool, WEB_TOOL_DEFINITIONS, WEB_TOOL_NAMES } from "./lib/web_tools";
+import {
+  buildTourSystemPrompt,
+  NAVIGATE_WORKSPACE_TOOL,
+  parseNavigateWorkspaceArgs,
+} from "./lib/onboarding_script";
 import { loadWorkspaceSettings } from "./lib/workspace_settings";
 import {
   assistantProposal,
@@ -658,12 +663,39 @@ export const getRunContext = internalQuery({
           : { role: m.role, content: m.content },
       );
 
+    const [onboardingProgress, membership, workspaceDoc] = await Promise.all([
+      ctx.db
+        .query("onboardingProgress")
+        .withIndex("by_workspace_and_user", (q) =>
+          q.eq("workspaceId", message.workspaceId).eq("userId", message.userId),
+        )
+        .unique(),
+      ctx.db
+        .query("workspaceMembers")
+        .withIndex("by_workspace_and_user", (q) =>
+          q.eq("workspaceId", message.workspaceId).eq("userId", message.userId),
+        )
+        .unique(),
+      ctx.db.get("workspaces", message.workspaceId),
+    ]);
+    const draft = (onboardingProgress?.guidedDraft as Record<string, unknown> | undefined) ?? {};
+    const tourActive = Boolean(draft.tourActive);
+    const isAdmin = membership?.role === "owner" || membership?.role === "admin";
+    const fullSystemPrompt = tourActive
+      ? `${systemPrompt}\n\n${buildTourSystemPrompt({
+          companyName: workspaceDoc?.name ?? "your company",
+          isAdmin,
+          currentRoute: typeof draft.tourRoute === "string" ? draft.tourRoute : undefined,
+        })}`
+      : systemPrompt;
+
     return {
       workspaceId: message.workspaceId,
       userId: message.userId,
       cosAgentId: cosAgent?._id,
       canPushToCenterPane,
-      systemPrompt,
+      tourActive,
+      systemPrompt: fullSystemPrompt,
       context,
       activeAgent:
         scopedAgent && activeAgentInfo
@@ -756,7 +788,11 @@ export const run = internalAction({
       }
       return true;
     });
-    const toolDefinitions = [...baseTools, ...WEB_TOOL_DEFINITIONS];
+    const toolDefinitions = [
+      ...baseTools,
+      ...WEB_TOOL_DEFINITIONS,
+      ...(runContext.tourActive ? [NAVIGATE_WORKSPACE_TOOL] : []),
+    ];
 
     try {
       const completed = await streamReply({
@@ -768,6 +804,21 @@ export const run = internalAction({
           run: async (name, rawArgs) => {
             if (WEB_TOOL_NAMES.includes(name)) {
               return await runWebTool(name, rawArgs);
+            }
+            if (name === "navigate_workspace") {
+              const nav = parseNavigateWorkspaceArgs(rawArgs);
+              if (!nav) return "Invalid workspace page.";
+              await ctx.runMutation(internal.onboarding.navigateForTour, {
+                workspaceId: runContext.workspaceId,
+                userId: runContext.userId,
+                page: nav.page,
+                startTour: nav.startTour,
+                finishTour: nav.finishTour,
+                tourIntro: nav.tourIntro,
+              });
+              return nav.finishTour
+                ? `Navigated to ${nav.page} and finished the guided tour.`
+                : `Navigated user screen to ${nav.page}.`;
             }
             if (name === ASSISTANT_TOOL_NAMES.rememberUserPreference) {
               try {
