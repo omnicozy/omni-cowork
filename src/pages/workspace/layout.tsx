@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Navigate, Outlet, useLocation, useParams } from "react-router-dom";
+import { Navigate, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Authenticated, AuthLoading, Unauthenticated, useMutation, useQuery } from "convex/react";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { toast } from "sonner";
@@ -23,15 +23,22 @@ import { LoungeMusicProvider } from "./_lib/lounge-music-context.tsx";
 function WorkspaceShell() {
   const { workspaceId, agentId, roomId } = useParams();
   const location = useLocation();
+  const navigate = useNavigate();
   const isMobileOrTablet = useMediaQuery("(max-width: 1023px)");
   const rightPane = useRightPane();
   const workspaces = useQuery(api.workspaces.listMine);
   const ensureChiefOfStaff = useMutation(api.agents.ensureChiefOfStaff);
   const heartbeat = useMutation(api.meeting.heartbeat);
   const ensuredWsRef = useRef<string | null>(null);
+  const autoOnboardedRef = useRef<string | null>(null);
   const hasAccess = Boolean(
     workspaceId && workspaces?.some((w) => w._id === workspaceId),
   );
+  const onboardingState = useQuery(
+    api.onboarding.getState,
+    workspaceId && hasAccess ? { workspaceId: workspaceId as Id<"workspaces"> } : "skip",
+  );
+  const startInMeetingRoom = useMutation(api.onboarding.startInMeetingRoom);
   const isMeetingRoom = location.pathname.endsWith("/meeting");
   const isLoungeRoom = location.pathname.endsWith("/lounge");
   const hasOwnRightPane = Boolean(agentId || roomId || isMeetingRoom || isLoungeRoom);
@@ -54,6 +61,29 @@ function WorkspaceShell() {
       ensuredWsRef.current = null;
     });
   }, [workspaceId, hasAccess, ensureChiefOfStaff]);
+
+  useEffect(() => {
+    if (!workspaceId || !hasAccess || !onboardingState?.shouldAutoStart) return;
+    if (autoOnboardedRef.current === workspaceId) return;
+    autoOnboardedRef.current = workspaceId;
+    const wsId = workspaceId as Id<"workspaces">;
+    void startInMeetingRoom({ workspaceId: wsId })
+      .then(() => {
+        if (!location.pathname.endsWith("/meeting")) {
+          navigate(`/w/${wsId}/meeting`, { replace: true });
+        }
+      })
+      .catch(() => {
+        autoOnboardedRef.current = null;
+      });
+  }, [
+    workspaceId,
+    hasAccess,
+    onboardingState?.shouldAutoStart,
+    startInMeetingRoom,
+    navigate,
+    location.pathname,
+  ]);
 
   if (workspaces === undefined) {
     return (

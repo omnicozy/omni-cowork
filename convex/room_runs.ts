@@ -11,6 +11,11 @@ import { newStreamState, streamReply } from "./lib/stream_run";
 import { knowledgeTools } from "./lib/knowledge_runner";
 import { buildIntegrationToolset } from "./lib/integration_tools";
 import {
+  buildOnboardingSystemPrompt,
+  parseOnboardingDraftArgs,
+  UPDATE_ONBOARDING_DRAFT_TOOL,
+} from "./lib/onboarding_script";
+import {
   browserSessionId,
   callBrowserGateway,
   formatSnapshotForAgent,
@@ -93,12 +98,59 @@ export const getRunContext = internalQuery({
       hasPresentationBoard: message.hasPresentationBoard,
       activeBrowserUrl,
     };
+    const actingUserId = message.trace.company?.userId;
+    let onboarding:
+      | {
+          active: boolean;
+          isAdmin: boolean;
+          mode: "company_admin" | "member_personal";
+          userId: Doc<"users">["_id"];
+          workspaceId: Doc<"workspaces">["_id"];
+          promptBlock?: string;
+        }
+      | undefined;
+    if (actingUserId && room?.roomKind === "meeting") {
+      const [onboardingProgress, membership, workspaceDoc] = await Promise.all([
+        ctx.db
+          .query("onboardingProgress")
+          .withIndex("by_workspace_and_user", (q) =>
+            q.eq("workspaceId", room.workspaceId).eq("userId", actingUserId),
+          )
+          .unique(),
+        ctx.db
+          .query("workspaceMembers")
+          .withIndex("by_workspace_and_user", (q) =>
+            q.eq("workspaceId", room.workspaceId).eq("userId", actingUserId),
+          )
+          .unique(),
+        ctx.db.get("workspaces", room.workspaceId),
+      ]);
+      if (onboardingProgress?.guidedStatus === "in_progress") {
+        const isAdmin = membership?.role === "owner" || membership?.role === "admin";
+        const mode: "company_admin" | "member_personal" = isAdmin
+          ? "company_admin"
+          : "member_personal";
+        onboarding = {
+          active: true,
+          isAdmin,
+          mode,
+          userId: actingUserId,
+          workspaceId: room.workspaceId,
+          promptBlock: buildOnboardingSystemPrompt({
+            companyName: workspaceDoc?.name ?? "your company",
+            isAdmin,
+            draft: onboardingProgress.guidedDraft as Record<string, unknown> | undefined,
+          }),
+        };
+      }
+    }
     return {
       trace: message.trace,
       context,
       canvasImageDataUrl,
       integrationConfig,
       boardContext,
+      onboarding,
     };
   },
 });
@@ -364,7 +416,8 @@ export const run = internalAction({
       messageId: args.messageId,
     });
     if (!runContext) return null;
-    const { trace, context, canvasImageDataUrl, integrationConfig, boardContext } = runContext;
+    const { trace, context, canvasImageDataUrl, integrationConfig, boardContext, onboarding } =
+      runContext;
     const baseIntegrations = integrationConfig
       ? await buildIntegrationToolset(
           ctx,
@@ -385,6 +438,9 @@ export const run = internalAction({
       if (boardContext.buildTargetTab === "personality") {
         extraBoardTools.push(EDIT_ACTIVE_BUILD_TOOL);
       }
+      if (onboarding?.active) {
+        extraBoardTools.push(UPDATE_ONBOARDING_DRAFT_TOOL);
+      }
     }
 
     const integrations =
@@ -397,6 +453,17 @@ export const run = internalAction({
               boardContext.roomId,
               boardContext.activeCanvasItemId,
             );
+            if (name === "update_onboarding_draft" && onboarding?.active) {
+              const patch = parseOnboardingDraftArgs(rawArguments, onboarding.isAdmin);
+              if (!patch) return "No valid onboarding fields were provided.";
+              await ctx.runMutation(internal.onboarding.applyAgentDraftPatch, {
+                workspaceId: onboarding.workspaceId,
+                userId: onboarding.userId,
+                mode: onboarding.mode,
+                patch,
+              });
+              return `Saved onboarding draft (${Object.keys(patch).join(", ")}).`;
+            }
             if (name === "browser_open") {
               let parsed: { url?: string } = {};
               try {
@@ -549,10 +616,13 @@ export const run = internalAction({
         completionTokens: state.completionTokens,
       });
     try {
+      const systemPrompt = onboarding?.promptBlock
+        ? `${trace.systemPrompt}\n\n${onboarding.promptBlock}`
+        : trace.systemPrompt;
       const completed = await streamReply({
         state,
         model: trace.model,
-        messages: [{ role: "system", content: trace.systemPrompt }, ...enrichedContext],
+        messages: [{ role: "system", content: systemPrompt }, ...enrichedContext],
         skills: trace.skills,
         webEnabled: trace.webEnabled,
         knowledge: knowledgeTools(ctx, trace, args.messageId),
