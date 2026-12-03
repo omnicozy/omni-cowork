@@ -1,7 +1,8 @@
 import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import { getCurrentUser, requireAdminRole, requireMember, requireUser } from "./lib/auth";
+import { getCurrentUser, requireAdminRole, requireMember, requireOwner, requireUser } from "./lib/auth";
 import { clampLimit, cleanConfig, CONFIG_LIMITS, DEFAULT_CONFIG } from "./lib/agent_config";
 import { assertWithinLimit } from "./lib/billing";
 import { RULE_LIMITS } from "./lib/company_rules";
@@ -251,5 +252,337 @@ export const saveDefaults = mutation({
       });
     }
     return next;
+  },
+});
+
+const PURGE_BATCH = 100;
+
+async function deleteRows<
+  T extends
+    | "agentVersions"
+    | "agentRunCounters"
+    | "testMessages"
+    | "testSessions"
+    | "agentChunks"
+    | "agentDocs"
+    | "agentMemories"
+    | "autoImproveSettings"
+    | "agentImprovements"
+    | "agentHandoffs"
+    | "contactProfiles"
+    | "projectBoardBlocks"
+    | "projectCanvasItems"
+    | "knowledgeChunks"
+    | "knowledgeDocs"
+    | "knowledgeSettings"
+    | "companyMemories"
+    | "userMemories"
+    | "sops"
+    | "companyRules"
+    | "assistantMessages"
+    | "onboardingProgress"
+    | "whatsappMessages"
+    | "whatsappChannels"
+    | "workspaceConnections"
+    | "decisionLineage"
+    | "competencyChecks"
+    | "discoverySessions"
+    | "companyPromotionRequests"
+    | "meetingBlocks"
+    | "meetingThreads"
+    | "meetingViews"
+    | "meetingMessages"
+    | "meetings"
+    | "meetingVault"
+    | "workspaceSettings"
+    | "workspaceBilling"
+    | "usageCounters"
+    | "workspaceMembers"
+    | "workspaceInvites",
+>(ctx: MutationCtx, table: T, rows: Array<{ _id: Id<T> }>, limit = PURGE_BATCH): Promise<boolean> {
+  for (const row of rows) {
+    await ctx.db.delete(table, row._id);
+  }
+  return rows.length >= limit;
+}
+
+/**
+ * Owner-only: permanently removes a company workspace after exact-name confirmation.
+ * Cancels active subscriptions and disconnects channels immediately, removes membership
+ * access, and schedules batched cleanup of all workspace data while preserving billing/audit logs.
+ */
+export const remove = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    confirmName: v.string(),
+  },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.workspaceId);
+    const ws = await ctx.db.get("workspaces", args.workspaceId);
+    if (!ws) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Company not found." });
+    }
+    if (args.confirmName.trim() !== ws.name.trim()) {
+      throw new ConvexError({ code: "BAD_REQUEST", message: "Company name does not match." });
+    }
+
+    const now = new Date().toISOString();
+    const subs = await ctx.db
+      .query("saasSubscriptions")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(10);
+    for (const sub of subs) {
+      if (sub.status !== "canceled") {
+        await ctx.db.patch("saasSubscriptions", sub._id, {
+          status: "canceled",
+          updatedAt: now,
+        });
+      }
+    }
+
+    const channels = await ctx.db
+      .query("whatsappChannels")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(50);
+    for (const channel of channels) {
+      await ctx.db.patch("whatsappChannels", channel._id, {
+        status: "disconnected",
+        autoReplyEnabled: false,
+        updatedAt: now,
+      });
+    }
+
+    const [members, invites] = await Promise.all([
+      ctx.db
+        .query("workspaceMembers")
+        .withIndex("by_workspace_and_user", (q) => q.eq("workspaceId", args.workspaceId))
+        .take(200),
+      ctx.db
+        .query("workspaceInvites")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .take(200),
+    ]);
+    await deleteRows(ctx, "workspaceMembers", members, 200);
+    await deleteRows(ctx, "workspaceInvites", invites, 200);
+    await ctx.db.delete("workspaces", ws._id);
+
+    await ctx.scheduler.runAfter(0, internal.workspaces.purgeDeletedWorkspace, {
+      workspaceId: args.workspaceId,
+    });
+    return { deletedName: ws.name };
+  },
+});
+
+/** Batched background cleanup for all non-billing data owned by a deleted workspace. */
+export const purgeDeletedWorkspace = internalMutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args): Promise<null> => {
+    let hasMore = false;
+    const wsId = args.workspaceId;
+
+    // 1. Agents and their child records.
+    const agentBatch = await ctx.db
+      .query("agents")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", wsId))
+      .take(20);
+    if (agentBatch.length === 20) hasMore = true;
+    for (const agent of agentBatch) {
+      const [
+        versions,
+        counters,
+        sessions,
+        agentDocs,
+        agentMemories,
+        autoImprove,
+        improvements,
+        handoffs,
+        contacts,
+      ] = await Promise.all([
+        ctx.db.query("agentVersions").withIndex("by_agent_and_version", (q) => q.eq("agentId", agent._id)).take(PURGE_BATCH),
+        ctx.db.query("agentRunCounters").withIndex("by_agent_and_day", (q) => q.eq("agentId", agent._id)).take(PURGE_BATCH),
+        ctx.db.query("testSessions").withIndex("by_agent_and_user_and_last_message", (q) => q.eq("agentId", agent._id)).take(20),
+        ctx.db.query("agentDocs").withIndex("by_agent", (q) => q.eq("agentId", agent._id)).take(20),
+        ctx.db.query("agentMemories").withIndex("by_agent", (q) => q.eq("agentId", agent._id)).take(PURGE_BATCH),
+        ctx.db.query("autoImproveSettings").withIndex("by_agent", (q) => q.eq("agentId", agent._id)).take(20),
+        ctx.db.query("agentImprovements").withIndex("by_agent", (q) => q.eq("agentId", agent._id)).take(PURGE_BATCH),
+        ctx.db.query("agentHandoffs").withIndex("by_source_agent", (q) => q.eq("sourceAgentId", agent._id)).take(20),
+        ctx.db.query("contactProfiles").withIndex("by_agent_and_jid", (q) => q.eq("agentId", agent._id)).take(PURGE_BATCH),
+      ]);
+
+      let agentHasChildMore = false;
+      for (const session of sessions) {
+        const msgs = await ctx.db
+          .query("testMessages")
+          .withIndex("by_session", (q) => q.eq("sessionId", session._id))
+          .take(PURGE_BATCH);
+        if (await deleteRows(ctx, "testMessages", msgs)) agentHasChildMore = true;
+        else await ctx.db.delete("testSessions", session._id);
+      }
+      if (sessions.length === 20) agentHasChildMore = true;
+
+      for (const doc of agentDocs) {
+        const chunks = await ctx.db
+          .query("agentChunks")
+          .withIndex("by_doc", (q) => q.eq("docId", doc._id))
+          .take(PURGE_BATCH);
+        if (await deleteRows(ctx, "agentChunks", chunks)) agentHasChildMore = true;
+        else await ctx.db.delete("agentDocs", doc._id);
+      }
+      if (agentDocs.length === 20) agentHasChildMore = true;
+
+      if (await deleteRows(ctx, "agentVersions", versions)) agentHasChildMore = true;
+      if (await deleteRows(ctx, "agentRunCounters", counters)) agentHasChildMore = true;
+      if (await deleteRows(ctx, "agentMemories", agentMemories)) agentHasChildMore = true;
+      if (await deleteRows(ctx, "autoImproveSettings", autoImprove, 20)) agentHasChildMore = true;
+      if (await deleteRows(ctx, "agentImprovements", improvements)) agentHasChildMore = true;
+      if (await deleteRows(ctx, "agentHandoffs", handoffs, 20)) agentHasChildMore = true;
+      if (await deleteRows(ctx, "contactProfiles", contacts)) agentHasChildMore = true;
+
+      if (agentHasChildMore) {
+        hasMore = true;
+      } else {
+        await ctx.db.delete("agents", agent._id);
+      }
+    }
+
+    // 2. Rooms & canvas blocks (delegate rest of room subtree to rooms.purge).
+    const roomBatch = await ctx.db
+      .query("rooms")
+      .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", wsId))
+      .take(20);
+    if (roomBatch.length === 20) hasMore = true;
+    for (const room of roomBatch) {
+      const canvasItems = await ctx.db
+        .query("projectCanvasItems")
+        .withIndex("by_room", (q) => q.eq("roomId", room._id))
+        .take(50);
+      let roomCanvasMore = false;
+      for (const item of canvasItems) {
+        const blocks = await ctx.db
+          .query("projectBoardBlocks")
+          .withIndex("by_canvas_item", (q) => q.eq("canvasItemId", item._id))
+          .take(PURGE_BATCH);
+        if (await deleteRows(ctx, "projectBoardBlocks", blocks)) roomCanvasMore = true;
+        else await ctx.db.delete("projectCanvasItems", item._id);
+      }
+      if (canvasItems.length === 50 || roomCanvasMore) {
+        hasMore = true;
+      } else {
+        await ctx.db.delete("rooms", room._id);
+        await ctx.scheduler.runAfter(0, internal.rooms.purge, { roomId: room._id });
+      }
+    }
+
+    // 3. Knowledge docs & chunks.
+    const kDocs = await ctx.db
+      .query("knowledgeDocs")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", wsId))
+      .take(20);
+    if (kDocs.length === 20) hasMore = true;
+    for (const doc of kDocs) {
+      const chunks = await ctx.db
+        .query("knowledgeChunks")
+        .withIndex("by_doc", (q) => q.eq("docId", doc._id))
+        .take(PURGE_BATCH);
+      if (await deleteRows(ctx, "knowledgeChunks", chunks)) {
+        hasMore = true;
+      } else {
+        await ctx.db.delete("knowledgeDocs", doc._id);
+      }
+    }
+
+    // 4. WhatsApp channels & messages.
+    const waChannels = await ctx.db
+      .query("whatsappChannels")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", wsId))
+      .take(20);
+    if (waChannels.length === 20) hasMore = true;
+    for (const ch of waChannels) {
+      const msgs = await ctx.db
+        .query("whatsappMessages")
+        .withIndex("by_channel", (q) => q.eq("channelId", ch._id))
+        .take(PURGE_BATCH);
+      if (await deleteRows(ctx, "whatsappMessages", msgs)) {
+        hasMore = true;
+      } else {
+        await ctx.db.delete("whatsappChannels", ch._id);
+      }
+    }
+
+    // 5. Legacy meetings & sub-tables.
+    const meetings = await ctx.db
+      .query("meetings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", wsId))
+      .take(20);
+    if (meetings.length === 20) hasMore = true;
+    for (const m of meetings) {
+      const [blocks, threads, views, messages] = await Promise.all([
+        ctx.db.query("meetingBlocks").withIndex("by_meeting", (q) => q.eq("meetingId", m._id)).take(PURGE_BATCH),
+        ctx.db.query("meetingThreads").withIndex("by_meeting", (q) => q.eq("meetingId", m._id)).take(PURGE_BATCH),
+        ctx.db.query("meetingViews").withIndex("by_meeting", (q) => q.eq("meetingId", m._id)).take(PURGE_BATCH),
+        ctx.db.query("meetingMessages").withIndex("by_meeting", (q) => q.eq("meetingId", m._id)).take(PURGE_BATCH),
+      ]);
+      const anyChild =
+        (await deleteRows(ctx, "meetingBlocks", blocks)) ||
+        (await deleteRows(ctx, "meetingThreads", threads)) ||
+        (await deleteRows(ctx, "meetingViews", views)) ||
+        (await deleteRows(ctx, "meetingMessages", messages));
+      if (anyChild) {
+        hasMore = true;
+      } else {
+        await ctx.db.delete("meetings", m._id);
+      }
+    }
+
+    // 6. Remaining flat workspace-scoped tables (preserving financial/audit tables).
+    const flatResults = await Promise.all([
+      ctx.db.query("knowledgeSettings").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("companyMemories").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("userMemories").withIndex("by_workspace_and_user", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("sops").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("companyRules").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("assistantMessages").withIndex("by_workspace_and_user", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("onboardingProgress").withIndex("by_workspace_and_user", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("workspaceConnections").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("decisionLineage").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("competencyChecks").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("discoverySessions").withIndex("by_workspace_and_mode", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("companyPromotionRequests").withIndex("by_workspace_and_status", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("meetingVault").withIndex("by_workspace_and_archived", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("workspaceSettings").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("workspaceBilling").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("usageCounters").withIndex("by_workspace_and_month", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("workspaceMembers").withIndex("by_workspace_and_user", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+      ctx.db.query("workspaceInvites").withIndex("by_workspace", (q) => q.eq("workspaceId", wsId)).take(PURGE_BATCH),
+    ]);
+
+    const flatChecks = await Promise.all([
+      deleteRows(ctx, "knowledgeSettings", flatResults[0]),
+      deleteRows(ctx, "companyMemories", flatResults[1]),
+      deleteRows(ctx, "userMemories", flatResults[2]),
+      deleteRows(ctx, "sops", flatResults[3]),
+      deleteRows(ctx, "companyRules", flatResults[4]),
+      deleteRows(ctx, "assistantMessages", flatResults[5]),
+      deleteRows(ctx, "onboardingProgress", flatResults[6]),
+      deleteRows(ctx, "workspaceConnections", flatResults[7]),
+      deleteRows(ctx, "decisionLineage", flatResults[8]),
+      deleteRows(ctx, "competencyChecks", flatResults[9]),
+      deleteRows(ctx, "discoverySessions", flatResults[10]),
+      deleteRows(ctx, "companyPromotionRequests", flatResults[11]),
+      deleteRows(ctx, "meetingVault", flatResults[12]),
+      deleteRows(ctx, "workspaceSettings", flatResults[13]),
+      deleteRows(ctx, "workspaceBilling", flatResults[14]),
+      deleteRows(ctx, "usageCounters", flatResults[15]),
+      deleteRows(ctx, "workspaceMembers", flatResults[16]),
+      deleteRows(ctx, "workspaceInvites", flatResults[17]),
+    ]);
+    if (flatChecks.some(Boolean)) hasMore = true;
+
+    if (hasMore) {
+      await ctx.scheduler.runAfter(0, internal.workspaces.purgeDeletedWorkspace, {
+        workspaceId: wsId,
+      });
+    }
+    return null;
   },
 });

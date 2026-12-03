@@ -1,5 +1,5 @@
 import { convexTest } from "convex-test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { modules } from "./test.setup";
@@ -102,5 +102,115 @@ describe("workspace isolation", () => {
     expect(again.addedAgents).toBe(0);
     expect(again.addedSops).toBe(0);
     expect(again.addedRules).toBe(0);
+  });
+
+  it("allows only the workspace owner with exact confirmation to delete a company and cascade-purge its data", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = convexTest(schema, modules);
+      const owner = await signedIn(t, "owner_user");
+      const admin = await signedIn(t, "admin_user");
+      const workspaceId = await owner.mutation(api.workspaces.create, {
+        name: "Doomed Co",
+        templateId: "agency",
+      });
+
+      // Add an admin user, knowledge doc, room, SaaS subscription, and SaaS order.
+      const adminUserId = await t.run(async (ctx) => {
+        const users = await ctx.db.query("users").collect();
+        const found = users.find((u) => u.tokenIdentifier === "test|admin_user")!;
+        await ctx.db.insert("workspaceMembers", {
+          workspaceId,
+          userId: found._id,
+          role: "admin",
+        });
+        await ctx.db.insert("saasSubscriptions", {
+          workspaceId,
+          planSlug: "pro",
+          interval: "monthly",
+          status: "active",
+          source: "self",
+          currentPeriodStart: "2026-01-01T00:00:00Z",
+          currentPeriodEnd: "2026-02-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        });
+        await ctx.db.insert("saasOrders", {
+          workspaceId,
+          userId: found._id,
+          kind: "plan",
+          planSlug: "pro",
+          interval: "monthly",
+          amountCents: 2900,
+          currency: "USD",
+          paymentMethod: "gateway",
+          status: "approved",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        });
+        return found._id;
+      });
+      expect(adminUserId).toBeTruthy();
+
+      await owner.mutation(api.knowledge.addDoc, {
+        workspaceId,
+        title: "Secret Doc",
+        body: "Confidential company info",
+      });
+      const wsAgents = await owner.query(api.agents.list, { workspaceId });
+      await owner.mutation(api.rooms.create, {
+        workspaceId,
+        name: "Doomed Room",
+        participantAgentIds: [wsAgents[0]!._id],
+      });
+
+      // Non-owner admin cannot delete the company.
+      await expect(
+        admin.mutation(api.workspaces.remove, {
+          workspaceId,
+          confirmName: "Doomed Co",
+        }),
+      ).rejects.toThrow(/owner/i);
+
+      // Mismatched confirmation name is rejected.
+      await expect(
+        owner.mutation(api.workspaces.remove, {
+          workspaceId,
+          confirmName: "Wrong Name",
+        }),
+      ).rejects.toThrow(/does not match/i);
+
+      // Owner with exact name succeeds.
+      const res = await owner.mutation(api.workspaces.remove, {
+        workspaceId,
+        confirmName: "Doomed Co",
+      });
+      expect(res.deletedName).toBe("Doomed Co");
+      expect(await owner.query(api.workspaces.listMine, {})).toEqual([]);
+
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+      const remaining = await t.run(async (ctx) => ({
+        ws: await ctx.db.get("workspaces", workspaceId),
+        agents: await ctx.db.query("agents").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).collect(),
+        docs: await ctx.db.query("knowledgeDocs").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).collect(),
+        sops: await ctx.db.query("sops").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).collect(),
+        rules: await ctx.db.query("companyRules").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).collect(),
+        rooms: await ctx.db.query("rooms").withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", workspaceId)).collect(),
+        subs: await ctx.db.query("saasSubscriptions").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).collect(),
+        orders: await ctx.db.query("saasOrders").withIndex("by_workspace_and_created", (q) => q.eq("workspaceId", workspaceId)).collect(),
+      }));
+
+      expect(remaining.ws).toBeNull();
+      expect(remaining.agents).toEqual([]);
+      expect(remaining.docs).toEqual([]);
+      expect(remaining.sops).toEqual([]);
+      expect(remaining.rules).toEqual([]);
+      expect(remaining.rooms).toEqual([]);
+      expect(remaining.subs[0]?.status).toBe("canceled");
+      // Financial order records remain preserved for audit compliance.
+      expect(remaining.orders).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
