@@ -148,7 +148,7 @@ function AuthenticatedAdminShell() {
             </span>
             <div>
               <p className="text-sm font-semibold leading-tight">
-                {dashboard?.settings.brandName ?? "GrowthAgents"} Admin
+                {dashboard?.settings.brandName ?? "OMNI"} Admin
               </p>
               <p className="text-[11px] text-muted-foreground">Lean AI-SaaS Core</p>
             </div>

@@ -59,7 +59,7 @@ export default function HandoffClaimPage() {
           <div className="flex items-center gap-2 text-primary">
             <Rocket className="size-5" />
             <span className="text-xs font-semibold uppercase tracking-wider">
-              GrowthAgents Handoff
+              OMNI-COWORK Handoff
             </span>
           </div>
           {handoff === undefined ? (
@@ -76,7 +76,7 @@ export default function HandoffClaimPage() {
                 <Badge variant="secondary">v{handoff.version}</Badge>
               </CardTitle>
               <CardDescription>
-                {handoff.description || "Ready to install into your GrowthAgents workspace."}
+                {handoff.description || "Ready to install into your OMNI-COWORK workspace."}
               </CardDescription>
             </>
           )}
@@ -113,7 +113,7 @@ export default function HandoffClaimPage() {
             ) : !isAuthenticated ? (
               <div className="space-y-3">
                 <p className="text-xs text-muted-foreground">
-                  Sign in to install this agent into your company&apos;s GrowthAgents workspace.
+                  Sign in to install this agent into your company&apos;s OMNI-COWORK workspace.
                 </p>
                 <Button onClick={() => void signinRedirect()} className="w-full">
                   Sign in to Install Agent
@@ -145,7 +145,7 @@ export default function HandoffClaimPage() {
 
             <div className="pt-1 text-center">
               <Link to="/" className="text-xs text-muted-foreground hover:underline">
-                Back to GrowthAgents
+                Back to OMNI-COWORK
               </Link>
             </div>
           </CardContent>

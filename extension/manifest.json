@@ -1,16 +1,16 @@
 {
   "manifest_version": 3,
-  "name": "GrowthAgents — AI Workforce Side Panel",
-  "short_name": "GrowthAgents",
+  "name": "OMNI-COWORK — OMNI-AGENTS Side Panel",
+  "short_name": "OMNI-COWORK",
   "version": "1.0.0",
-  "description": "Chat with your GrowthAgents AI workforce and Projects right beside any open browser tab.",
+  "description": "Chat with your OMNI-AGENTS AI workforce and Projects right beside any open browser tab.",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "Open GrowthAgents Side Panel",
+    "default_title": "Open OMNI-COWORK Side Panel",
     "default_icon": {
       "16": "icons/icon-16.png",
       "48": "icons/icon-48.png",

@@ -1,4 +1,4 @@
-// GrowthAgents — Manifest V3 Service Worker
+// OMNI-COWORK — Manifest V3 Service Worker
 // Stateless and event-driven: manages native Side Panel launch, tab context extraction,
 // safe text insertion, and approved form-fill actions.
 

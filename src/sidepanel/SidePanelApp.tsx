@@ -814,7 +814,7 @@ function SidePanelWorkspace() {
           <button
             type="button"
             onClick={openWebTarget}
-            title="Open in GrowthAgents web app"
+            title="Open in OMNI-COWORK web app"
             className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
           >
             <ExternalLink className="size-3.5" />
@@ -1298,7 +1298,7 @@ function SidePanelWorkspace() {
           !agentId ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground">
               <Bot className="size-6 opacity-50" />
-              <p>Create or enable an agent in GrowthAgents to start chatting.</p>
+              <p>Create or enable an OMNI-AGENT in OMNI-COWORK to start chatting.</p>
             </div>
           ) : !sessionId || (agentMessages ?? []).length === 0 ? (
             <div className="flex h-full flex-col justify-between py-4">
@@ -1418,7 +1418,7 @@ function SidePanelWorkspace() {
         ) : !roomId ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-muted-foreground">
             <FolderKanban className="size-6 opacity-50" />
-            <p>Create an active Project in GrowthAgents to collaborate with your team.</p>
+            <p>Create an active Project in OMNI-COWORK to collaborate with your team.</p>
           </div>
         ) : (projectMessages ?? []).length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
@@ -1632,7 +1632,7 @@ function MicPermissionSetup() {
         </h1>
         <p className="text-xs text-muted-foreground">
           {status === "granted"
-            ? "You can now use voice dictation in the GrowthAgents Side Panel. Closing this tab..."
+            ? "You can now use voice dictation in the OMNI-COWORK Side Panel. Closing this tab..."
             : status === "denied"
               ? errMsg || "Click Allow in Chrome's address bar, then try again."
               : "Chrome requires microphone permission in a regular tab once before the Side Panel can use voice dictation."}

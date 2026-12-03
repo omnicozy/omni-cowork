@@ -134,7 +134,7 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
         setPassword("");
         toast.success(
           flow === "signUp"
-            ? "Account ready! Welcome to GrowthAgents."
+            ? "Account ready! Welcome to OMNI-COWORK."
             : "Signed in!",
         );
       } catch (err) {
@@ -204,7 +204,7 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
             <DialogHeader>
               <DialogTitle>
                 {flow === "signIn"
-                  ? "Sign in to GrowthAgents"
+                  ? "Sign in to OMNI-COWORK"
                   : "Create your account"}
               </DialogTitle>
               <DialogDescription>

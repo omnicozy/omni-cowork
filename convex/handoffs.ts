@@ -26,7 +26,7 @@ type BundledEval = {
 };
 
 type AgentBundlePayload = {
-  format: "growthagents-bundle-v1";
+  format: "omni-cowork-bundle-v1" | "growthagents-bundle-v1";
   agentName: string;
   color: string;
   version: number;
@@ -335,7 +335,7 @@ export const createHandoffLink = mutation({
     });
 
     const payload: AgentBundlePayload = {
-      format: "growthagents-bundle-v1",
+      format: "omni-cowork-bundle-v1",
       agentName: sourceAgent.name,
       color: sourceAgent.color,
       version: bundle.version,
@@ -429,8 +429,12 @@ export const importBundleJson = mutation({
     } catch {
       throw new ConvexError({ code: "BAD_REQUEST", message: "Invalid bundle JSON file" });
     }
-    if (parsed.format !== "growthagents-bundle-v1" || !parsed.agentName || !parsed.config) {
-      throw new ConvexError({ code: "BAD_REQUEST", message: "Unrecognized GrowthAgents bundle format" });
+    if (
+      (parsed.format !== "omni-cowork-bundle-v1" && parsed.format !== "growthagents-bundle-v1") ||
+      !parsed.agentName ||
+      !parsed.config
+    ) {
+      throw new ConvexError({ code: "BAD_REQUEST", message: "Unrecognized OMNI-COWORK bundle format" });
     }
     const agentName = cleanText(parsed.agentName, "Agent name", { min: 1, max: 60 });
     const color = typeof parsed.color === "string" && parsed.color ? parsed.color : "indigo";

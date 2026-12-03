@@ -112,7 +112,7 @@ export default function InstructionsSection() {
     <div className="space-y-4">
       {isCos && (
         <div className="rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">Built-in Chief of Staff:</span> Core GrowthAgents knowledge is protected automatically so your Chief of Staff always stays reliable. You can add personal preferences below.
+          <span className="font-medium text-foreground">Built-in Chief of Staff:</span> Core OMNI-COWORK knowledge is protected automatically so your Chief of Staff always stays reliable. You can add personal preferences below.
         </div>
       )}
       <p className="text-sm text-muted-foreground">

@@ -38,7 +38,7 @@ export function buildSystemPrompt({
   const instructions =
     config.instructions.trim() || "No custom instructions yet. Be a concise, helpful assistant.";
   return [
-    `You are ${agentName}, an AI agent built in GrowthAgents.`,
+    `You are ${agentName}, an OMNI-AGENT built in OMNI-COWORK.`,
     config.description.trim() && `Purpose: ${config.description.trim()}`,
     `## Instructions\n${instructions}`,
     buildPersonaBlock(config.traits),

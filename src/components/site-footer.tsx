@@ -16,7 +16,7 @@ export default function SiteFooter() {
           </Link>
         ))}
       </nav>
-      <p>&copy; {new Date().getFullYear()} GrowthAgents</p>
+      <p>&copy; {new Date().getFullYear()} OMNI-COWORK</p>
     </footer>
   );
 }

@@ -78,7 +78,7 @@ export async function getActiveTabMeta(): Promise<ActiveTabMeta | null> {
   if (!isChromeExtension()) {
     return {
       url: window.location.href,
-      title: document.title || "GrowthAgents Preview",
+      title: document.title || "OMNI-COWORK Preview",
       restricted: false,
       isPreview: true,
     };
@@ -109,7 +109,7 @@ export async function extractPageContext(
       ok: true,
       pageContext: {
         url: window.location.href,
-        title: document.title || "GrowthAgents Side Panel Preview",
+        title: document.title || "OMNI-COWORK Side Panel Preview",
         selection: selection || undefined,
         text: "Running in local browser preview mode. Load dist-extension in Chrome to read any open website tab.",
         fields: [

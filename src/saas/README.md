@@ -1,6 +1,6 @@
 # Lean AI-SaaS Core (`convex/saas` + `src/saas`)
 
-Drop-in, business-bound multi-tenant SaaS module built for **GrowthAgents** and reusable across future apps.
+Drop-in, business-bound multi-tenant SaaS module built for **OMNI** (**OMNI-COWORK** & future **OMNI-CRM**) and reusable across apps.
 
 ## Included Modules
 - `convex/saas/schema.ts` — `saasPlans`, `saasCreditPacks`, `saasSubscriptions`, `saasCreditWallets`, `saasCreditLedger`, `saasOrders`, `saasPlatformSettings`, `saasPlatformAdmins`, `saasAuditLogs`.

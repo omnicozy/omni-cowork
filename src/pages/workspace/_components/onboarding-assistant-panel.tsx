@@ -672,7 +672,7 @@ export default function OnboardingAssistantPanel({
                 Hi! I&apos;m {cosName}
               </p>
               <p className="pt-0.5 text-xs text-muted-foreground">
-                Your personal right-hand partner in {setup?.workspaceName ?? "GrowthAgents"}. Work directly with me anytime, or ask me to help hire specialists when you need them.
+                Your personal right-hand partner in {setup?.workspaceName ?? "OMNI-COWORK"}. Work directly with me anytime, or ask me to help hire specialists when you need them.
               </p>
             </div>
             {cos && setup?.isAdmin && (

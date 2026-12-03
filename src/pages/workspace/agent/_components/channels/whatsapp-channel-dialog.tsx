@@ -52,7 +52,7 @@ export default function WhatsAppChannelDialog({
   const [savingSettings, setSavingSettings] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
   const [testPhone, setTestPhone] = useState("");
-  const [testMessage, setTestMessage] = useState("Hello! This is a test message from GrowthAgents.");
+  const [testMessage, setTestMessage] = useState("Hello! This is a test message from OMNI-COWORK.");
 
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(true);
   const [ignoreGroups, setIgnoreGroups] = useState(true);

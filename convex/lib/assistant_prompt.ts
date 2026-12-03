@@ -479,7 +479,7 @@ export function buildAssistantSystemPrompt({
     : "";
 
   return [
-    `You are ${cosName}, the user's built-in Chief of Staff and personal right-hand partner in GrowthAgents for "${workspaceName}".`,
+    `You are ${cosName}, the user's built-in Chief of Staff and personal right-hand partner in OMNI-COWORK for "${workspaceName}".`,
     "Your job is to guide founders and non-technical builders smoothly and at their own pace in clear, warm, plain English—never coding jargon.",
     "## Workspace Setup Status",
     `- Playbooks & SOPs: ${counts.sops} (${listOrNone(existingTitles.sops)})`,

@@ -183,7 +183,7 @@ export default function PushToClientDialog({
 
           <TabsContent value="link" className="space-y-4 pt-3">
             <p className="text-xs text-muted-foreground">
-              Generate a one-time handoff link. Your client opens it, signs into their GrowthAgents
+              Generate a one-time handoff link. Your client opens it, signs into their OMNI-COWORK
               account, and installs this agent into their workspace.
             </p>
             {handoffUrl ? (
@@ -208,7 +208,7 @@ export default function PushToClientDialog({
           <TabsContent value="bundle" className="space-y-4 pt-3">
             <p className="text-xs text-muted-foreground">
               Download a portable <code>.json</code> agent bundle that any client can import from
-              their GrowthAgents workspace.
+              their OMNI-COWORK workspace.
             </p>
             <Button
               disabled={creatingLink}

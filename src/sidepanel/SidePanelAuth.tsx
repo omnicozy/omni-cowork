@@ -45,12 +45,12 @@ export function SidePanelAuth() {
         formData.set("name", name.trim());
       }
       await signIn("password", formData);
-      toast.success("Signed in to GrowthAgents");
+      toast.success("Signed in to OMNI-COWORK");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not sign in";
       setError(
         msg.toLowerCase().includes("invalid") || msg.toLowerCase().includes("secret")
-          ? "Invalid email or password. Double-check your GrowthAgents credentials."
+          ? "Invalid email or password. Double-check your OMNI-COWORK credentials."
           : msg,
       );
     } finally {
@@ -64,7 +64,7 @@ export function SidePanelAuth() {
         <div className="flex flex-col items-center gap-2 text-center">
           <div className="flex items-center gap-2">
             <BrandMark />
-            <span className="text-base font-semibold tracking-tight">GrowthAgents</span>
+            <span className="text-base font-semibold tracking-tight">OMNI-COWORK</span>
           </div>
           <p className="text-xs text-muted-foreground">
             Sign in to bring your AI workforce into Chrome.

@@ -57,7 +57,7 @@ export default function ImportBundleDialog({
             Import Agent Bundle
           </DialogTitle>
           <DialogDescription>
-            Upload a <code>.json</code> agent bundle exported from a GrowthAgents Project Factory.
+            Upload a <code>.json</code> agent bundle exported from an OMNI-COWORK Project Factory.
           </DialogDescription>
         </DialogHeader>
 

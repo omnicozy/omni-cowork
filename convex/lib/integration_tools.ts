@@ -484,7 +484,7 @@ export async function buildIntegrationToolset(
         const headers = {
           Authorization: `Bearer ${conn.accessToken}`,
           Accept: "application/vnd.github+json",
-          "User-Agent": "GrowthAgents",
+          "User-Agent": "OMNI-COWORK",
           "Content-Type": "application/json",
         };
         if (action === "search_repos") {

@@ -100,7 +100,7 @@ export async function ensureSaasCatalog(ctx: MutationCtx) {
   if (!existingSettings) {
     await ctx.db.insert("saasPlatformSettings", {
       key: "default",
-      brandName: "GrowthAgents",
+      brandName: "OMNI",
       currency: "USD",
       currencySymbol: "$",
       defaultTrialDays: 14,
@@ -119,7 +119,7 @@ export async function getPlatformSettingsOrDefault(ctx: QueryCtx) {
   return (
     row ?? {
       key: "default" as const,
-      brandName: "GrowthAgents",
+      brandName: "OMNI",
       currency: "USD",
       currencySymbol: "$",
       defaultTrialDays: 14,

@@ -465,7 +465,7 @@ export const listMessages = query({
       .map((m) => {
         const agent = m.sender.type === "agent" ? agents.get(m.sender.agentId) : undefined;
         const senderName =
-          m.sender.type === "user" ? m.sender.name : m.sender.type === "agent" ? (agent?.name ?? "Removed agent") : "GrowthAgents";
+          m.sender.type === "user" ? m.sender.name : m.sender.type === "agent" ? (agent?.name ?? "Removed agent") : "OMNI-COWORK";
         return {
           _id: m._id,
           _creationTime: m._creationTime,

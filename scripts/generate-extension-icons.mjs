@@ -3,7 +3,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 
 /**
- * Generates crisp GrowthAgents PNG icons (16x16, 48x48, 128x128) using Node's built-in zlib.
+ * Generates crisp OMNI-COWORK PNG icons (16x16, 48x48, 128x128) using Node's built-in zlib.
  * Design: Rounded blue diamond (#3b82f6 -> #2563eb) with a clean white center dot.
  */
 

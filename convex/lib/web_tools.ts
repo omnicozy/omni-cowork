@@ -156,7 +156,7 @@ export async function searchWebStructured(query: string): Promise<SearchResult[]
   if (!q) return [];
   const page = await safeFetch(
     new URL(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`),
-    { "User-Agent": "Mozilla/5.0 (compatible; GrowthAgents/1.0)" },
+    { "User-Agent": "Mozilla/5.0 (compatible; OMNI-COWORK/1.0)" },
   );
   return parseSearchResults(page.body);
 }
@@ -176,7 +176,7 @@ export async function readWebStructured(rawUrl: string): Promise<{
     };
   }
   try {
-    const page = await safeFetch(url, { "User-Agent": "Mozilla/5.0 (compatible; GrowthAgents/1.0)" });
+    const page = await safeFetch(url, { "User-Agent": "Mozilla/5.0 (compatible; OMNI-COWORK/1.0)" });
     if (!/text\/|json|xml/i.test(page.type)) {
       return { ok: false, url: url.toString(), text: "This page is not readable text." };
     }

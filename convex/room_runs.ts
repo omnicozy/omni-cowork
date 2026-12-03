@@ -57,7 +57,7 @@ export const getRunContext = internalQuery({
           ? m.sender.name
           : m.sender.type === "agent"
             ? (names.get(m.sender.agentId) ?? "Agent")
-            : "GrowthAgents";
+            : "OMNI-COWORK";
       return { role: "user", content: `[${name}]: ${m.content}` };
     });
     let canvasImageDataUrl: string | undefined;

@@ -106,7 +106,7 @@ async function startSession(agentId) {
     ...(version ? { version } : {}),
     auth: state,
     logger,
-    browser: Browsers.ubuntu("GrowthAgents"),
+    browser: Browsers.ubuntu("OMNI-COWORK"),
     printQRInTerminal: false,
     syncFullHistory: false,
   });

@@ -7,7 +7,7 @@ export default function BrandMark({ className }: {className?: string;}) {
         <span className="absolute inset-0 rotate-45 rounded-[5px] bg-primary" />
         <span className="absolute size-2 rounded-full bg-primary-foreground" />
       </span>
-      <span className="font-serif text-lg font-semibold tracking-tight">GrowthAgents
+      <span className="font-serif text-lg font-semibold tracking-tight">OMNI-COWORK
 
       </span>
     </span>);
