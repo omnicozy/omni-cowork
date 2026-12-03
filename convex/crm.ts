@@ -1,0 +1,2177 @@
+import { ConvexError, v } from "convex/values";
+import {
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import {
+  requireAdminRole,
+  requireEditorRole,
+  requireMember,
+} from "./lib/auth";
+import { assertNotSuspended } from "./lib/billing";
+import { cleanText } from "./lib/validation";
+import {
+  crmContactSource,
+  crmConversationMode,
+  crmConversationStatus,
+  crmStageSuggestionStatus,
+  crmStageValidator,
+} from "./schema/crm";
+
+export const DEFAULT_ESCALATION_KEYWORDS = [
+  "refund",
+  "complaint",
+  "angry",
+  "human",
+  "manager",
+  "speak to someone",
+  "cancel",
+  "urgent",
+];
+
+export const DEFAULT_CURRENCY = "USD";
+export const DEFAULT_DEVICE_ALERT_WAIT_SECONDS = 120;
+export const DEFAULT_DEVICE_ALERT_COOLDOWN_MINUTES = 30;
+
+const DEFAULT_STAGES = [
+  { id: "new_lead", name: "New Lead", color: "#6366f1", order: 0 },
+  { id: "contacted", name: "Contacted", color: "#0ea5e9", order: 1 },
+  { id: "qualified", name: "Qualified", color: "#f59e0b", order: 2 },
+  { id: "proposal", name: "Proposal", color: "#8b5cf6", order: 3 },
+  { id: "won", name: "Won", color: "#10b981", order: 4 },
+  { id: "lost", name: "Lost", color: "#64748b", order: 5 },
+];
+
+function normalizePhone(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const digits = raw.replace(/\D/g, "");
+  return digits.length > 0 ? digits.slice(0, 24) : undefined;
+}
+
+function jidToPhone(jid: string): string | undefined {
+  const raw = jid.split("@")[0] ?? "";
+  return normalizePhone(raw);
+}
+
+function cleanOptionalText(
+  value: string | undefined,
+  field: string,
+  max: number,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return cleanText(trimmed, field, { min: 1, max });
+}
+
+function cleanTags(tags: string[] | undefined): string[] {
+  if (!tags) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of tags) {
+    const cleaned = raw.trim().slice(0, 40);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+    if (result.length >= 20) break;
+  }
+  return result;
+}
+
+function cleanKeywords(keywords: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of keywords) {
+    const cleaned = raw.trim().toLowerCase().slice(0, 60);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    result.push(cleaned);
+    if (result.length >= 50) break;
+  }
+  return result;
+}
+
+function cleanAlertNumbers(numbers: string[] | undefined): string[] {
+  if (!numbers) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of numbers) {
+    const normalized = normalizePhone(raw);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push(normalized);
+    if (result.length >= 20) break;
+  }
+  return result;
+}
+
+function clampInt(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function assertSameWorkspace<T extends { workspaceId: Id<"workspaces"> }>(
+  doc: T | null,
+  expectedWorkspaceId: Id<"workspaces"> | undefined,
+  label: string,
+): T {
+  if (!doc) {
+    throw new ConvexError({ code: "NOT_FOUND", message: `${label} not found` });
+  }
+  if (expectedWorkspaceId && doc.workspaceId !== expectedWorkspaceId) {
+    throw new ConvexError({
+      code: "FORBIDDEN",
+      message: `${label} does not belong to this workspace`,
+    });
+  }
+  return doc;
+}
+
+async function resolveContactPipeline(
+  ctx: QueryCtx,
+  workspaceId: Id<"workspaces">,
+  pipelineId?: Id<"crmPipelines">,
+): Promise<Doc<"crmPipelines"> | null> {
+  if (pipelineId) {
+    const pipeline = await ctx.db.get("crmPipelines", pipelineId);
+    return assertSameWorkspace(pipeline, workspaceId, "Pipeline");
+  }
+  const pipelines = await ctx.db
+    .query("crmPipelines")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .take(20);
+  return pipelines.find((p) => p.isDefault) ?? pipelines[0] ?? null;
+}
+
+async function ensureWorkspaceDefaults(
+  ctx: MutationCtx,
+  workspaceId: Id<"workspaces">,
+): Promise<{
+  pipeline: Doc<"crmPipelines">;
+  settings: Doc<"crmSettings">;
+}> {
+  const nowIso = new Date().toISOString();
+  const existingPipelines = await ctx.db
+    .query("crmPipelines")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .take(20);
+
+  let pipeline =
+    existingPipelines.find((p) => p.isDefault) ?? existingPipelines[0] ?? null;
+
+  if (!pipeline) {
+    const pipelineId = await ctx.db.insert("crmPipelines", {
+      workspaceId,
+      name: "Sales Pipeline",
+      stages: DEFAULT_STAGES,
+      isDefault: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    pipeline = (await ctx.db.get("crmPipelines", pipelineId))!;
+  }
+
+  let settings = await ctx.db
+    .query("crmSettings")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .unique();
+
+  if (!settings) {
+    const settingsId = await ctx.db.insert("crmSettings", {
+      workspaceId,
+      escalationKeywords: DEFAULT_ESCALATION_KEYWORDS,
+      autoCreateContacts: true,
+      defaultCurrency: DEFAULT_CURRENCY,
+      updatedAt: nowIso,
+    });
+    settings = (await ctx.db.get("crmSettings", settingsId))!;
+  }
+
+  return { pipeline, settings };
+}
+
+export const ensureDefaults = mutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+    const { pipeline, settings } = await ensureWorkspaceDefaults(
+      ctx,
+      args.workspaceId,
+    );
+    return { pipelineId: pipeline._id, settingsId: settings._id };
+  },
+});
+
+export const listPipelines = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const pipelines = await ctx.db
+      .query("crmPipelines")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(50);
+    return pipelines.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+  },
+});
+
+export const upsertPipeline = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    pipelineId: v.optional(v.id("crmPipelines")),
+    name: v.string(),
+    stages: v.array(crmStageValidator),
+    isDefault: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    await requireAdminRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    const name = cleanText(args.name, "Pipeline name", { min: 1, max: 80 });
+    if (args.stages.length === 0 || args.stages.length > 20) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "A pipeline must have between 1 and 20 stages",
+      });
+    }
+
+    const seenStageIds = new Set<string>();
+    const stages = args.stages.map((s, idx) => {
+      const id = cleanText(s.id, "Stage ID", { min: 1, max: 40 });
+      if (seenStageIds.has(id)) {
+        throw new ConvexError({
+          code: "BAD_REQUEST",
+          message: `Duplicate stage ID: ${id}`,
+        });
+      }
+      seenStageIds.add(id);
+      return {
+        id,
+        name: cleanText(s.name, "Stage name", { min: 1, max: 60 }),
+        color: cleanText(s.color, "Stage color", { min: 1, max: 30 }),
+        order: Number.isFinite(s.order) ? s.order : idx,
+      };
+    });
+
+    const nowIso = new Date().toISOString();
+    const isDefault = Boolean(args.isDefault);
+
+    if (isDefault) {
+      const existing = await ctx.db
+        .query("crmPipelines")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .take(50);
+      await Promise.all(
+        existing
+          .filter((p) => p.isDefault && p._id !== args.pipelineId)
+          .map((p) =>
+            ctx.db.patch("crmPipelines", p._id, {
+              isDefault: false,
+              updatedAt: nowIso,
+            }),
+          ),
+      );
+    }
+
+    if (args.pipelineId) {
+      const existing = assertSameWorkspace(
+        await ctx.db.get("crmPipelines", args.pipelineId),
+        args.workspaceId,
+        "Pipeline",
+      );
+      await ctx.db.patch("crmPipelines", existing._id, {
+        name,
+        stages,
+        isDefault: args.isDefault ?? existing.isDefault,
+        updatedAt: nowIso,
+      });
+      return existing._id;
+    }
+
+    return await ctx.db.insert("crmPipelines", {
+      workspaceId: args.workspaceId,
+      name,
+      stages,
+      isDefault,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  },
+});
+
+export const deletePipeline = mutation({
+  args: {
+    pipelineId: v.id("crmPipelines"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const pipeline = assertSameWorkspace(
+      await ctx.db.get("crmPipelines", args.pipelineId),
+      args.workspaceId,
+      "Pipeline",
+    );
+    await requireAdminRole(ctx, pipeline.workspaceId);
+    await assertNotSuspended(ctx, pipeline.workspaceId);
+
+    const allPipelines = await ctx.db
+      .query("crmPipelines")
+      .withIndex("by_workspace", (q) =>
+        q.eq("workspaceId", pipeline.workspaceId),
+      )
+      .take(50);
+
+    if (allPipelines.length <= 1) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Cannot delete the only pipeline in this workspace",
+      });
+    }
+
+    const contacts = await ctx.db
+      .query("crmContacts")
+      .withIndex("by_workspace", (q) =>
+        q.eq("workspaceId", pipeline.workspaceId),
+      )
+      .take(500);
+    if (contacts.some((c) => c.pipelineId === pipeline._id)) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Move or delete contacts in this pipeline before deleting it",
+      });
+    }
+
+    await ctx.db.delete("crmPipelines", pipeline._id);
+    return null;
+  },
+});
+
+export const listContacts = query({
+  args: {
+    workspaceId: v.id("workspaces"),
+    pipelineId: v.optional(v.id("crmPipelines")),
+    stageId: v.optional(v.string()),
+    search: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+
+    let contacts: Doc<"crmContacts">[];
+    if (args.pipelineId && args.stageId) {
+      assertSameWorkspace(
+        await ctx.db.get("crmPipelines", args.pipelineId),
+        args.workspaceId,
+        "Pipeline",
+      );
+      contacts = await ctx.db
+        .query("crmContacts")
+        .withIndex("by_pipeline_and_stage", (q) =>
+          q.eq("pipelineId", args.pipelineId!).eq("stageId", args.stageId!),
+        )
+        .take(500);
+    } else {
+      contacts = await ctx.db
+        .query("crmContacts")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .take(500);
+      if (args.pipelineId) {
+        contacts = contacts.filter((c) => c.pipelineId === args.pipelineId);
+      }
+      if (args.stageId) {
+        contacts = contacts.filter((c) => c.stageId === args.stageId);
+      }
+    }
+
+    const term = args.search?.trim().toLowerCase();
+    if (term) {
+      contacts = contacts.filter(
+        (c) =>
+          c.name.toLowerCase().includes(term) ||
+          (c.phone && c.phone.toLowerCase().includes(term)) ||
+          (c.email && c.email.toLowerCase().includes(term)) ||
+          (c.company && c.company.toLowerCase().includes(term)) ||
+          c.tags.some((t) => t.toLowerCase().includes(term)),
+      );
+    }
+
+    return contacts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  },
+});
+
+export const getContact = query({
+  args: {
+    contactId: v.id("crmContacts"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const contact = assertSameWorkspace(
+      await ctx.db.get("crmContacts", args.contactId),
+      args.workspaceId,
+      "Contact",
+    );
+    await requireMember(ctx, contact.workspaceId);
+
+    const [tasks, conversations] = await Promise.all([
+      ctx.db
+        .query("crmTasks")
+        .withIndex("by_contact", (q) => q.eq("contactId", contact._id))
+        .take(100),
+      ctx.db
+        .query("crmConversations")
+        .withIndex("by_contact", (q) => q.eq("contactId", contact._id))
+        .take(20),
+    ]);
+
+    return { contact, tasks, conversations };
+  },
+});
+
+export const createContact = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    name: v.string(),
+    phone: v.optional(v.string()),
+    email: v.optional(v.string()),
+    company: v.optional(v.string()),
+    pipelineId: v.optional(v.id("crmPipelines")),
+    stageId: v.optional(v.string()),
+    dealValue: v.optional(v.number()),
+    currency: v.optional(v.string()),
+    tags: v.optional(v.array(v.string())),
+    notes: v.optional(v.string()),
+    assignedTo: v.optional(v.id("users")),
+    source: v.optional(crmContactSource),
+  },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    let pipeline = await resolveContactPipeline(
+      ctx,
+      args.workspaceId,
+      args.pipelineId,
+    );
+    if (!pipeline) {
+      const defaults = await ensureWorkspaceDefaults(ctx, args.workspaceId);
+      pipeline = defaults.pipeline;
+    }
+
+    const stageId = args.stageId ?? pipeline.stages[0]?.id ?? "new_lead";
+    if (!pipeline.stages.some((s) => s.id === stageId)) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Selected stage does not exist in this pipeline",
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    return await ctx.db.insert("crmContacts", {
+      workspaceId: args.workspaceId,
+      name: cleanText(args.name, "Contact name", { min: 1, max: 120 }),
+      phone: normalizePhone(args.phone),
+      email: cleanOptionalText(args.email, "Email", 160),
+      company: cleanOptionalText(args.company, "Company", 120),
+      pipelineId: pipeline._id,
+      stageId,
+      dealValue:
+        args.dealValue !== undefined && Number.isFinite(args.dealValue)
+          ? Math.max(0, args.dealValue)
+          : undefined,
+      currency: cleanOptionalText(args.currency, "Currency", 10)?.toUpperCase(),
+      tags: cleanTags(args.tags),
+      notes: cleanOptionalText(args.notes, "Notes", 4000),
+      assignedTo: args.assignedTo,
+      source: args.source ?? "manual",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  },
+});
+
+export const updateContact = mutation({
+  args: {
+    contactId: v.id("crmContacts"),
+    workspaceId: v.optional(v.id("workspaces")),
+    name: v.optional(v.string()),
+    phone: v.optional(v.string()),
+    email: v.optional(v.string()),
+    company: v.optional(v.string()),
+    pipelineId: v.optional(v.id("crmPipelines")),
+    stageId: v.optional(v.string()),
+    dealValue: v.optional(v.number()),
+    currency: v.optional(v.string()),
+    tags: v.optional(v.array(v.string())),
+    notes: v.optional(v.string()),
+    assignedTo: v.optional(v.id("users")),
+  },
+  handler: async (ctx, args) => {
+    const contact = assertSameWorkspace(
+      await ctx.db.get("crmContacts", args.contactId),
+      args.workspaceId,
+      "Contact",
+    );
+    await requireEditorRole(ctx, contact.workspaceId);
+    await assertNotSuspended(ctx, contact.workspaceId);
+
+    const targetPipelineId = args.pipelineId ?? contact.pipelineId;
+    const pipeline = assertSameWorkspace(
+      await ctx.db.get("crmPipelines", targetPipelineId),
+      contact.workspaceId,
+      "Pipeline",
+    );
+
+    const targetStageId = args.stageId ?? contact.stageId;
+    if (
+      (args.pipelineId !== undefined || args.stageId !== undefined) &&
+      !pipeline.stages.some((s) => s.id === targetStageId)
+    ) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Selected stage does not exist in this pipeline",
+      });
+    }
+
+    const patch: Partial<Doc<"crmContacts">> = {
+      updatedAt: new Date().toISOString(),
+    };
+    if (args.name !== undefined) {
+      patch.name = cleanText(args.name, "Contact name", { min: 1, max: 120 });
+    }
+    if (args.phone !== undefined) {
+      patch.phone = normalizePhone(args.phone);
+    }
+    if (args.email !== undefined) {
+      patch.email = cleanOptionalText(args.email, "Email", 160);
+    }
+    if (args.company !== undefined) {
+      patch.company = cleanOptionalText(args.company, "Company", 120);
+    }
+    if (args.pipelineId !== undefined) {
+      patch.pipelineId = pipeline._id;
+    }
+    if (args.stageId !== undefined) {
+      patch.stageId = targetStageId;
+    }
+    if (args.dealValue !== undefined) {
+      patch.dealValue = Number.isFinite(args.dealValue)
+        ? Math.max(0, args.dealValue)
+        : undefined;
+    }
+    if (args.currency !== undefined) {
+      patch.currency = cleanOptionalText(
+        args.currency,
+        "Currency",
+        10,
+      )?.toUpperCase();
+    }
+    if (args.tags !== undefined) {
+      patch.tags = cleanTags(args.tags);
+    }
+    if (args.notes !== undefined) {
+      patch.notes = cleanOptionalText(args.notes, "Notes", 4000);
+    }
+    if (args.assignedTo !== undefined) {
+      patch.assignedTo = args.assignedTo;
+    }
+
+    await ctx.db.patch("crmContacts", contact._id, patch);
+    return contact._id;
+  },
+});
+
+export const moveContactStage = mutation({
+  args: {
+    contactId: v.id("crmContacts"),
+    stageId: v.string(),
+    pipelineId: v.optional(v.id("crmPipelines")),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const contact = assertSameWorkspace(
+      await ctx.db.get("crmContacts", args.contactId),
+      args.workspaceId,
+      "Contact",
+    );
+    await requireEditorRole(ctx, contact.workspaceId);
+    await assertNotSuspended(ctx, contact.workspaceId);
+
+    const targetPipelineId = args.pipelineId ?? contact.pipelineId;
+    const pipeline = assertSameWorkspace(
+      await ctx.db.get("crmPipelines", targetPipelineId),
+      contact.workspaceId,
+      "Pipeline",
+    );
+
+    if (!pipeline.stages.some((s) => s.id === args.stageId)) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Target stage does not exist in this pipeline",
+      });
+    }
+
+    await ctx.db.patch("crmContacts", contact._id, {
+      pipelineId: pipeline._id,
+      stageId: args.stageId,
+      updatedAt: new Date().toISOString(),
+    });
+    return contact._id;
+  },
+});
+
+export const deleteContact = mutation({
+  args: {
+    contactId: v.id("crmContacts"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const contact = assertSameWorkspace(
+      await ctx.db.get("crmContacts", args.contactId),
+      args.workspaceId,
+      "Contact",
+    );
+    await requireEditorRole(ctx, contact.workspaceId);
+    await assertNotSuspended(ctx, contact.workspaceId);
+
+    const [tasks, conversations, suggestions] = await Promise.all([
+      ctx.db
+        .query("crmTasks")
+        .withIndex("by_contact", (q) => q.eq("contactId", contact._id))
+        .collect(),
+      ctx.db
+        .query("crmConversations")
+        .withIndex("by_contact", (q) => q.eq("contactId", contact._id))
+        .collect(),
+      ctx.db
+        .query("crmStageSuggestions")
+        .withIndex("by_contact", (q) => q.eq("contactId", contact._id))
+        .collect(),
+    ]);
+
+    for (const conv of conversations) {
+      const messages = await ctx.db
+        .query("crmMessages")
+        .withIndex("by_conversation", (q) => q.eq("conversationId", conv._id))
+        .collect();
+      await Promise.all(
+        messages.map((m) => ctx.db.delete("crmMessages", m._id)),
+      );
+      await ctx.db.delete("crmConversations", conv._id);
+    }
+
+    await Promise.all([
+      ...tasks.map((t) => ctx.db.delete("crmTasks", t._id)),
+      ...suggestions.map((s) => ctx.db.delete("crmStageSuggestions", s._id)),
+    ]);
+    await ctx.db.delete("crmContacts", contact._id);
+    return null;
+  },
+});
+
+export const listConversations = query({
+  args: {
+    workspaceId: v.id("workspaces"),
+    status: v.optional(crmConversationStatus),
+    mode: v.optional(crmConversationMode),
+  },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    let conversations = await ctx.db
+      .query("crmConversations")
+      .withIndex("by_workspace_and_last_message", (q) =>
+        q.eq("workspaceId", args.workspaceId),
+      )
+      .order("desc")
+      .take(200);
+
+    if (args.status) {
+      conversations = conversations.filter((c) => c.status === args.status);
+    }
+    if (args.mode) {
+      conversations = conversations.filter((c) => c.mode === args.mode);
+    }
+
+    const contacts = await Promise.all(
+      conversations.map((c) => ctx.db.get("crmContacts", c.contactId)),
+    );
+
+    return conversations.map((conv, idx) => {
+      const contact = contacts[idx];
+      return {
+        ...conv,
+        contact: contact
+          ? {
+              _id: contact._id,
+              name: contact.name,
+              phone: contact.phone,
+              company: contact.company,
+              stageId: contact.stageId,
+              pipelineId: contact.pipelineId,
+            }
+          : null,
+      };
+    });
+  },
+});
+
+export const getConversation = query({
+  args: {
+    conversationId: v.id("crmConversations"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const conversation = assertSameWorkspace(
+      await ctx.db.get("crmConversations", args.conversationId),
+      args.workspaceId,
+      "Conversation",
+    );
+    await requireMember(ctx, conversation.workspaceId);
+
+    const [contact, channel, messages] = await Promise.all([
+      ctx.db.get("crmContacts", conversation.contactId),
+      ctx.db.get("whatsappChannels", conversation.channelId),
+      ctx.db
+        .query("crmMessages")
+        .withIndex("by_conversation", (q) =>
+          q.eq("conversationId", conversation._id),
+        )
+        .order("asc")
+        .take(250),
+    ]);
+
+    return {
+      conversation,
+      contact,
+      channel: channel
+        ? {
+            _id: channel._id,
+            label: channel.label,
+            phoneNumber: channel.phoneNumber,
+            status: channel.status,
+          }
+        : null,
+      messages,
+    };
+  },
+});
+
+export const markConversationRead = mutation({
+  args: {
+    conversationId: v.id("crmConversations"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const conversation = assertSameWorkspace(
+      await ctx.db.get("crmConversations", args.conversationId),
+      args.workspaceId,
+      "Conversation",
+    );
+    await requireEditorRole(ctx, conversation.workspaceId);
+    await ctx.db.patch("crmConversations", conversation._id, {
+      unreadCount: 0,
+      updatedAt: new Date().toISOString(),
+    });
+    return null;
+  },
+});
+
+export const setConversationMode = mutation({
+  args: {
+    conversationId: v.id("crmConversations"),
+    mode: crmConversationMode,
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const conversation = assertSameWorkspace(
+      await ctx.db.get("crmConversations", args.conversationId),
+      args.workspaceId,
+      "Conversation",
+    );
+    await requireEditorRole(ctx, conversation.workspaceId);
+    await assertNotSuspended(ctx, conversation.workspaceId);
+
+    const patch: Partial<Doc<"crmConversations">> = {
+      mode: args.mode,
+      updatedAt: new Date().toISOString(),
+    };
+    if (args.mode === "ai" && conversation.status === "needs_human") {
+      patch.status = "open";
+      patch.escalationReason = undefined;
+    }
+
+    await ctx.db.patch("crmConversations", conversation._id, patch);
+    return conversation._id;
+  },
+});
+
+export const setConversationStatus = mutation({
+  args: {
+    conversationId: v.id("crmConversations"),
+    status: crmConversationStatus,
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const conversation = assertSameWorkspace(
+      await ctx.db.get("crmConversations", args.conversationId),
+      args.workspaceId,
+      "Conversation",
+    );
+    await requireEditorRole(ctx, conversation.workspaceId);
+    await assertNotSuspended(ctx, conversation.workspaceId);
+
+    await ctx.db.patch("crmConversations", conversation._id, {
+      status: args.status,
+      updatedAt: new Date().toISOString(),
+    });
+    return conversation._id;
+  },
+});
+
+export const sendHumanReply = mutation({
+  args: {
+    conversationId: v.id("crmConversations"),
+    content: v.string(),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const conversation = assertSameWorkspace(
+      await ctx.db.get("crmConversations", args.conversationId),
+      args.workspaceId,
+      "Conversation",
+    );
+    const { user } = await requireEditorRole(ctx, conversation.workspaceId);
+    await assertNotSuspended(ctx, conversation.workspaceId);
+
+    const content = cleanText(args.content, "Reply", { min: 1, max: 4000 });
+    const nowIso = new Date().toISOString();
+
+    const messageId = await ctx.db.insert("crmMessages", {
+      workspaceId: conversation.workspaceId,
+      conversationId: conversation._id,
+      direction: "outbound_human",
+      senderUserId: user._id,
+      senderName: user.name ?? user.email ?? "Teammate",
+      content,
+      createdAt: nowIso,
+    });
+
+    await ctx.db.patch("crmConversations", conversation._id, {
+      mode: "manual",
+      status: "open",
+      unreadCount: 0,
+      lastMessageAt: nowIso,
+      lastMessagePreview: content.slice(0, 120),
+      escalationReason: undefined,
+      updatedAt: nowIso,
+    });
+
+    const contact = await ctx.db.get("crmContacts", conversation.contactId);
+    if (contact) {
+      await ctx.db.patch("crmContacts", contact._id, {
+        lastContactedAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+
+    return messageId;
+  },
+});
+
+export const addWhisperNote = mutation({
+  args: {
+    conversationId: v.id("crmConversations"),
+    content: v.string(),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const conversation = assertSameWorkspace(
+      await ctx.db.get("crmConversations", args.conversationId),
+      args.workspaceId,
+      "Conversation",
+    );
+    const { user } = await requireEditorRole(ctx, conversation.workspaceId);
+    await assertNotSuspended(ctx, conversation.workspaceId);
+
+    const content = cleanText(args.content, "Whisper note", {
+      min: 1,
+      max: 4000,
+    });
+    const nowIso = new Date().toISOString();
+
+    const messageId = await ctx.db.insert("crmMessages", {
+      workspaceId: conversation.workspaceId,
+      conversationId: conversation._id,
+      direction: "whisper",
+      senderUserId: user._id,
+      senderName: user.name ?? user.email ?? "Teammate",
+      content,
+      createdAt: nowIso,
+    });
+
+    await ctx.db.patch("crmConversations", conversation._id, {
+      updatedAt: nowIso,
+    });
+
+    return messageId;
+  },
+});
+
+export const listTasks = query({
+  args: {
+    workspaceId: v.id("workspaces"),
+    contactId: v.optional(v.id("crmContacts")),
+    includeCompleted: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+
+    let tasks: Doc<"crmTasks">[];
+    if (args.contactId) {
+      assertSameWorkspace(
+        await ctx.db.get("crmContacts", args.contactId),
+        args.workspaceId,
+        "Contact",
+      );
+      tasks = await ctx.db
+        .query("crmTasks")
+        .withIndex("by_contact", (q) => q.eq("contactId", args.contactId))
+        .take(200);
+    } else {
+      tasks = await ctx.db
+        .query("crmTasks")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .take(300);
+    }
+
+    if (args.includeCompleted === false) {
+      tasks = tasks.filter((t) => !t.completed);
+    }
+
+    return tasks.sort((a, b) => {
+      if (a.completed !== b.completed) return Number(a.completed) - Number(b.completed);
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  },
+});
+
+export const createTask = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    contactId: v.optional(v.id("crmContacts")),
+    title: v.string(),
+    description: v.optional(v.string()),
+    dueAt: v.optional(v.string()),
+    assignedTo: v.optional(v.id("users")),
+  },
+  handler: async (ctx, args) => {
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    if (args.contactId) {
+      assertSameWorkspace(
+        await ctx.db.get("crmContacts", args.contactId),
+        args.workspaceId,
+        "Contact",
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    return await ctx.db.insert("crmTasks", {
+      workspaceId: args.workspaceId,
+      contactId: args.contactId,
+      title: cleanText(args.title, "Task title", { min: 1, max: 200 }),
+      description: cleanOptionalText(args.description, "Description", 4000),
+      dueAt: cleanOptionalText(args.dueAt, "Due date", 60),
+      completed: false,
+      assignedTo: args.assignedTo,
+      createdBy: user._id,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  },
+});
+
+export const toggleTask = mutation({
+  args: {
+    taskId: v.id("crmTasks"),
+    completed: v.optional(v.boolean()),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const task = assertSameWorkspace(
+      await ctx.db.get("crmTasks", args.taskId),
+      args.workspaceId,
+      "Task",
+    );
+    await requireEditorRole(ctx, task.workspaceId);
+    await assertNotSuspended(ctx, task.workspaceId);
+
+    const nextCompleted = args.completed ?? !task.completed;
+    const nowIso = new Date().toISOString();
+    await ctx.db.patch("crmTasks", task._id, {
+      completed: nextCompleted,
+      completedAt: nextCompleted ? nowIso : undefined,
+      updatedAt: nowIso,
+    });
+    return task._id;
+  },
+});
+
+export const deleteTask = mutation({
+  args: {
+    taskId: v.id("crmTasks"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const task = assertSameWorkspace(
+      await ctx.db.get("crmTasks", args.taskId),
+      args.workspaceId,
+      "Task",
+    );
+    await requireEditorRole(ctx, task.workspaceId);
+    await assertNotSuspended(ctx, task.workspaceId);
+    await ctx.db.delete("crmTasks", task._id);
+    return null;
+  },
+});
+
+export const getSettings = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const existing = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    if (!existing) {
+      return {
+        workspaceId: args.workspaceId,
+        escalationKeywords: DEFAULT_ESCALATION_KEYWORDS,
+        autoCreateContacts: true,
+        defaultCurrency: DEFAULT_CURRENCY,
+        deviceAlertEnabled: false,
+        deviceAlertNumbers: [] as string[],
+        deviceAlertWaitSeconds: DEFAULT_DEVICE_ALERT_WAIT_SECONDS,
+        deviceAlertCooldownMinutes: DEFAULT_DEVICE_ALERT_COOLDOWN_MINUTES,
+        lastDeviceAlertAt: undefined,
+        updatedAt: "",
+      };
+    }
+    return {
+      ...existing,
+      deviceAlertEnabled: existing.deviceAlertEnabled ?? false,
+      deviceAlertNumbers: existing.deviceAlertNumbers ?? [],
+      deviceAlertWaitSeconds:
+        existing.deviceAlertWaitSeconds ?? DEFAULT_DEVICE_ALERT_WAIT_SECONDS,
+      deviceAlertCooldownMinutes:
+        existing.deviceAlertCooldownMinutes ??
+        DEFAULT_DEVICE_ALERT_COOLDOWN_MINUTES,
+    };
+  },
+});
+
+export const updateSettings = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    escalationKeywords: v.array(v.string()),
+    autoCreateContacts: v.boolean(),
+    defaultCurrency: v.string(),
+    deviceAlertEnabled: v.optional(v.boolean()),
+    deviceAlertNumbers: v.optional(v.array(v.string())),
+    deviceAlertWaitSeconds: v.optional(v.number()),
+    deviceAlertCooldownMinutes: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await requireAdminRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    const escalationKeywords = cleanKeywords(args.escalationKeywords);
+    const defaultCurrency = cleanText(args.defaultCurrency, "Currency", {
+      min: 1,
+      max: 10,
+    }).toUpperCase();
+    const nowIso = new Date().toISOString();
+
+    const existing = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+
+    const deviceAlertEnabled =
+      args.deviceAlertEnabled ?? existing?.deviceAlertEnabled ?? false;
+    const deviceAlertNumbers =
+      args.deviceAlertNumbers !== undefined
+        ? cleanAlertNumbers(args.deviceAlertNumbers)
+        : (existing?.deviceAlertNumbers ?? []);
+    const deviceAlertWaitSeconds = clampInt(
+      args.deviceAlertWaitSeconds,
+      30,
+      3600,
+      existing?.deviceAlertWaitSeconds ?? DEFAULT_DEVICE_ALERT_WAIT_SECONDS,
+    );
+    const deviceAlertCooldownMinutes = clampInt(
+      args.deviceAlertCooldownMinutes,
+      5,
+      1440,
+      existing?.deviceAlertCooldownMinutes ??
+        DEFAULT_DEVICE_ALERT_COOLDOWN_MINUTES,
+    );
+
+    if (existing) {
+      await ctx.db.patch("crmSettings", existing._id, {
+        escalationKeywords,
+        autoCreateContacts: args.autoCreateContacts,
+        defaultCurrency,
+        deviceAlertEnabled,
+        deviceAlertNumbers,
+        deviceAlertWaitSeconds,
+        deviceAlertCooldownMinutes,
+        updatedAt: nowIso,
+      });
+      return existing._id;
+    }
+
+    return await ctx.db.insert("crmSettings", {
+      workspaceId: args.workspaceId,
+      escalationKeywords,
+      autoCreateContacts: args.autoCreateContacts,
+      defaultCurrency,
+      deviceAlertEnabled,
+      deviceAlertNumbers,
+      deviceAlertWaitSeconds,
+      deviceAlertCooldownMinutes,
+      updatedAt: nowIso,
+    });
+  },
+});
+
+export const recordInboundFromWhatsApp = internalMutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    channelId: v.id("whatsappChannels"),
+    externalJid: v.string(),
+    senderName: v.optional(v.string()),
+    content: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const nowIso = new Date().toISOString();
+    const content = args.content.slice(0, 4000);
+    const phone = jidToPhone(args.externalJid);
+    const { pipeline, settings } = await ensureWorkspaceDefaults(
+      ctx,
+      args.workspaceId,
+    );
+
+    let contact: Doc<"crmContacts"> | null = null;
+    if (phone) {
+      contact = await ctx.db
+        .query("crmContacts")
+        .withIndex("by_workspace_and_phone", (q) =>
+          q.eq("workspaceId", args.workspaceId).eq("phone", phone),
+        )
+        .first();
+    }
+
+    if (!contact) {
+      const displayName =
+        args.senderName?.trim().slice(0, 120) ||
+        phone ||
+        args.externalJid.slice(0, 120);
+      const contactId = await ctx.db.insert("crmContacts", {
+        workspaceId: args.workspaceId,
+        name: displayName,
+        phone,
+        pipelineId: pipeline._id,
+        stageId: pipeline.stages[0]?.id ?? "new_lead",
+        tags: [],
+        source: "whatsapp",
+        lastContactedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      contact = (await ctx.db.get("crmContacts", contactId))!;
+    } else {
+      const shouldUpdateName =
+        Boolean(args.senderName?.trim()) &&
+        (contact.name === phone || contact.name === args.externalJid);
+      await ctx.db.patch("crmContacts", contact._id, {
+        ...(shouldUpdateName
+          ? { name: args.senderName!.trim().slice(0, 120) }
+          : {}),
+        lastContactedAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+
+    let conversation = await ctx.db
+      .query("crmConversations")
+      .withIndex("by_channel_and_jid", (q) =>
+        q.eq("channelId", args.channelId).eq("externalJid", args.externalJid),
+      )
+      .first();
+
+    const lowerContent = content.toLowerCase();
+    const matchedKeyword = settings.escalationKeywords.find(
+      (kw) => kw.length > 0 && lowerContent.includes(kw.toLowerCase()),
+    );
+    const escalated = Boolean(matchedKeyword);
+
+    if (!conversation) {
+      const mode = escalated ? ("manual" as const) : ("ai" as const);
+      const status = escalated ? ("needs_human" as const) : ("open" as const);
+      const convId = await ctx.db.insert("crmConversations", {
+        workspaceId: args.workspaceId,
+        contactId: contact._id,
+        channelId: args.channelId,
+        externalJid: args.externalJid,
+        mode,
+        status,
+        unreadCount: 1,
+        lastMessageAt: nowIso,
+        lastMessagePreview: content.slice(0, 120),
+        escalationReason: escalated
+          ? `Matched keyword: ${matchedKeyword}`
+          : undefined,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      conversation = (await ctx.db.get("crmConversations", convId))!;
+    } else {
+      const nextMode = escalated ? ("manual" as const) : conversation.mode;
+      const nextStatus = escalated
+        ? ("needs_human" as const)
+        : conversation.status === "closed"
+          ? ("open" as const)
+          : conversation.status;
+      await ctx.db.patch("crmConversations", conversation._id, {
+        mode: nextMode,
+        status: nextStatus,
+        unreadCount: conversation.unreadCount + 1,
+        lastMessageAt: nowIso,
+        lastMessagePreview: content.slice(0, 120),
+        ...(escalated
+          ? { escalationReason: `Matched keyword: ${matchedKeyword}` }
+          : {}),
+        updatedAt: nowIso,
+      });
+      conversation = (await ctx.db.get("crmConversations", conversation._id))!;
+    }
+
+    await ctx.db.insert("crmMessages", {
+      workspaceId: args.workspaceId,
+      conversationId: conversation._id,
+      direction: "inbound",
+      senderName: args.senderName?.trim().slice(0, 120),
+      content,
+      createdAt: nowIso,
+    });
+
+    const shouldAiReply =
+      conversation.mode === "ai" &&
+      conversation.status !== "needs_human" &&
+      conversation.status !== "closed";
+
+    return {
+      conversationId: conversation._id,
+      contactId: contact._id,
+      shouldAiReply,
+      escalated,
+    };
+  },
+});
+
+export const recordOutboundAiFromWhatsApp = internalMutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    conversationId: v.id("crmConversations"),
+    agentId: v.optional(v.id("agents")),
+    agentName: v.optional(v.string()),
+    content: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const conversation = assertSameWorkspace(
+      await ctx.db.get("crmConversations", args.conversationId),
+      args.workspaceId,
+      "Conversation",
+    );
+    const nowIso = new Date().toISOString();
+    const content = args.content.slice(0, 4000);
+
+    const messageId = await ctx.db.insert("crmMessages", {
+      workspaceId: args.workspaceId,
+      conversationId: conversation._id,
+      direction: "outbound_ai",
+      senderAgentId: args.agentId,
+      senderName: args.agentName?.trim().slice(0, 120),
+      content,
+      createdAt: nowIso,
+    });
+
+    await ctx.db.patch("crmConversations", conversation._id, {
+      lastMessageAt: nowIso,
+      lastMessagePreview: content.slice(0, 120),
+      updatedAt: nowIso,
+    });
+
+    return messageId;
+  },
+});
+
+export const getCopilotContext = internalQuery({
+  args: { conversationId: v.id("crmConversations") },
+  handler: async (ctx, args) => {
+    const conversation = await ctx.db.get(
+      "crmConversations",
+      args.conversationId,
+    );
+    if (!conversation) {
+      throw new ConvexError({
+        code: "NOT_FOUND",
+        message: "Conversation not found",
+      });
+    }
+    await requireMember(ctx, conversation.workspaceId);
+    await assertNotSuspended(ctx, conversation.workspaceId);
+
+    const [contact, messages] = await Promise.all([
+      ctx.db.get("crmContacts", conversation.contactId),
+      ctx.db
+        .query("crmMessages")
+        .withIndex("by_conversation", (q) =>
+          q.eq("conversationId", conversation._id),
+        )
+        .order("desc")
+        .take(20),
+    ]);
+
+    return {
+      workspaceId: conversation.workspaceId,
+      conversation,
+      contact,
+      messages: messages.reverse(),
+    };
+  },
+});
+
+async function seedDemoDataForWorkspace(
+  ctx: MutationCtx,
+  workspaceId: Id<"workspaces">,
+  actingUserId: Id<"users">,
+) {
+  const existingContacts = await ctx.db
+    .query("crmContacts")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .take(1);
+
+  if (existingContacts.length > 0) {
+    return { seeded: false, reason: "Contacts already exist in this workspace." };
+  }
+
+  const now = Date.now();
+  const isoAgo = (minutesAgo: number) =>
+    new Date(now - minutesAgo * 60_000).toISOString();
+
+  // Ensure default pipeline & settings exist
+  const existingPipelines = await ctx.db
+    .query("crmPipelines")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .collect();
+  let pipeline = existingPipelines.find((p) => p.isDefault) ?? existingPipelines[0];
+  if (!pipeline) {
+    const pipelineId = await ctx.db.insert("crmPipelines", {
+      workspaceId,
+      name: "Sales Pipeline",
+      stages: DEFAULT_STAGES,
+      isDefault: true,
+      createdAt: isoAgo(14_400),
+      updatedAt: isoAgo(14_400),
+    });
+    pipeline = (await ctx.db.get("crmPipelines", pipelineId))!;
+  }
+
+  const existingSettings = await ctx.db
+    .query("crmSettings")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .unique();
+  if (!existingSettings) {
+    await ctx.db.insert("crmSettings", {
+      workspaceId,
+      escalationKeywords: DEFAULT_ESCALATION_KEYWORDS,
+      autoCreateContacts: true,
+      defaultCurrency: DEFAULT_CURRENCY,
+      updatedAt: isoAgo(14_400),
+    });
+  }
+
+  // Ensure a WhatsApp channel exists for linking conversations
+  const existingChannels = await ctx.db
+    .query("whatsappChannels")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .take(1);
+  const workspaceAgents = await ctx.db
+    .query("agents")
+    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+    .take(1);
+  const primaryAgent = workspaceAgents[0];
+
+  let channelId = existingChannels[0]?._id;
+  if (!channelId) {
+    channelId = await ctx.db.insert("whatsappChannels", {
+      workspaceId,
+      scope: "workspace",
+      label: "WhatsApp Sales Line",
+      routingMode: "single",
+      defaultAgentId: primaryAgent?._id,
+      status: "disconnected",
+      displayName: "OmniCorp WhatsApp",
+      autoReplyEnabled: true,
+      ignoreGroups: true,
+      dailyLimitEnabled: false,
+      dailyLimitCount: 100,
+      dailySentCount: 0,
+      scheduleEnabled: false,
+      activeDays: [1, 2, 3, 4, 5],
+      startHour: 9,
+      endHour: 18,
+      timezoneOffsetMinutes: 420,
+      updatedAt: isoAgo(14_400),
+    });
+  }
+
+  const demoLeads = [
+    {
+      name: "Rina Kusuma",
+      phone: "6281234567801",
+      email: "rina@nusantaratech.co.id",
+      company: "PT Nusantara Tech",
+      stageId: "qualified",
+      dealValue: 2500,
+      tags: ["Leads", "Enterprise"],
+      notes: "Evaluating 25 seats for sales & support team.",
+      source: "whatsapp" as const,
+      minutesAgo: 8,
+      mode: "manual" as const,
+      status: "needs_human" as const,
+      unreadCount: 2,
+      escalationReason: "Requested custom discount / manager",
+      messages: [
+        {
+          direction: "inbound" as const,
+          senderName: "Rina Kusuma",
+          content: "Hi team, we're looking at Omni-Growth for 25 team members. How does pricing work?",
+          minutesAgo: 25,
+        },
+        {
+          direction: "outbound_ai" as const,
+          senderName: primaryAgent?.name ?? "Chief of Staff",
+          content:
+            "Hi Rina! Great to meet you. For 25 seats we offer our Growth & Enterprise plans with shared WhatsApp inbox, AI auto-reply, and Kanban tracking. Would you like a quick breakdown?",
+          minutesAgo: 24,
+        },
+        {
+          direction: "inbound" as const,
+          senderName: "Rina Kusuma",
+          content: "Yes please! Also can I speak to a manager about a 20% annual discount?",
+          minutesAgo: 8,
+        },
+        {
+          direction: "whisper" as const,
+          senderName: "System Escalation",
+          content: "Escalated: customer asked for manager / discount. Rina has 25 seats ready — Nico to review 15% tier.",
+          minutesAgo: 8,
+        },
+      ],
+      task: {
+        title: "Send custom 25-seat proposal to Rina",
+        completed: false,
+        dueAt: new Date(now + 24 * 60 * 60_000).toISOString(),
+      },
+    },
+    {
+      name: "Budi Santoso",
+      phone: "6281398765432",
+      email: "budi@kopisenja.id",
+      company: "Kopi Senja Roastery",
+      stageId: "new_lead",
+      dealValue: 600,
+      tags: ["Leads", "SME"],
+      notes: "2 outlets in Jakarta, wants automated order replies.",
+      source: "whatsapp" as const,
+      minutesAgo: 18,
+      mode: "ai" as const,
+      status: "open" as const,
+      unreadCount: 1,
+      messages: [
+        {
+          direction: "inbound" as const,
+          senderName: "Budi Santoso",
+          content: "Halo, apakah bisa bantu automate chat order WhatsApp toko kami?",
+          minutesAgo: 22,
+        },
+        {
+          direction: "outbound_ai" as const,
+          senderName: primaryAgent?.name ?? "Chief of Staff",
+          content:
+            "Halo Pak Budi! Bisa banget. Omni-Growth bisa balas chat pelanggan otomatis 24/7 dan langsung masukin order ke pipeline. Saat ini timnya ada berapa orang Pak?",
+          minutesAgo: 21,
+        },
+        {
+          direction: "inbound" as const,
+          senderName: "Budi Santoso",
+          content: "Tim kami 4 orang, cabang ada 2 di Jakarta.",
+          minutesAgo: 18,
+        },
+      ],
+      task: {
+        title: "Check if Budi needs multi-number QR setup",
+        completed: false,
+        dueAt: new Date(now + 48 * 60 * 60_000).toISOString(),
+      },
+    },
+    {
+      name: "Clara Wijaya",
+      phone: "6281122334455",
+      email: "clara@studioruang.com",
+      company: "Studio Ruang",
+      stageId: "proposal",
+      dealValue: 1800,
+      tags: ["Leads", "Hot"],
+      notes: "Reviewed demo; waiting on partner sign-off.",
+      source: "whatsapp" as const,
+      minutesAgo: 65,
+      mode: "manual" as const,
+      status: "open" as const,
+      unreadCount: 0,
+      messages: [
+        {
+          direction: "inbound" as const,
+          senderName: "Clara Wijaya",
+          content: "Hi, could you share the updated proposal PDF for Studio Ruang?",
+          minutesAgo: 90,
+        },
+        {
+          direction: "outbound_human" as const,
+          senderName: "Nico Rumagit",
+          content:
+            "Hi Clara! Just sent over the revised proposal. Let me know once your partner has a chance to review it.",
+          minutesAgo: 65,
+        },
+      ],
+      task: {
+        title: "Follow up on signed proposal with Clara",
+        completed: false,
+        dueAt: new Date(now + 12 * 60 * 60_000).toISOString(),
+      },
+    },
+    {
+      name: "Andi Pratama",
+      phone: "6285211223344",
+      email: "andi@logistikcepat.id",
+      company: "Logistik Cepat",
+      stageId: "contacted",
+      dealValue: 1200,
+      tags: ["Leads"],
+      notes: "Interested in 1-week onboarding rollout.",
+      source: "whatsapp" as const,
+      minutesAgo: 240,
+      mode: "ai" as const,
+      status: "open" as const,
+      unreadCount: 0,
+      messages: [
+        {
+          direction: "inbound" as const,
+          senderName: "Andi Pratama",
+          content: "Berapa lama proses setup sampai tim kami bisa live?",
+          minutesAgo: 245,
+        },
+        {
+          direction: "outbound_ai" as const,
+          senderName: primaryAgent?.name ?? "Chief of Staff",
+          content:
+            "Untuk WhatsApp Personal hanya butuh sekitar 5 menit scan QR, dan seluruh tim bisa langsung pakai hari itu juga Pak Andi!",
+          minutesAgo: 240,
+        },
+      ],
+    },
+    {
+      name: "Siti Rahma",
+      phone: "6287899887766",
+      email: "siti@kulinerberkah.id",
+      company: "Kuliner Berkah",
+      stageId: "won",
+      dealValue: 1500,
+      tags: ["Customers"],
+      notes: "Live and onboarded cleanly.",
+      source: "whatsapp" as const,
+      minutesAgo: 1440,
+      mode: "manual" as const,
+      status: "closed" as const,
+      unreadCount: 0,
+      messages: [
+        {
+          direction: "inbound" as const,
+          senderName: "Siti Rahma",
+          content: "Terima kasih tim OmniCorp, onboarding hari ini lancar sekali!",
+          minutesAgo: 1450,
+        },
+        {
+          direction: "outbound_human" as const,
+          senderName: "Nico Rumagit",
+          content: "Sama-sama Bu Siti! Kabari kami kapan saja jika butuh bantuan.",
+          minutesAgo: 1440,
+        },
+      ],
+      task: {
+        title: "30-day onboarding check-in call",
+        completed: true,
+      },
+    },
+    {
+      name: "Doni Saputra",
+      phone: "6281900112233",
+      email: "doni@majujaya.co.id",
+      company: "Maju Jaya Trading",
+      stageId: "contacted",
+      dealValue: 950,
+      tags: ["Leads", "Follow-Up"],
+      notes: "No reply for 10 days — needs re-engagement.",
+      source: "manual" as const,
+      minutesAgo: 14_400, // 10 days ago -> shows in Stuck (>7d)
+    },
+  ];
+
+  let createdContacts = 0;
+  let createdConversations = 0;
+  let createdTasks = 0;
+
+  for (const lead of demoLeads) {
+    const contactTs = isoAgo(lead.minutesAgo);
+    const contactId = await ctx.db.insert("crmContacts", {
+      workspaceId,
+      name: lead.name,
+      phone: lead.phone,
+      email: lead.email,
+      company: lead.company,
+      pipelineId: pipeline._id,
+      stageId: lead.stageId,
+      dealValue: lead.dealValue,
+      currency: DEFAULT_CURRENCY,
+      tags: lead.tags,
+      notes: lead.notes,
+      assignedTo: actingUserId,
+      source: lead.source,
+      lastContactedAt: contactTs,
+      createdAt: contactTs,
+      updatedAt: contactTs,
+    });
+    createdContacts += 1;
+
+    if (lead.messages && lead.messages.length > 0 && lead.mode && lead.status) {
+      const lastMsg = lead.messages[lead.messages.length - 1];
+      const conversationId = await ctx.db.insert("crmConversations", {
+        workspaceId,
+        contactId,
+        channelId,
+        externalJid: `${lead.phone}@s.whatsapp.net`,
+        mode: lead.mode,
+        status: lead.status,
+        assignedTo: actingUserId,
+        unreadCount: lead.unreadCount ?? 0,
+        lastMessageAt: isoAgo(lastMsg.minutesAgo),
+        lastMessagePreview: lastMsg.content.slice(0, 120),
+        escalationReason: lead.escalationReason,
+        createdAt: isoAgo(lead.messages[0].minutesAgo),
+        updatedAt: isoAgo(lastMsg.minutesAgo),
+      });
+      createdConversations += 1;
+
+      for (const msg of lead.messages) {
+        await ctx.db.insert("crmMessages", {
+          workspaceId,
+          conversationId,
+          direction: msg.direction,
+          senderUserId:
+            msg.direction === "outbound_human" ? actingUserId : undefined,
+          senderAgentId:
+            msg.direction === "outbound_ai" ? primaryAgent?._id : undefined,
+          senderName: msg.senderName,
+          content: msg.content,
+          createdAt: isoAgo(msg.minutesAgo),
+        });
+      }
+    }
+
+    if (lead.task) {
+      await ctx.db.insert("crmTasks", {
+        workspaceId,
+        contactId,
+        title: lead.task.title,
+        dueAt: lead.task.dueAt,
+        completed: lead.task.completed,
+        completedAt: lead.task.completed ? isoAgo(720) : undefined,
+        assignedTo: actingUserId,
+        createdBy: actingUserId,
+        createdAt: contactTs,
+        updatedAt: contactTs,
+      });
+      createdTasks += 1;
+    }
+  }
+
+  return {
+    seeded: true,
+    createdContacts,
+    createdConversations,
+    createdTasks,
+  };
+}
+
+export const seedDemoData = mutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+    return await seedDemoDataForWorkspace(ctx, args.workspaceId, user._id);
+  },
+});
+
+export const seedDemoDataInternal = internalMutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    const workspace = await ctx.db.get("workspaces", args.workspaceId);
+    if (!workspace) {
+      throw new ConvexError({
+        code: "NOT_FOUND",
+        message: "Workspace not found",
+      });
+    }
+    const members = await ctx.db
+      .query("workspaceMembers")
+      .withIndex("by_workspace_and_user", (q) =>
+        q.eq("workspaceId", args.workspaceId),
+      )
+      .take(1);
+    const actingUserId = members[0]?.userId;
+    if (!actingUserId) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Workspace has no members",
+      });
+    }
+    return await seedDemoDataForWorkspace(ctx, args.workspaceId, actingUserId);
+  },
+});
+
+export const listStageSuggestions = query({
+  args: {
+    workspaceId: v.id("workspaces"),
+    status: v.optional(crmStageSuggestionStatus),
+  },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const suggestions = args.status
+      ? await ctx.db
+          .query("crmStageSuggestions")
+          .withIndex("by_workspace_and_status", (q) =>
+            q.eq("workspaceId", args.workspaceId).eq("status", args.status!),
+          )
+          .order("desc")
+          .take(100)
+      : await ctx.db
+          .query("crmStageSuggestions")
+          .withIndex("by_workspace_and_status", (q) =>
+            q.eq("workspaceId", args.workspaceId),
+          )
+          .order("desc")
+          .take(100);
+
+    const contacts = await Promise.all(
+      suggestions.map((s) => ctx.db.get("crmContacts", s.contactId)),
+    );
+
+    return suggestions.map((s, idx) => {
+      const contact = contacts[idx];
+      return {
+        ...s,
+        contact:
+          contact && contact.workspaceId === args.workspaceId
+            ? {
+                _id: contact._id,
+                name: contact.name,
+                phone: contact.phone,
+                stageId: contact.stageId,
+                pipelineId: contact.pipelineId,
+              }
+            : null,
+      };
+    });
+  },
+});
+
+export const resolveStageSuggestion = mutation({
+  args: {
+    suggestionId: v.id("crmStageSuggestions"),
+    decision: v.union(v.literal("approved"), v.literal("dismissed")),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const suggestion = assertSameWorkspace(
+      await ctx.db.get("crmStageSuggestions", args.suggestionId),
+      args.workspaceId,
+      "Stage suggestion",
+    );
+    const { user } = await requireEditorRole(ctx, suggestion.workspaceId);
+    await assertNotSuspended(ctx, suggestion.workspaceId);
+
+    if (suggestion.status !== "pending") {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Stage suggestion has already been resolved",
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+
+    if (args.decision === "approved") {
+      const contact = assertSameWorkspace(
+        await ctx.db.get("crmContacts", suggestion.contactId),
+        suggestion.workspaceId,
+        "Contact",
+      );
+      const pipeline = assertSameWorkspace(
+        await ctx.db.get("crmPipelines", contact.pipelineId),
+        suggestion.workspaceId,
+        "Pipeline",
+      );
+      if (!pipeline.stages.some((st) => st.id === suggestion.toStageId)) {
+        throw new ConvexError({
+          code: "BAD_REQUEST",
+          message: "Target stage does not exist in this pipeline",
+        });
+      }
+      await ctx.db.patch("crmContacts", contact._id, {
+        stageId: suggestion.toStageId,
+        updatedAt: nowIso,
+      });
+    }
+
+    await ctx.db.patch("crmStageSuggestions", suggestion._id, {
+      status: args.decision,
+      resolvedBy: user._id,
+      resolvedAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    return {
+      suggestionId: suggestion._id,
+      status: args.decision,
+      moved: args.decision === "approved",
+    };
+  },
+});
+
+export const getStageScanContextInternal = internalQuery({
+  args: {
+    workspaceId: v.id("workspaces"),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    const limit = clampInt(args.limit, 1, 25, 15);
+    const [pipelines, conversations, pendingSuggestions] = await Promise.all([
+      ctx.db
+        .query("crmPipelines")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .take(20),
+      ctx.db
+        .query("crmConversations")
+        .withIndex("by_workspace_and_last_message", (q) =>
+          q.eq("workspaceId", args.workspaceId),
+        )
+        .order("desc")
+        .take(limit * 2),
+      ctx.db
+        .query("crmStageSuggestions")
+        .withIndex("by_workspace_and_status", (q) =>
+          q.eq("workspaceId", args.workspaceId).eq("status", "pending"),
+        )
+        .take(200),
+    ]);
+
+    const pendingContactIds = new Set(
+      pendingSuggestions.map((s) => s.contactId),
+    );
+    const pipelineMap = new Map(pipelines.map((p) => [p._id, p]));
+
+    const candidates: Array<{
+      contactId: Id<"crmContacts">;
+      contactName: string;
+      conversationId: Id<"crmConversations">;
+      pipelineId: Id<"crmPipelines">;
+      currentStageId: string;
+      availableStages: Array<{ id: string; name: string; order: number }>;
+      messages: Array<{ direction: string; content: string; createdAt: string }>;
+    }> = [];
+
+    for (const conv of conversations) {
+      if (conv.status === "closed") continue;
+      if (pendingContactIds.has(conv.contactId)) continue;
+
+      const contact = await ctx.db.get("crmContacts", conv.contactId);
+      if (!contact || contact.workspaceId !== args.workspaceId) continue;
+
+      const pipeline = pipelineMap.get(contact.pipelineId);
+      if (!pipeline || pipeline.stages.length < 2) continue;
+
+      const recentMessages = await ctx.db
+        .query("crmMessages")
+        .withIndex("by_conversation", (q) => q.eq("conversationId", conv._id))
+        .order("desc")
+        .take(8);
+
+      const nonWhisper = recentMessages
+        .filter((m) => m.direction !== "whisper")
+        .reverse()
+        .map((m) => ({
+          direction: m.direction,
+          content: m.content,
+          createdAt: m.createdAt,
+        }));
+
+      if (nonWhisper.length === 0) continue;
+
+      candidates.push({
+        contactId: contact._id,
+        contactName: contact.name,
+        conversationId: conv._id,
+        pipelineId: pipeline._id,
+        currentStageId: contact.stageId,
+        availableStages: pipeline.stages
+          .slice()
+          .sort((a, b) => a.order - b.order)
+          .map((st) => ({ id: st.id, name: st.name, order: st.order })),
+        messages: nonWhisper,
+      });
+
+      if (candidates.length >= limit) break;
+    }
+
+    return {
+      workspaceId: args.workspaceId,
+      candidates,
+    };
+  },
+});
+
+export const saveStageSuggestionsInternal = internalMutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    suggestions: v.array(
+      v.object({
+        contactId: v.id("crmContacts"),
+        conversationId: v.optional(v.id("crmConversations")),
+        toStageId: v.string(),
+        confidence: v.optional(v.number()),
+        reason: v.string(),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const nowIso = new Date().toISOString();
+    const existingPending = await ctx.db
+      .query("crmStageSuggestions")
+      .withIndex("by_workspace_and_status", (q) =>
+        q.eq("workspaceId", args.workspaceId).eq("status", "pending"),
+      )
+      .take(200);
+    const pendingContactIds = new Set(
+      existingPending.map((s) => s.contactId),
+    );
+
+    const insertedIds: Id<"crmStageSuggestions">[] = [];
+
+    for (const item of args.suggestions) {
+      if (pendingContactIds.has(item.contactId)) continue;
+
+      const contact = await ctx.db.get("crmContacts", item.contactId);
+      if (!contact || contact.workspaceId !== args.workspaceId) continue;
+      if (contact.stageId === item.toStageId) continue;
+
+      const pipeline = await ctx.db.get("crmPipelines", contact.pipelineId);
+      if (!pipeline || pipeline.workspaceId !== args.workspaceId) continue;
+      if (!pipeline.stages.some((st) => st.id === item.toStageId)) continue;
+
+      if (item.conversationId) {
+        const conv = await ctx.db.get("crmConversations", item.conversationId);
+        if (!conv || conv.workspaceId !== args.workspaceId) continue;
+      }
+
+      const reason = cleanText(item.reason, "Reason", { min: 1, max: 300 });
+      const confidence =
+        item.confidence !== undefined && Number.isFinite(item.confidence)
+          ? Math.min(1, Math.max(0, item.confidence))
+          : undefined;
+
+      const id = await ctx.db.insert("crmStageSuggestions", {
+        workspaceId: args.workspaceId,
+        contactId: contact._id,
+        conversationId: item.conversationId,
+        fromStageId: contact.stageId,
+        toStageId: item.toStageId,
+        confidence,
+        reason,
+        status: "pending",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      pendingContactIds.add(contact._id);
+      insertedIds.push(id);
+    }
+
+    return insertedIds;
+  },
+});
+
+export const listBroadcasts = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    return await ctx.db
+      .query("crmBroadcasts")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .order("desc")
+      .take(50);
+  },
+});
+
+export const createBroadcast = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    name: v.string(),
+    channelId: v.optional(v.id("whatsappChannels")),
+    messageTemplate: v.string(),
+    targetStageId: v.optional(v.string()),
+    targetTag: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    const name = cleanText(args.name, "Broadcast name", { min: 1, max: 100 });
+    const messageTemplate = cleanText(
+      args.messageTemplate,
+      "Message template",
+      { min: 1, max: 2000 },
+    );
+
+    if (args.channelId) {
+      assertSameWorkspace(
+        await ctx.db.get("whatsappChannels", args.channelId),
+        args.workspaceId,
+        "WhatsApp channel",
+      );
+    }
+
+    const contacts = await ctx.db
+      .query("crmContacts")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(500);
+
+    const normalizedTag = cleanOptionalText(args.targetTag, "Target tag", 40);
+    const targetStageId = cleanOptionalText(
+      args.targetStageId,
+      "Target stage",
+      80,
+    );
+
+    const recipients = contacts.filter((c) => {
+      if (!c.phone) return false;
+      if (targetStageId && c.stageId !== targetStageId) return false;
+      if (
+        normalizedTag &&
+        !c.tags.some((t) => t.toLowerCase() === normalizedTag.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const nowIso = new Date().toISOString();
+    return await ctx.db.insert("crmBroadcasts", {
+      workspaceId: args.workspaceId,
+      name,
+      channelId: args.channelId,
+      messageTemplate,
+      targetStageId,
+      targetTag: normalizedTag,
+      recipientCount: recipients.length,
+      sentCount: 0,
+      failedCount: 0,
+      status: "draft",
+      createdBy: user._id,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  },
+});
+
+export const completeBroadcast = mutation({
+  args: {
+    broadcastId: v.id("crmBroadcasts"),
+    workspaceId: v.optional(v.id("workspaces")),
+    sentCount: v.number(),
+    failedCount: v.number(),
+    status: v.optional(v.union(v.literal("completed"), v.literal("failed"))),
+  },
+  handler: async (ctx, args) => {
+    const broadcast = assertSameWorkspace(
+      await ctx.db.get("crmBroadcasts", args.broadcastId),
+      args.workspaceId,
+      "Broadcast",
+    );
+    await requireEditorRole(ctx, broadcast.workspaceId);
+    await assertNotSuspended(ctx, broadcast.workspaceId);
+
+    const nowIso = new Date().toISOString();
+    await ctx.db.patch("crmBroadcasts", broadcast._id, {
+      sentCount: Math.max(0, Math.round(args.sentCount)),
+      failedCount: Math.max(0, Math.round(args.failedCount)),
+      status: args.status ?? "completed",
+      completedAt: nowIso,
+      updatedAt: nowIso,
+    });
+    return broadcast._id;
+  },
+});
+
+export const deleteBroadcast = mutation({
+  args: {
+    broadcastId: v.id("crmBroadcasts"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const broadcast = assertSameWorkspace(
+      await ctx.db.get("crmBroadcasts", args.broadcastId),
+      args.workspaceId,
+      "Broadcast",
+    );
+    await requireEditorRole(ctx, broadcast.workspaceId);
+    await assertNotSuspended(ctx, broadcast.workspaceId);
+
+    await ctx.db.delete("crmBroadcasts", broadcast._id);
+    return null;
+  },
+});
