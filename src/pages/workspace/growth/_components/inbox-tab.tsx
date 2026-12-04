@@ -562,7 +562,7 @@ export default function InboxTab({
       let gatewayNotice: string | null = null;
       const linkedChannel = channelMap.get(activeConversation.channelId);
       const targetPhone =
-        activeContact?.phone || activeConversation.externalJid.split("@")[0] || "";
+        activeContact?.phone || activeConversation.externalJid || "";
 
       if (activeConversation.channelId && targetPhone) {
         const basePath =

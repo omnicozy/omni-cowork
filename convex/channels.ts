@@ -795,6 +795,7 @@ export const prepareInboundReply = internalMutation({
     channelId: v.optional(v.id("whatsappChannels")),
     agentId: v.optional(v.id("agents")),
     remoteJid: v.string(),
+    senderPhone: v.optional(v.string()),
     isGroup: v.boolean(),
     senderName: v.optional(v.string()),
     text: v.string(),
@@ -812,7 +813,13 @@ export const prepareInboundReply = internalMutation({
     if (!workspace || workspace.suspendedAt) return null;
 
     // 1. Identify whether sender is a verified internal teammate before routing.
-    const senderDigits = args.remoteJid.split("@")[0]?.replace(/\D/g, "") ?? "";
+    // Never treat a WhatsApp privacy @lid identifier as raw phone digits.
+    const explicitPhoneDigits = args.senderPhone?.replace(/\D/g, "") ?? "";
+    const senderDigits =
+      explicitPhoneDigits ||
+      (args.remoteJid.toLowerCase().endsWith("@lid")
+        ? ""
+        : (args.remoteJid.split("@")[0]?.split(":")[0]?.replace(/\D/g, "") ?? ""));
     const workspaceMembers = await ctx.db
       .query("workspaceMembers")
       .withIndex("by_workspace_and_user", (q) => q.eq("workspaceId", channel.workspaceId))
@@ -1082,6 +1089,7 @@ export const handleInboundMessage = internalAction({
     channelId: v.optional(v.id("whatsappChannels")),
     agentId: v.optional(v.id("agents")),
     remoteJid: v.string(),
+    senderPhone: v.optional(v.string()),
     isGroup: v.boolean(),
     senderName: v.optional(v.string()),
     text: v.string(),
@@ -1113,6 +1121,7 @@ export const handleInboundMessage = internalAction({
         workspaceId: prepared.workspaceId,
         channelId: prepared.channelId,
         externalJid: args.remoteJid,
+        ...(args.senderPhone ? { senderPhone: args.senderPhone } : {}),
         senderName: args.senderName,
         content: args.text,
       });

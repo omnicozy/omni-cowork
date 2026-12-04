@@ -60,8 +60,19 @@ function normalizePhone(raw?: string): string | undefined {
   return digits.length > 0 ? digits.slice(0, 24) : undefined;
 }
 
-function jidToPhone(jid: string): string | undefined {
-  const raw = jid.split("@")[0] ?? "";
+function jidToPhone(jid: string, explicitPhone?: string): string | undefined {
+  const fromExplicit = normalizePhone(explicitPhone);
+  if (fromExplicit) return fromExplicit;
+  const lower = jid.toLowerCase();
+  // Never interpret WhatsApp internal privacy IDs (@lid), group JIDs, or broadcasts as phone numbers.
+  if (
+    lower.endsWith("@lid") ||
+    lower.endsWith("@g.us") ||
+    lower.endsWith("@broadcast")
+  ) {
+    return undefined;
+  }
+  const raw = (jid.split("@")[0] ?? "").split(":")[0] ?? "";
   return normalizePhone(raw);
 }
 
@@ -1395,27 +1406,77 @@ export const recordInboundFromWhatsApp = internalMutation({
     workspaceId: v.id("workspaces"),
     channelId: v.id("whatsappChannels"),
     externalJid: v.string(),
+    senderPhone: v.optional(v.string()),
     senderName: v.optional(v.string()),
     content: v.string(),
   },
   handler: async (ctx, args) => {
     const nowIso = new Date().toISOString();
     const content = args.content.slice(0, 4000);
-    const phone = jidToPhone(args.externalJid);
+    const lowerJid = args.externalJid.toLowerCase();
+    const lidDigits = lowerJid.endsWith("@lid")
+      ? normalizePhone((args.externalJid.split("@")[0] ?? "").split(":")[0])
+      : undefined;
+    const phone = jidToPhone(args.externalJid, args.senderPhone);
     const { pipeline, settings } = await ensureWorkspaceDefaults(
       ctx,
       args.workspaceId,
     );
 
-    let createdContact = false;
-    let contact: Doc<"crmContacts"> | null = null;
+    let conversation = await ctx.db
+      .query("crmConversations")
+      .withIndex("by_channel_and_jid", (q) =>
+        q.eq("channelId", args.channelId).eq("externalJid", args.externalJid),
+      )
+      .first();
+
+    let contactByPhone: Doc<"crmContacts"> | null = null;
     if (phone) {
-      contact = await ctx.db
+      contactByPhone = await ctx.db
         .query("crmContacts")
         .withIndex("by_workspace_and_phone", (q) =>
           q.eq("workspaceId", args.workspaceId).eq("phone", phone),
         )
         .first();
+    }
+
+    let conversationContact: Doc<"crmContacts"> | null = conversation
+      ? await ctx.db.get("crmContacts", conversation.contactId)
+      : null;
+    if (
+      conversationContact &&
+      conversationContact.workspaceId !== args.workspaceId
+    ) {
+      conversationContact = null;
+    }
+
+    let createdContact = false;
+    let contact: Doc<"crmContacts"> | null =
+      contactByPhone ?? conversationContact;
+
+    // Self-heal an existing @lid-corrupted contact when the real phone is now resolved.
+    if (
+      conversationContact &&
+      phone &&
+      (!conversationContact.phone ||
+        (lidDigits && conversationContact.phone === lidDigits))
+    ) {
+      if (!contactByPhone || contactByPhone._id === conversationContact._id) {
+        const cleanedSenderName = args.senderName?.trim().slice(0, 120);
+        const shouldFixName =
+          Boolean(cleanedSenderName) &&
+          (conversationContact.name === lidDigits ||
+            conversationContact.name === args.externalJid ||
+            conversationContact.name === `+${lidDigits}`);
+        await ctx.db.patch("crmContacts", conversationContact._id, {
+          phone,
+          ...(shouldFixName ? { name: cleanedSenderName } : {}),
+          updatedAt: nowIso,
+        });
+        contact = (await ctx.db.get("crmContacts", conversationContact._id))!;
+      } else {
+        contact = contactByPhone;
+      }
     }
 
     if (!contact) {
@@ -1427,7 +1488,7 @@ export const recordInboundFromWhatsApp = internalMutation({
       const contactId = await ctx.db.insert("crmContacts", {
         workspaceId: args.workspaceId,
         name: displayName,
-        phone,
+        ...(phone ? { phone } : {}),
         pipelineId: pipeline._id,
         stageId: pipeline.stages[0]?.id ?? "new_lead",
         tags: [],
@@ -1438,24 +1499,23 @@ export const recordInboundFromWhatsApp = internalMutation({
       });
       contact = (await ctx.db.get("crmContacts", contactId))!;
     } else {
+      const cleanedSenderName = args.senderName?.trim().slice(0, 120);
       const shouldUpdateName =
-        Boolean(args.senderName?.trim()) &&
-        (contact.name === phone || contact.name === args.externalJid);
+        Boolean(cleanedSenderName) &&
+        (contact.name === phone ||
+          contact.name === args.externalJid ||
+          (lidDigits !== undefined && contact.name === lidDigits));
+      const shouldFillMissingPhone =
+        Boolean(phone) &&
+        (!contact.phone || (lidDigits !== undefined && contact.phone === lidDigits));
       await ctx.db.patch("crmContacts", contact._id, {
-        ...(shouldUpdateName
-          ? { name: args.senderName!.trim().slice(0, 120) }
-          : {}),
+        ...(shouldUpdateName ? { name: cleanedSenderName } : {}),
+        ...(shouldFillMissingPhone ? { phone } : {}),
         lastContactedAt: nowIso,
         updatedAt: nowIso,
       });
+      contact = (await ctx.db.get("crmContacts", contact._id))!;
     }
-
-    let conversation = await ctx.db
-      .query("crmConversations")
-      .withIndex("by_channel_and_jid", (q) =>
-        q.eq("channelId", args.channelId).eq("externalJid", args.externalJid),
-      )
-      .first();
 
     // Match rotator lead ownership for new or unassigned inbound WhatsApp conversations.
     type MatchedAttribution = {
@@ -1602,6 +1662,9 @@ export const recordInboundFromWhatsApp = internalMutation({
           ? ("open" as const)
           : conversation.status;
       await ctx.db.patch("crmConversations", conversation._id, {
+        ...(conversation.contactId !== contact._id
+          ? { contactId: contact._id }
+          : {}),
         mode: nextMode,
         status: nextStatus,
         ...(matchedAttribution
@@ -3095,5 +3158,62 @@ export const deleteBroadcast = mutation({
 
     await ctx.db.delete("crmBroadcasts", broadcast._id);
     return null;
+  },
+});
+
+export const repairLidContactPhone = internalMutation({
+  args: {
+    wrongPhone: v.string(),
+    realPhone: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const wrong = normalizePhone(args.wrongPhone);
+    const real = normalizePhone(args.realPhone);
+    if (!wrong || !real || wrong === real) return { repaired: 0 };
+
+    const allContacts = await ctx.db.query("crmContacts").take(500);
+    const wrongContacts = allContacts.filter((c) => c.phone === wrong);
+    const nowIso = new Date().toISOString();
+    let repaired = 0;
+
+    for (const bad of wrongContacts) {
+      const existingReal = allContacts.find(
+        (c) =>
+          c.workspaceId === bad.workspaceId &&
+          c.phone === real &&
+          c._id !== bad._id,
+      );
+      if (!existingReal) {
+        await ctx.db.patch("crmContacts", bad._id, {
+          phone: real,
+          updatedAt: nowIso,
+        });
+        repaired += 1;
+      } else {
+        const badConvs = await ctx.db
+          .query("crmConversations")
+          .withIndex("by_contact", (q) => q.eq("contactId", bad._id))
+          .take(50);
+        for (const conv of badConvs) {
+          await ctx.db.patch("crmConversations", conv._id, {
+            contactId: existingReal._id,
+            updatedAt: nowIso,
+          });
+        }
+        const badTasks = await ctx.db
+          .query("crmTasks")
+          .withIndex("by_contact", (q) => q.eq("contactId", bad._id))
+          .take(50);
+        for (const t of badTasks) {
+          await ctx.db.patch("crmTasks", t._id, {
+            contactId: existingReal._id,
+            updatedAt: nowIso,
+          });
+        }
+        await ctx.db.delete("crmContacts", bad._id);
+        repaired += 1;
+      }
+    }
+    return { repaired };
   },
 });

@@ -38,16 +38,70 @@ function sessionIdentityPayload(kind, entityId) {
 }
 
 function formatPhoneFromJid(jid) {
-  if (!jid) return undefined;
+  if (!jid || String(jid).toLowerCase().endsWith("@lid")) return undefined;
   const userPart = jid.split("@")[0]?.split(":")[0] || "";
   const digits = userPart.replace(/\D/g, "");
   return digits ? `+${digits}` : undefined;
 }
 
-function normalizeTargetJid(phone) {
-  const digits = String(phone || "").replace(/\D/g, "");
+function jidToPhoneDigits(jid) {
+  if (!jid) return "";
+  const lower = String(jid).toLowerCase();
+  if (lower.endsWith("@lid") || lower.endsWith("@g.us") || lower.endsWith("@broadcast")) {
+    return "";
+  }
+  const userPart = String(jid).split("@")[0]?.split(":")[0] || "";
+  return userPart.replace(/\D/g, "");
+}
+
+function normalizePhoneDigits(raw) {
+  const digits = String(raw || "").replace(/\D/g, "");
   if (!digits) return "";
-  const normalized = digits.startsWith("0") ? `62${digits.slice(1)}` : digits;
+  return digits.startsWith("0") ? `62${digits.slice(1)}` : digits;
+}
+
+async function resolveSenderPhone(sock, msg, remoteJid, sessionDir) {
+  const fromRemote = jidToPhoneDigits(remoteJid);
+  if (fromRemote) return fromRemote;
+
+  const altJid = msg?.key?.remoteJidAlt || msg?.key?.participantAlt;
+  const fromAlt = jidToPhoneDigits(altJid);
+  if (fromAlt) return fromAlt;
+
+  if (String(remoteJid).toLowerCase().endsWith("@lid")) {
+    try {
+      const pnJid = await sock?.signalRepository?.lidMapping?.getPNForLID?.(remoteJid);
+      const fromStore = jidToPhoneDigits(pnJid);
+      if (fromStore) return fromStore;
+    } catch {
+      // Ignore LID store lookup errors and try disk fallback.
+    }
+
+    const lidDigits = String(remoteJid).split("@")[0]?.split(":")[0]?.replace(/\D/g, "");
+    if (lidDigits && sessionDir) {
+      try {
+        const reverseFile = path.join(sessionDir, `lid-mapping-${lidDigits}_reverse.json`);
+        if (fs.existsSync(reverseFile)) {
+          const parsed = JSON.parse(fs.readFileSync(reverseFile, "utf8"));
+          const fromDisk = normalizePhoneDigits(parsed);
+          if (fromDisk) return fromDisk;
+        }
+      } catch {
+        // Ignore corrupt/missing reverse mapping files.
+      }
+    }
+  }
+  return "";
+}
+
+function normalizeTargetJid(phoneOrJid) {
+  const trimmed = String(phoneOrJid || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("@")) {
+    return trimmed;
+  }
+  const normalized = normalizePhoneDigits(trimmed);
+  if (!normalized) return "";
   return `${normalized}@s.whatsapp.net`;
 }
 
@@ -213,11 +267,15 @@ async function startSession(entityId, kind = "agent") {
 
       const isGroup = remoteJid.endsWith("@g.us");
       const senderName = msg.pushName || undefined;
+      const senderPhone = isGroup
+        ? ""
+        : await resolveSenderPhone(sock, msg, remoteJid, sessionDir);
 
       try {
         const res = await postConvex("/webhooks/whatsapp/inbound", {
           ...sessionIdentityPayload(kind, safeId),
           remoteJid,
+          ...(senderPhone ? { senderPhone } : {}),
           isGroup,
           senderName,
           text,
@@ -228,7 +286,10 @@ async function startSession(entityId, kind = "agent") {
         if (Array.isArray(res?.operatorNotifications)) {
           for (const notif of res.operatorNotifications) {
             const notifJid = normalizeTargetJid(notif?.phone);
-            if (notifJid && notif?.text && notifJid !== remoteJid) {
+            const notifDigits = normalizePhoneDigits(notif?.phone);
+            const isSameSender =
+              notifJid === remoteJid || (senderPhone && notifDigits === senderPhone);
+            if (notifJid && notif?.text && !isSameSender) {
               await sock.sendMessage(notifJid, { text: notif.text }).catch((err) => {
                 console.error("[wa-gateway] operator notification failed:", err.message);
               });

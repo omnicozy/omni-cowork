@@ -60,6 +60,7 @@ http.route({
       channelId?: string;
       agentId?: string;
       remoteJid?: string;
+      senderPhone?: string;
       isGroup?: boolean;
       senderName?: string;
       text?: string;
@@ -71,6 +72,7 @@ http.route({
       ...(body.channelId ? { channelId: body.channelId as Id<"whatsappChannels"> } : {}),
       ...(body.agentId ? { agentId: body.agentId as Id<"agents"> } : {}),
       remoteJid: body.remoteJid,
+      ...(body.senderPhone ? { senderPhone: body.senderPhone } : {}),
       isGroup: Boolean(body.isGroup),
       senderName: body.senderName,
       text: body.text,

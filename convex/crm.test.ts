@@ -855,4 +855,92 @@ describe("Omni-Growth CRM backend", () => {
     expect(afterRollover.broadcastDailySentCount).toBe(0);
     expect(afterRollover.broadcastRemainingToday).toBe(2);
   });
+
+  it("ignores @lid digits as phone numbers, resolves senderPhone, and self-heals previously corrupted @lid contacts", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({
+      subject: "lid_owner",
+      tokenIdentifier: "test|lid_owner",
+      name: "Nico",
+    });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    const workspaceId = await owner.mutation(api.workspaces.create, {
+      name: "LID Corp",
+    });
+    const channelId = await owner.mutation(
+      api.channels.createWorkspaceWhatsAppChannel,
+      { workspaceId, label: "Main WA" },
+    );
+
+    // 1. Unresolved @lid inbound should NOT store LID digits as phone
+    const resUnresolved = await t.mutation(internal.crm.recordInboundFromWhatsApp, {
+      workspaceId,
+      channelId,
+      externalJid: "46853932503188@lid",
+      senderName: "Nico Rumagit",
+      content: "Hello",
+    });
+    const c1 = await owner.query(api.crm.getContact, {
+      contactId: resUnresolved.contactId,
+      workspaceId,
+    });
+    expect(c1.contact.phone).toBeUndefined();
+
+    // 2. Simulate legacy contact whose phone was saved with raw LID digits
+    await t.run(async (ctx) => {
+      await ctx.db.patch("crmContacts", resUnresolved.contactId, {
+        phone: "46853932503188",
+      });
+    });
+
+    // Next inbound with resolved senderPhone heals the contact automatically
+    await t.mutation(internal.crm.recordInboundFromWhatsApp, {
+      workspaceId,
+      channelId,
+      externalJid: "46853932503188@lid",
+      senderPhone: "6282114071188",
+      senderName: "Nico Rumagit",
+      content: "Testing fixed number",
+    });
+
+    const cHealed = await owner.query(api.crm.getContact, {
+      contactId: resUnresolved.contactId,
+      workspaceId,
+    });
+    expect(cHealed.contact.phone).toBe("6282114071188");
+
+    // 3. Team recognition uses senderPhone instead of @lid digits
+    const agentId = await owner.mutation(api.agents.create, {
+      workspaceId,
+      name: "Sales Bot",
+      description: "Sales rep bot",
+    });
+    await owner.mutation(api.channels.updateChannelConfig, {
+      channelId,
+      defaultAgentId: agentId,
+      autoReplyEnabled: true,
+      ignoreGroups: true,
+      dailyLimitEnabled: false,
+      dailyLimitCount: 100,
+      scheduleEnabled: false,
+      activeDays: [1, 2, 3, 4, 5],
+      startHour: 9,
+      endHour: 18,
+      timezoneOffsetMinutes: 420,
+      teamPhoneNumbers: ["6282114071188"],
+    });
+
+    const preparedTeam = await t.mutation(internal.channels.prepareInboundReply, {
+      channelId,
+      remoteJid: "46853932503188@lid",
+      senderPhone: "6282114071188",
+      isGroup: false,
+      senderName: "Nico Rumagit",
+      text: "Check today's leads",
+    });
+    expect(preparedTeam?.ok).toBe(true);
+    if (preparedTeam?.ok) {
+      expect(preparedTeam.trace.audience).toBe("internal");
+    }
+  });
 });
