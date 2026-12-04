@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { useMutation } from "convex/react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery } from "convex/react";
 import { useParams, useSearchParams } from "react-router-dom";
 import {
   FileText,
@@ -7,20 +7,39 @@ import {
   Link2,
   Megaphone,
   MessageSquare,
+  Navigation,
+  Pause,
   Settings,
   TrendingUp,
   Users,
 } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet.tsx";
+import { Button } from "@/components/ui/button.tsx";
+import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.tsx";
+import { useMediaQuery } from "@/hooks/use-mobile.ts";
+import { cn } from "@/lib/utils.ts";
 import TopBar from "../_components/top-bar.tsx";
-import InboxTab from "./_components/inbox-tab.tsx";
+import ResizableRightPane from "../_components/resizable-right-pane.tsx";
+import ProjectChatPanel from "../rooms/_components/project-chat-panel.tsx";
+import type { CrmFollowDirectiveItem } from "../rooms/_components/crm-copilot-card.tsx";
+import InboxTab, { type InboxCopilotCommand } from "./_components/inbox-tab.tsx";
 import PipelineTab from "./_components/pipeline-tab.tsx";
 import ContactsTab from "./_components/contacts-tab.tsx";
 import LinksTab from "./_components/links-tab.tsx";
 import FormsTab from "./_components/forms-tab.tsx";
-import BroadcastsTab from "./_components/broadcasts-tab.tsx";
+import BroadcastsTab, {
+  type BroadcastCopilotDraft,
+} from "./_components/broadcasts-tab.tsx";
 import SettingsTab from "./_components/settings-tab.tsx";
 
 type GrowthTab =
@@ -42,6 +61,16 @@ const VALID_TABS = new Set<GrowthTab>([
   "settings",
 ]);
 
+const TAB_LABELS: Record<GrowthTab, string> = {
+  inbox: "Inbox",
+  pipeline: "Pipeline",
+  contacts: "Contacts",
+  links: "Links",
+  forms: "Forms & Quote Studio",
+  broadcasts: "Broadcasts",
+  settings: "Settings",
+};
+
 function parseTab(raw: string | null): GrowthTab {
   if (raw && VALID_TABS.has(raw as GrowthTab)) {
     return raw as GrowthTab;
@@ -53,11 +82,56 @@ export default function GrowthCrmPage() {
   const { workspaceId } = useParams();
   const wsId = workspaceId as Id<"workspaces">;
   const [searchParams, setSearchParams] = useSearchParams();
+  const isMobileOrTablet = useMediaQuery("(max-width: 1023px)");
+
   const ensureDefaults = useMutation(api.crm.ensureDefaults);
+  const ensureAppRoom = useMutation(api.rooms.ensureAppRoom);
+  const updateRoom = useMutation(api.rooms.update);
+  const markFollowDirectiveApplied = useMutation(
+    api.crm_copilot.markFollowDirectiveApplied,
+  );
+
   const ensuredWorkspaceRef = useRef<string | null>(null);
+  const ensuredRoomRef = useRef<string | null>(null);
+  const [appRoomId, setAppRoomId] = useState<Id<"rooms"> | null>(null);
+  const [threadState, setThreadState] = useState<{
+    picked: boolean;
+    id: Id<"projectThreads"> | undefined;
+  }>({ picked: false, id: undefined });
+
+  const [followMeEnabled, setFollowMeEnabled] = useState(true);
+  const followMeRef = useRef(followMeEnabled);
+  useEffect(() => {
+    followMeRef.current = followMeEnabled;
+  }, [followMeEnabled]);
+
+  const [inboxContext, setInboxContext] = useState<string | undefined>(undefined);
+  const [formStudioContext, setFormStudioContext] = useState<string | undefined>(
+    undefined,
+  );
+  const [inboxCommand, setInboxCommand] = useState<InboxCopilotCommand | null>(
+    null,
+  );
+  const [highlightContactId, setHighlightContactId] = useState<string | null>(null);
+  const [highlightLabel, setHighlightLabel] = useState<string | null>(null);
+  const [contactsSearch, setContactsSearch] = useState<{
+    id: string;
+    query: string;
+  } | null>(null);
+  const [broadcastDraft, setBroadcastDraft] =
+    useState<BroadcastCopilotDraft | null>(null);
 
   const activeTab = parseTab(searchParams.get("tab"));
   const selectedContactId = searchParams.get("contactId") as Id<"crmContacts"> | null;
+
+  useEffect(() => {
+    if (!highlightContactId && !highlightLabel) return;
+    const t = window.setTimeout(() => {
+      setHighlightContactId(null);
+      setHighlightLabel(null);
+    }, 7500);
+    return () => window.clearTimeout(t);
+  }, [highlightContactId, highlightLabel]);
 
   useEffect(() => {
     if (!wsId || ensuredWorkspaceRef.current === wsId) return;
@@ -67,100 +141,356 @@ export default function GrowthCrmPage() {
     });
   }, [wsId, ensureDefaults]);
 
-  const handleTabChange = (next: string) => {
-    const tab = parseTab(next);
-    const params = new URLSearchParams(searchParams);
-    params.set("tab", tab);
-    if (tab !== "inbox") {
-      params.delete("contactId");
-    }
-    setSearchParams(params, { replace: true });
-  };
+  useEffect(() => {
+    if (!wsId || ensuredRoomRef.current === wsId) return;
+    ensuredRoomRef.current = wsId;
+    void ensureAppRoom({
+      workspaceId: wsId,
+      appSlug: "omni-growth",
+      name: "Omni-Growth CRM",
+    })
+      .then((id) => setAppRoomId(id))
+      .catch(() => {
+        ensuredRoomRef.current = null;
+      });
+  }, [wsId, ensureAppRoom]);
 
-  const handleOpenChat = (contactId: Id<"crmContacts">) => {
-    const params = new URLSearchParams(searchParams);
-    params.set("tab", "inbox");
-    params.set("contactId", contactId);
-    setSearchParams(params, { replace: true });
-  };
+  const room = useQuery(api.rooms.get, appRoomId ? { roomId: appRoomId } : "skip");
+  const threads = useQuery(
+    api.projects.listThreads,
+    appRoomId ? { roomId: appRoomId } : "skip",
+  );
+
+  const activeThreads = useMemo(
+    () => (threads ?? []).filter((t) => t.status === "active"),
+    [threads],
+  );
+  const fallbackThreadId =
+    activeThreads.find((t) => !t.pinned)?._id ??
+    activeThreads[0]?._id ??
+    undefined;
+  const threadId = threadState.picked ? threadState.id : fallbackThreadId;
+
+  const handleSelectThread = useCallback(
+    (nextId: Id<"projectThreads"> | undefined) => {
+      setThreadState({ picked: true, id: nextId });
+    },
+    [],
+  );
+
+  const handleTabChange = useCallback(
+    (next: string) => {
+      const tab = parseTab(next);
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev);
+          params.set("tab", tab);
+          if (tab !== "inbox") {
+            params.delete("contactId");
+          }
+          return params;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleOpenChat = useCallback(
+    (contactId: Id<"crmContacts">) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev);
+          params.set("tab", "inbox");
+          params.set("contactId", contactId);
+          return params;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const applyCrmDirective = useCallback(
+    (directive: CrmFollowDirectiveItem) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev);
+          params.set("tab", directive.tab);
+          if (directive.tab === "inbox" && directive.contactId) {
+            params.set("contactId", directive.contactId);
+          } else if (directive.tab !== "inbox") {
+            params.delete("contactId");
+          }
+          return params;
+        },
+        { replace: true },
+      );
+
+      if (directive.contactId) {
+        setHighlightContactId(directive.contactId);
+      }
+      if (directive.highlightLabel) {
+        setHighlightLabel(directive.highlightLabel);
+      }
+      if (directive.tab === "inbox") {
+        setInboxCommand({
+          id: directive.id,
+          conversationId: directive.conversationId,
+          contactId: directive.contactId,
+          search: directive.search,
+          draftReply: directive.draftReply,
+        });
+        if (directive.draftReply) {
+          toast.success("AI placed an unsent draft reply in Inbox composer");
+        }
+      } else if (directive.tab === "contacts" && directive.search !== undefined) {
+        setContactsSearch({ id: directive.id, query: directive.search });
+      } else if (directive.tab === "broadcasts" && directive.broadcastDraft) {
+        setBroadcastDraft({
+          id: directive.id,
+          ...directive.broadcastDraft,
+        });
+      }
+    },
+    [setSearchParams],
+  );
+
+  const handlePendingCrmDirective = useCallback(
+    (directive: CrmFollowDirectiveItem, messageId: Id<"roomMessages">) => {
+      void markFollowDirectiveApplied({
+        messageId,
+        directiveId: directive.id,
+      }).catch(() => {});
+
+      if (followMeRef.current) {
+        applyCrmDirective(directive);
+      } else {
+        toast.info("Follow-Me paused — click Focus in chat to jump to AI's target.");
+      }
+    },
+    [markFollowDirectiveApplied, applyCrmDirective],
+  );
+
+  const crmPageContext = useMemo(() => {
+    const url = typeof window !== "undefined" ? window.location.href : "";
+    const title = `Omni-Growth CRM · ${TAB_LABELS[activeTab]}`;
+    if (activeTab === "forms" && formStudioContext) {
+      return {
+        title,
+        url,
+        text: formStudioContext,
+      };
+    }
+    if (activeTab === "inbox" && inboxContext) {
+      return {
+        title,
+        url,
+        text: inboxContext,
+      };
+    }
+    return {
+      title,
+      url,
+      text: `Currently viewing Omni-Growth CRM -> ${TAB_LABELS[activeTab]} tab. Follow-Me Mode is ${followMeEnabled ? "ON" : "PAUSED"}.`,
+    };
+  }, [activeTab, formStudioContext, inboxContext, followMeEnabled]);
+
+  const chatPanel =
+    appRoomId && room ? (
+      <ProjectChatPanel
+        workspaceId={wsId}
+        roomId={appRoomId}
+        roomName={room.name}
+        activeThreadId={threadId}
+        onSelectThread={handleSelectThread}
+        participants={room.participants}
+        participantUserIds={room.participantUserIds}
+        currentPresenter={room.currentPresenter}
+        isArchived={room.status === "archived"}
+        archiving={false}
+        onToggleArchive={() => {}}
+        facilitatorMode={Boolean(room.facilitatorMode)}
+        onToggleFacilitator={() => {
+          void updateRoom({
+            roomId: appRoomId,
+            name: room.name,
+            participantAgentIds: room.participantAgentIds,
+            facilitatorMode: !room.facilitatorMode,
+          });
+        }}
+        isApp
+        onPendingCrmDirective={handlePendingCrmDirective}
+        onJumpToCrmDirective={applyCrmDirective}
+        pageContext={crmPageContext}
+      />
+    ) : (
+      <div className="space-y-3 p-4">
+        <Skeleton className="h-8 w-40" />
+        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-24 w-full" />
+      </div>
+    );
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <TopBar
-        title={
-          <span className="flex items-center gap-2">
-            <TrendingUp className="size-4 text-primary" />
-            <span>Omni-Growth CRM</span>
-          </span>
-        }
-      />
+    <div className="flex h-full min-h-0 overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <TopBar
+          hideGlobalToggle
+          title={
+            <span className="flex items-center gap-2">
+              <TrendingUp className="size-4 text-primary" />
+              <span>Omni-Growth CRM</span>
+            </span>
+          }
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant={followMeEnabled ? "secondary" : "outline"}
+            onClick={() => setFollowMeEnabled((v) => !v)}
+            aria-pressed={followMeEnabled}
+            title={
+              followMeEnabled
+                ? "Follow-Me Mode is ON: AI switches tabs & highlights items live. Click to pause."
+                : "Follow-Me Mode is Paused. Click to let AI guide your screen live."
+            }
+            className={cn(
+              "h-8 cursor-pointer gap-1.5 text-xs",
+              followMeEnabled && "border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+            )}
+          >
+            {followMeEnabled ? (
+              <>
+                <span className="size-2 animate-pulse rounded-full bg-emerald-500" />
+                <span className="hidden sm:inline">Following AI</span>
+                <Pause className="size-3 opacity-70" />
+              </>
+            ) : (
+              <>
+                <Navigation className="size-3" />
+                <span className="hidden sm:inline">Follow-Me Paused</span>
+              </>
+            )}
+          </Button>
+          {isMobileOrTablet && (
+            <Sheet>
+              <SheetTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="cursor-pointer gap-1.5"
+                >
+                  <MessageSquare className="size-3.5" />
+                  <span>Team Chat</span>
+                </Button>
+              </SheetTrigger>
+              <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-md">
+                <SheetTitle className="sr-only">Omni-Growth Team Chat</SheetTitle>
+                <SheetDescription className="sr-only">
+                  Collaborate with your AI team alongside the live CRM workspace.
+                </SheetDescription>
+                {chatPanel}
+              </SheetContent>
+            </Sheet>
+          )}
+        </TopBar>
 
-      <Tabs
-        value={activeTab}
-        onValueChange={handleTabChange}
-        className="flex min-h-0 flex-1 flex-col gap-0"
-      >
-        <div className="flex shrink-0 items-center justify-between border-b bg-background/80 px-4 py-2">
-          <TabsList>
-            <TabsTrigger value="inbox" className="cursor-pointer gap-1.5">
-              <MessageSquare className="size-3.5" />
-              <span>Inbox</span>
-            </TabsTrigger>
-            <TabsTrigger value="pipeline" className="cursor-pointer gap-1.5">
-              <Kanban className="size-3.5" />
-              <span>Pipeline</span>
-            </TabsTrigger>
-            <TabsTrigger value="contacts" className="cursor-pointer gap-1.5">
-              <Users className="size-3.5" />
-              <span>Contacts</span>
-            </TabsTrigger>
-            <TabsTrigger value="links" className="cursor-pointer gap-1.5">
-              <Link2 className="size-3.5" />
-              <span>Links</span>
-            </TabsTrigger>
-            <TabsTrigger value="forms" className="cursor-pointer gap-1.5">
-              <FileText className="size-3.5" />
-              <span>Forms</span>
-            </TabsTrigger>
-            <TabsTrigger value="broadcasts" className="cursor-pointer gap-1.5">
-              <Megaphone className="size-3.5" />
-              <span>Broadcasts</span>
-            </TabsTrigger>
-            <TabsTrigger value="settings" className="cursor-pointer gap-1.5">
-              <Settings className="size-3.5" />
-              <span>Settings</span>
-            </TabsTrigger>
-          </TabsList>
-        </div>
+        <Tabs
+          value={activeTab}
+          onValueChange={handleTabChange}
+          className="flex min-h-0 flex-1 flex-col gap-0"
+        >
+          <div className="flex shrink-0 items-center justify-between border-b bg-background/80 px-4 py-2">
+            <TabsList>
+              <TabsTrigger value="inbox" className="cursor-pointer gap-1.5">
+                <MessageSquare className="size-3.5" />
+                <span>Inbox</span>
+              </TabsTrigger>
+              <TabsTrigger value="pipeline" className="cursor-pointer gap-1.5">
+                <Kanban className="size-3.5" />
+                <span>Pipeline</span>
+              </TabsTrigger>
+              <TabsTrigger value="contacts" className="cursor-pointer gap-1.5">
+                <Users className="size-3.5" />
+                <span>Contacts</span>
+              </TabsTrigger>
+              <TabsTrigger value="links" className="cursor-pointer gap-1.5">
+                <Link2 className="size-3.5" />
+                <span>Links</span>
+              </TabsTrigger>
+              <TabsTrigger value="forms" className="cursor-pointer gap-1.5">
+                <FileText className="size-3.5" />
+                <span>Forms</span>
+              </TabsTrigger>
+              <TabsTrigger value="broadcasts" className="cursor-pointer gap-1.5">
+                <Megaphone className="size-3.5" />
+                <span>Broadcasts</span>
+              </TabsTrigger>
+              <TabsTrigger value="settings" className="cursor-pointer gap-1.5">
+                <Settings className="size-3.5" />
+                <span>Settings</span>
+              </TabsTrigger>
+            </TabsList>
+          </div>
 
-        <TabsContent value="inbox" className="mt-0 min-h-0 flex-1 overflow-hidden">
-          <InboxTab workspaceId={wsId} initialContactId={selectedContactId} />
-        </TabsContent>
+          <TabsContent value="inbox" className="mt-0 min-h-0 flex-1 overflow-hidden">
+            <InboxTab
+              workspaceId={wsId}
+              initialContactId={selectedContactId}
+              copilotCommand={inboxCommand}
+              onContextChange={setInboxContext}
+            />
+          </TabsContent>
 
-        <TabsContent value="pipeline" className="mt-0 min-h-0 flex-1 overflow-hidden">
-          <PipelineTab workspaceId={wsId} onOpenChat={handleOpenChat} />
-        </TabsContent>
+          <TabsContent value="pipeline" className="mt-0 min-h-0 flex-1 overflow-hidden">
+            <PipelineTab
+              workspaceId={wsId}
+              onOpenChat={handleOpenChat}
+              highlightContactId={highlightContactId}
+            />
+          </TabsContent>
 
-        <TabsContent value="contacts" className="mt-0 min-h-0 flex-1 overflow-hidden">
-          <ContactsTab workspaceId={wsId} onOpenChat={handleOpenChat} />
-        </TabsContent>
+          <TabsContent value="contacts" className="mt-0 min-h-0 flex-1 overflow-hidden">
+            <ContactsTab
+              workspaceId={wsId}
+              onOpenChat={handleOpenChat}
+              highlightContactId={highlightContactId}
+              copilotSearch={contactsSearch}
+            />
+          </TabsContent>
 
-        <TabsContent value="links" className="mt-0 min-h-0 flex-1 overflow-auto">
-          <LinksTab workspaceId={wsId} />
-        </TabsContent>
+          <TabsContent value="links" className="mt-0 min-h-0 flex-1 overflow-auto">
+            <LinksTab workspaceId={wsId} highlightLabel={highlightLabel} />
+          </TabsContent>
 
-        <TabsContent value="forms" className="mt-0 min-h-0 flex-1 overflow-auto">
-          <FormsTab workspaceId={wsId} />
-        </TabsContent>
+          <TabsContent value="forms" className="mt-0 min-h-0 flex-1 overflow-hidden">
+            <FormsTab
+              workspaceId={wsId}
+              onStudioContextChange={setFormStudioContext}
+            />
+          </TabsContent>
 
-        <TabsContent value="broadcasts" className="mt-0 min-h-0 flex-1 overflow-auto">
-          <BroadcastsTab workspaceId={wsId} />
-        </TabsContent>
+          <TabsContent value="broadcasts" className="mt-0 min-h-0 flex-1 overflow-auto">
+            <BroadcastsTab
+              workspaceId={wsId}
+              copilotDraft={broadcastDraft}
+              highlightLabel={highlightLabel}
+            />
+          </TabsContent>
 
-        <TabsContent value="settings" className="mt-0 min-h-0 flex-1 overflow-auto">
-          <SettingsTab workspaceId={wsId} />
-        </TabsContent>
-      </Tabs>
+          <TabsContent value="settings" className="mt-0 min-h-0 flex-1 overflow-auto">
+            <SettingsTab workspaceId={wsId} />
+          </TabsContent>
+        </Tabs>
+      </div>
+
+      {!isMobileOrTablet && (
+        <ResizableRightPane ariaLabel="CRM Team Chat">
+          {chatPanel}
+        </ResizableRightPane>
+      )}
     </div>
   );
 }

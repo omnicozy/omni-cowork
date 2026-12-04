@@ -9,6 +9,8 @@ import {
   PauseCircle,
 } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
+import type { CrmFormFieldSpec } from "@/convex/lib/crm_form_calc.ts";
+import LeadFormRenderer from "@/components/crm/lead-form-renderer.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
   Card,
@@ -17,17 +19,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card.tsx";
-import { Input } from "@/components/ui/input.tsx";
-import { Label } from "@/components/ui/label.tsx";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
-import { Textarea } from "@/components/ui/textarea.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
 
 type SubmitResult = {
@@ -35,6 +27,7 @@ type SubmitResult = {
   successMessage: string;
   redirectUrl?: string;
   waUrl?: string;
+  estimateText?: string;
 };
 
 function getSafeHttpUrl(raw: string | undefined): string | null {
@@ -99,8 +92,10 @@ export default function PublicLeadFormPage() {
     try {
       const payloadValues: Record<string, string | number | boolean> = {};
       for (const field of form.fields) {
-        const raw = values[field.id] ?? "";
-        if (field.type === "number" && raw.trim() !== "") {
+        const raw =
+          values[field.id] ??
+          (field.defaultValue !== undefined ? String(field.defaultValue) : "");
+        if ((field.type === "number" || field.type === "slider") && raw.trim() !== "") {
           const num = Number(raw);
           payloadValues[field.id] = Number.isFinite(num) ? num : raw;
         } else {
@@ -136,7 +131,9 @@ export default function PublicLeadFormPage() {
 
   const cardClass = isEmbed
     ? "w-full border-0 shadow-none bg-background"
-    : "w-full max-w-lg";
+    : form?.design?.layout === "split_hero"
+      ? "w-full max-w-2xl"
+      : "w-full max-w-lg";
 
   const renderContent = () => {
     if (!slug || form === null) {
@@ -203,6 +200,12 @@ export default function PublicLeadFormPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col items-center gap-3">
+            {submitResult.estimateText && (
+              <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                {form.design?.estimateLabel?.trim() || "Estimated Quote"}:{" "}
+                {submitResult.estimateText}
+              </p>
+            )}
             {submitResult.afterSubmitAction === "whatsapp" && submitResult.waUrl && (
               <Button
                 asChild
@@ -232,95 +235,19 @@ export default function PublicLeadFormPage() {
     }
 
     return (
-      <Card className={cardClass}>
-        <CardHeader>
-          <CardTitle className="text-xl">{form.title}</CardTitle>
-          {form.description && (
-            <CardDescription>{form.description}</CardDescription>
-          )}
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-            {form.fields.map((field) => {
-              const value = values[field.id] ?? "";
-              const inputId = `field-${field.id}`;
-
-              return (
-                <div key={field.id} className="space-y-1.5">
-                  <Label htmlFor={inputId}>
-                    {field.label}
-                    {field.required && (
-                      <span className="ml-1 text-destructive">*</span>
-                    )}
-                  </Label>
-
-                  {field.type === "textarea" ? (
-                    <Textarea
-                      id={inputId}
-                      value={value}
-                      onChange={(e) => handleFieldChange(field.id, e.target.value)}
-                      placeholder={field.placeholder ?? ""}
-                      required={field.required}
-                      rows={3}
-                    />
-                  ) : field.type === "select" ? (
-                    <Select
-                      value={value}
-                      onValueChange={(val) => handleFieldChange(field.id, val)}
-                      required={field.required}
-                    >
-                      <SelectTrigger id={inputId} className="w-full">
-                        <SelectValue
-                          placeholder={field.placeholder ?? "Select an option"}
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(field.options ?? []).map((opt) => (
-                          <SelectItem key={opt} value={opt}>
-                            {opt}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <Input
-                      id={inputId}
-                      type={
-                        field.type === "phone"
-                          ? "tel"
-                          : field.type === "email"
-                            ? "email"
-                            : field.type === "number"
-                              ? "number"
-                              : "text"
-                      }
-                      value={value}
-                      onChange={(e) => handleFieldChange(field.id, e.target.value)}
-                      placeholder={field.placeholder ?? ""}
-                      required={field.required}
-                    />
-                  )}
-                </div>
-              );
-            })}
-
-            {submitError && (
-              <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                {submitError}
-              </div>
-            )}
-
-            <Button
-              type="submit"
-              disabled={submitting}
-              className="w-full cursor-pointer"
-            >
-              {submitting && <Spinner className="mr-2 size-4" />}
-              {form.submitButtonText}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
+      <LeadFormRenderer
+        title={form.title}
+        description={form.description}
+        fields={form.fields as CrmFormFieldSpec[]}
+        design={form.design}
+        submitButtonText={form.submitButtonText}
+        values={values}
+        onChange={handleFieldChange}
+        onSubmit={(e) => void handleSubmit(e)}
+        submitting={submitting}
+        submitError={submitError}
+        className={isEmbed ? "border-0 shadow-none" : cardClass}
+      />
     );
   };
 

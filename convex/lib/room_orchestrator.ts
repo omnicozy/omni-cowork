@@ -251,9 +251,17 @@ export async function dispatchRuns(
             "- `edit_active_build` updates the live draft controls directly WITHOUT saving, publishing, or pushing to client.",
             "- Preserve unrelated settings, ask before ambiguous/destructive changes, and confirm ONLY what actually changed after `edit_active_build` succeeds.",
           ].join("\n")
-        : canPushToCenterPane === false || hasPresentationBoard === false
-          ? "## Active Middle Pane Status\nThere is currently NO Presentation Board, Document, or editable text-block open in the center pane on this tab. Present any suggestions, drafts, or recommended edits cleanly right inside your chat reply in Markdown. NEVER say you placed, filled in, updated, or pushed anything on a Presentation Board or canvas."
-          : "";
+        : buildTargetTab === "crm-forms"
+          ? [
+              "## Active Middle Pane: Omni-Growth CRM Forms & Quote Widgets Studio",
+              "- The user is designing a live interactive Lead Form or Price/Quote Calculator in the center pane.",
+              "- Inspect the open form spec in pageContext, any uploaded screenshot/reference or attached visual capture, plus Company Brain knowledge/SOPs, then call `design_crm_form`.",
+              "- CRITICAL RULE FOR FIELDS: When adding new fields or modifying a couple fields on an open form WITHOUT wanting to discard existing Package Tiers / Sliders / Full Name / Phone fields, pass `addFields` (appends/updates by id while preserving all existing fields) or `removeFieldIds`! ONLY pass `fields` when building a brand-new form from scratch OR intentionally replacing every field on the form (in which case include Full Name `mapTo: \"name\"` and Phone `mapTo: \"phone\"`).",
+              "- After calling `design_crm_form`, give a brief plain-English summary and remind the user they can test the interactive widget right in the center pane and click **Save Form** (or **Undo** anytime).",
+            ].join("\n")
+          : canPushToCenterPane === false || hasPresentationBoard === false
+            ? "## Active Middle Pane Status\nThere is currently NO Presentation Board, Document, or editable text-block open in the center pane on this tab. Present any suggestions, drafts, or recommended edits cleanly right inside your chat reply in Markdown. NEVER say you placed, filled in, updated, or pushed anything on a Presentation Board or canvas."
+            : "";
     const systemPrompt = [
       buildSystemPrompt({
         agentName: agent.name,

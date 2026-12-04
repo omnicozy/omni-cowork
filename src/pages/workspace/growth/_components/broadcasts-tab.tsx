@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
   CheckCircle2,
@@ -61,10 +61,22 @@ function formatBroadcastTime(iso?: string): string {
   });
 }
 
+export type BroadcastCopilotDraft = {
+  id: string;
+  name?: string;
+  targetStageId?: string;
+  targetTag?: string;
+  messageTemplate?: string;
+};
+
 export default function BroadcastsTab({
   workspaceId,
+  copilotDraft,
+  highlightLabel,
 }: {
   workspaceId: Id<"workspaces">;
+  copilotDraft?: BroadcastCopilotDraft | null;
+  highlightLabel?: string | null;
 }) {
   const broadcasts = useQuery(api.crm.listBroadcasts, { workspaceId });
   const contacts = useQuery(api.crm.listContacts, { workspaceId });
@@ -90,6 +102,23 @@ export default function BroadcastsTab({
   } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastDraftIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!copilotDraft || lastDraftIdRef.current === copilotDraft.id) return;
+    lastDraftIdRef.current = copilotDraft.id;
+    if (copilotDraft.name !== undefined) setCampaignName(copilotDraft.name);
+    if (copilotDraft.messageTemplate !== undefined) {
+      setMessageTemplate(copilotDraft.messageTemplate);
+    }
+    if (copilotDraft.targetStageId) {
+      setAudienceFilter("stage");
+      setTargetStageId(copilotDraft.targetStageId);
+    } else if (copilotDraft.targetTag) {
+      setAudienceFilter("tag");
+      setTargetTag(copilotDraft.targetTag);
+    }
+  }, [copilotDraft]);
 
   const channels = useMemo(() => channelsData?.channels ?? [], [channelsData]);
 
@@ -546,14 +575,29 @@ export default function BroadcastsTab({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {broadcasts.map((b) => (
+              {broadcasts.map((b) => {
+                const isHighlighted = Boolean(
+                  highlightLabel &&
+                    b.name.toLowerCase().includes(highlightLabel.toLowerCase()),
+                );
+                return (
                 <div
                   key={b._id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5"
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5 ${
+                    isHighlighted ? "ring-2 ring-primary bg-primary/5" : ""
+                  }`}
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate text-sm font-medium">{b.name}</span>
+                      {b.isDemo && (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                        >
+                          Demo
+                        </Badge>
+                      )}
                       <Badge
                         variant={
                           b.status === "completed"
@@ -613,7 +657,8 @@ export default function BroadcastsTab({
                     />
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </CardContent>

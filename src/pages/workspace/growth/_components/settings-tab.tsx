@@ -10,12 +10,14 @@ import {
   Save,
   Send,
   ShieldAlert,
+  Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
-import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
+import { ConfirmDeleteButton, ConfirmDeleteDialog } from "@/components/confirm-delete.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
@@ -81,12 +83,18 @@ export default function SettingsTab({
 }) {
   const pipelines = useQuery(api.crm.listPipelines, { workspaceId });
   const settings = useQuery(api.crm.getSettings, { workspaceId });
+  const demoStatus = useQuery(api.crm.getDemoStatus, { workspaceId });
   const channelsData = useQuery(api.channels.listWorkspaceChannels, { workspaceId });
 
   const upsertPipeline = useMutation(api.crm.upsertPipeline);
   const updateSettings = useMutation(api.crm.updateSettings);
+  const seedDemoData = useMutation(api.crm.seedDemoData);
+  const clearDemoData = useMutation(api.crm.clearDemoData);
   const updateChannelConfig = useMutation(api.channels.updateChannelConfig);
   const recordChannelTestSend = useMutation(api.channels.recordChannelTestSend);
+
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [confirmClearDemo, setConfirmClearDemo] = useState(false);
 
   const defaultPipeline = useMemo(
     () => pipelines?.find((p) => p.isDefault) ?? pipelines?.[0] ?? null,
@@ -370,6 +378,31 @@ export default function SettingsTab({
     }
   };
 
+  const handleLoadDemo = async () => {
+    setDemoBusy(true);
+    try {
+      const res = await seedDemoData({ workspaceId });
+      if (res.seeded) {
+        toast.success("Demo Mode enabled! Sample data loaded across all CRM tabs.");
+      } else {
+        toast.info(res.reason ?? "Demo Mode is already active.");
+      }
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not load demo data"));
+    } finally {
+      setDemoBusy(false);
+    }
+  };
+
+  const handleClearDemo = async () => {
+    try {
+      await clearDemoData({ workspaceId });
+      toast.success("Cleared all Demo Mode records. Real customer data was untouched.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not clear demo data"));
+    }
+  };
+
   if (pipelines === undefined || settings === undefined) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -380,6 +413,77 @@ export default function SettingsTab({
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
+      {/* Demo Mode */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Sparkles className="size-4 text-primary" />
+              <span>Demo Mode</span>
+            </CardTitle>
+            <Badge
+              variant={demoStatus?.active ? "default" : "secondary"}
+              className="text-xs"
+            >
+              {demoStatus?.active ? "Demo Data Active" : "Off"}
+            </Badge>
+          </div>
+          <CardDescription>
+            Populate Omni-Growth with sample contacts, WhatsApp threads, AI stage suggestions,
+            rotator links, lead forms, and broadcasts to explore how everything works. Tagged
+            demo records can be cleared anytime without affecting real customer leads.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-muted-foreground">
+            {demoStatus?.active ? (
+              <span>
+                Active sample records: {demoStatus.counts.contacts} contacts ·{" "}
+                {demoStatus.counts.conversations} chats · {demoStatus.counts.tasks} tasks ·{" "}
+                {demoStatus.counts.rotatorLinks} links · {demoStatus.counts.leadForms} forms ·{" "}
+                {demoStatus.counts.broadcasts} broadcasts
+              </span>
+            ) : (
+              <span>No demo records currently loaded in this workspace.</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {demoStatus?.active ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="cursor-pointer gap-1.5 text-destructive hover:text-destructive"
+                onClick={() => setConfirmClearDemo(true)}
+              >
+                <Trash2 className="size-3.5" />
+                <span>Clear Demo Data</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                disabled={demoBusy}
+                className="cursor-pointer gap-1.5"
+                onClick={() => void handleLoadDemo()}
+              >
+                {demoBusy ? <Spinner className="size-3.5" /> : <Sparkles className="size-3.5" />}
+                <span>Load Demo Data</span>
+              </Button>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <ConfirmDeleteDialog
+        open={confirmClearDemo}
+        onOpenChange={setConfirmClearDemo}
+        title="Clear CRM Demo Data?"
+        description="This removes all sample contacts, conversations, tasks, AI stage suggestions, rotator links, forms, and broadcasts tagged as Demo. Your real customer leads and connected channels stay untouched."
+        confirmLabel="Clear Demo Data"
+        onConfirm={handleClearDemo}
+      />
+
       {/* Routing & Defaults */}
       <Card>
         <CardHeader>

@@ -130,8 +130,10 @@ function createInitialState(link?: Doc<"crmRotatorLinks"> | null): RotatorFormSt
 
 export default function LinksTab({
   workspaceId,
+  highlightLabel,
 }: {
   workspaceId: Id<"workspaces">;
+  highlightLabel?: string | null;
 }) {
   const links = useQuery(api.crm_intake.listRotatorLinks, { workspaceId });
   const upsertRotatorLink = useMutation(api.crm_intake.upsertRotatorLink);
@@ -343,8 +345,17 @@ export default function LinksTab({
             const activeCount = link.operators.filter(
               (op) => op.active !== false,
             ).length;
+            const isHighlighted = Boolean(
+              highlightLabel &&
+                link.name.toLowerCase().includes(highlightLabel.toLowerCase()),
+            );
             return (
-              <Card key={link._id} className="flex flex-col justify-between">
+              <Card
+                key={link._id}
+                className={`flex flex-col justify-between ${
+                  isHighlighted ? "ring-2 ring-primary bg-primary/5" : ""
+                }`}
+              >
                 <CardHeader className="pb-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
@@ -355,14 +366,24 @@ export default function LinksTab({
                         <span className="truncate">/wa/{link.slug}</span>
                       </CardDescription>
                     </div>
-                    <Badge
-                      variant={
-                        link.status === "active" ? "default" : "secondary"
-                      }
-                      className="shrink-0 capitalize"
-                    >
-                      {link.status}
-                    </Badge>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {link.isDemo && (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                        >
+                          Demo
+                        </Badge>
+                      )}
+                      <Badge
+                        variant={
+                          link.status === "active" ? "default" : "secondary"
+                        }
+                        className="shrink-0 capitalize"
+                      >
+                        {link.status}
+                      </Badge>
+                    </div>
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-4">

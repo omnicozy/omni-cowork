@@ -628,4 +628,67 @@ describe("Omni-Growth CRM backend", () => {
     });
     expect(afterDelete).toHaveLength(0);
   });
+
+  it("populates all CRM modules in Demo Mode alongside real leads and clears only demo records", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({
+      subject: "demo_owner",
+      tokenIdentifier: "test|demo_owner",
+      name: "Nico",
+    });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    const workspaceId = await owner.mutation(api.workspaces.create, {
+      name: "Demo Test Co",
+    });
+    await owner.mutation(api.crm.ensureDefaults, { workspaceId });
+
+    // Create 1 real customer contact before enabling Demo Mode.
+    const realContactId = await owner.mutation(api.crm.createContact, {
+      workspaceId,
+      name: "Real Customer",
+      phone: "628111111111",
+      tags: ["VIP"],
+    });
+
+    const initialStatus = await owner.query(api.crm.getDemoStatus, { workspaceId });
+    expect(initialStatus.active).toBe(false);
+
+    const seedRes = await owner.mutation(api.crm.seedDemoData, { workspaceId });
+    expect(seedRes.seeded).toBe(true);
+    expect(seedRes.createdContacts).toBeGreaterThanOrEqual(5);
+    expect(seedRes.createdLinks).toBeGreaterThanOrEqual(2);
+    expect(seedRes.createdForms).toBeGreaterThanOrEqual(2);
+    expect(seedRes.createdBroadcasts).toBeGreaterThanOrEqual(2);
+    expect(seedRes.createdSuggestions).toBeGreaterThanOrEqual(1);
+
+    // Idempotent if called again while already active.
+    const secondSeed = await owner.mutation(api.crm.seedDemoData, { workspaceId });
+    expect(secondSeed.seeded).toBe(false);
+
+    const activeStatus = await owner.query(api.crm.getDemoStatus, { workspaceId });
+    expect(activeStatus.active).toBe(true);
+    expect(activeStatus.counts.contacts).toBeGreaterThanOrEqual(5);
+    expect(activeStatus.counts.rotatorLinks).toBeGreaterThanOrEqual(2);
+    expect(activeStatus.counts.leadForms).toBeGreaterThanOrEqual(2);
+    expect(activeStatus.counts.broadcasts).toBeGreaterThanOrEqual(2);
+
+    // Clear Demo Mode removes demo records while preserving the real contact.
+    const clearRes = await owner.mutation(api.crm.clearDemoData, { workspaceId });
+    expect(clearRes.cleared).toBe(true);
+
+    const afterClearStatus = await owner.query(api.crm.getDemoStatus, { workspaceId });
+    expect(afterClearStatus.active).toBe(false);
+
+    const contactsAfter = await owner.query(api.crm.listContacts, { workspaceId });
+    expect(contactsAfter.map((c) => c._id)).toEqual([realContactId]);
+
+    const [linksAfter, formsAfter, broadcastsAfter] = await Promise.all([
+      owner.query(api.crm_intake.listRotatorLinks, { workspaceId }),
+      owner.query(api.crm_intake.listLeadForms, { workspaceId }),
+      owner.query(api.crm.listBroadcasts, { workspaceId }),
+    ]);
+    expect(linksAfter).toHaveLength(0);
+    expect(formsAfter).toHaveLength(0);
+    expect(broadcastsAfter).toHaveLength(0);
+  });
 });

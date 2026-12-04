@@ -64,12 +64,24 @@ function formatMessageTime(iso: string): string {
   });
 }
 
+export type InboxCopilotCommand = {
+  id: string;
+  conversationId?: string;
+  contactId?: string;
+  search?: string;
+  draftReply?: string;
+};
+
 export default function InboxTab({
   workspaceId,
   initialContactId,
+  copilotCommand,
+  onContextChange,
 }: {
   workspaceId: Id<"workspaces">;
   initialContactId: Id<"crmContacts"> | null;
+  copilotCommand?: InboxCopilotCommand | null;
+  onContextChange?: (summary: string) => void;
 }) {
   const conversations = useQuery(api.crm.listConversations, { workspaceId });
   const pipelines = useQuery(api.crm.listPipelines, { workspaceId });
@@ -92,10 +104,15 @@ export default function InboxTab({
   const [newTag, setNewTag] = useState("");
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [addingTask, setAddingTask] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const lastCopilotCmdIdRef = useRef<string | null>(null);
+  const [copilotHighlightConvId, setCopilotHighlightConvId] = useState<string | null>(null);
+  const [copilotDraftGlow, setCopilotDraftGlow] = useState(false);
 
   const markRead = useMutation(api.crm.markConversationRead);
+  const seedDemoData = useMutation(api.crm.seedDemoData);
   const setMode = useMutation(api.crm.setConversationMode);
   const setStatus = useMutation(api.crm.setConversationStatus);
   const sendHumanReply = useMutation(api.crm.sendHumanReply);
@@ -193,6 +210,67 @@ export default function InboxTab({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeThread?.messages.length, effectiveConversationId]);
+
+  useEffect(() => {
+    if (!copilotCommand || lastCopilotCmdIdRef.current === copilotCommand.id) return;
+    lastCopilotCmdIdRef.current = copilotCommand.id;
+
+    if (copilotCommand.search !== undefined) {
+      setSearch(copilotCommand.search);
+    }
+
+    let matchedConvId: Id<"crmConversations"> | undefined;
+    if (copilotCommand.conversationId) {
+      matchedConvId = copilotCommand.conversationId as Id<"crmConversations">;
+    } else if (copilotCommand.contactId && conversations) {
+      matchedConvId = conversations.find((c) => c.contactId === copilotCommand.contactId)?._id;
+    }
+
+    if (matchedConvId) {
+      setFilter("all");
+      setSelectedConversationId(matchedConvId);
+      setCopilotHighlightConvId(matchedConvId);
+    }
+
+    if (copilotCommand.draftReply) {
+      setComposerMode("reply");
+      setDraftText(copilotCommand.draftReply);
+      setCopilotDraftGlow(true);
+      const t = window.setTimeout(() => setCopilotDraftGlow(false), 6000);
+      return () => window.clearTimeout(t);
+    }
+  }, [copilotCommand, conversations]);
+
+  useEffect(() => {
+    if (!copilotHighlightConvId) return;
+    const t = window.setTimeout(() => setCopilotHighlightConvId(null), 7000);
+    return () => window.clearTimeout(t);
+  }, [copilotHighlightConvId]);
+
+  useEffect(() => {
+    if (!onContextChange) return;
+    if (!activeConversation || !activeContact) {
+      onContextChange(
+        `Active Screen: CRM Inbox (${conversations?.length ?? 0} conversations, filter=${filter}${search ? `, search="${search}"` : ""}). No conversation selected.`,
+      );
+      return;
+    }
+    const recentMsgs = (activeThread?.messages ?? [])
+      .slice(-4)
+      .map((m) => `${m.direction}: ${m.content.slice(0, 120)}`)
+      .join(" | ");
+    onContextChange(
+      `Active Screen: CRM Inbox\nOpen Conversation ID: ${activeConversation._id} (status: ${activeConversation.status}, mode: ${activeConversation.mode})\nOpen Contact ID: ${activeContact._id} · Name: ${activeContact.name} · Phone: ${activeContact.phone ?? "none"} · Stage: ${activeContact.stageId}\nRecent Messages: ${recentMsgs || "none"}`,
+    );
+  }, [
+    onContextChange,
+    activeConversation,
+    activeContact,
+    activeThread?.messages,
+    conversations?.length,
+    filter,
+    search,
+  ]);
 
   const contactPipeline = useMemo(() => {
     if (!pipelines || !activeContact) return null;
@@ -486,10 +564,39 @@ export default function InboxTab({
               <Spinner className="size-5" />
             </div>
           ) : filteredConversations.length === 0 ? (
-            <div className="px-4 py-10 text-center text-sm text-muted-foreground">
-              {conversations.length === 0
-                ? "No WhatsApp conversations yet. Inbound WhatsApp messages will appear here automatically."
-                : "No conversations match your current filter."}
+            <div className="space-y-3 px-4 py-10 text-center text-sm text-muted-foreground">
+              <p>
+                {conversations.length === 0
+                  ? "No WhatsApp conversations yet. Inbound WhatsApp messages will appear here automatically."
+                  : "No conversations match your current filter."}
+              </p>
+              {conversations.length === 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={seedingDemo}
+                  className="cursor-pointer gap-1.5"
+                  onClick={async () => {
+                    setSeedingDemo(true);
+                    try {
+                      const res = await seedDemoData({ workspaceId });
+                      if (res.seeded) {
+                        toast.success("Demo Mode loaded across Inbox, Pipeline, Links, Forms & Broadcasts!");
+                      } else {
+                        toast.info(res.reason ?? "Demo data is already loaded.");
+                      }
+                    } catch (error) {
+                      toast.error(getErrorMessage(error, "Could not load demo data"));
+                    } finally {
+                      setSeedingDemo(false);
+                    }
+                  }}
+                >
+                  {seedingDemo ? <Spinner className="size-3.5" /> : <Sparkles className="size-3.5 text-primary" />}
+                  <span>Try with Demo Data</span>
+                </Button>
+              )}
             </div>
           ) : (
             filteredConversations.map((conv) => {
@@ -501,7 +608,11 @@ export default function InboxTab({
                   type="button"
                   onClick={() => handleSelectConversation(conv._id, conv.unreadCount)}
                   className={`flex w-full cursor-pointer flex-col gap-1.5 px-3 py-3 text-left transition-colors ${
-                    selected ? "bg-accent/70" : "hover:bg-accent/40"
+                    copilotHighlightConvId === conv._id
+                      ? "bg-primary/10 ring-2 ring-inset ring-primary/60"
+                      : selected
+                        ? "bg-accent/70"
+                        : "hover:bg-accent/40"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -525,6 +636,14 @@ export default function InboxTab({
                   </p>
 
                   <div className="flex flex-wrap items-center gap-1">
+                    {(conv.isDemo || conv.contact?.isDemo) && (
+                      <Badge
+                        variant="outline"
+                        className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                      >
+                        Demo
+                      </Badge>
+                    )}
                     {conv.status === "needs_human" && (
                       <Badge
                         variant="outline"
@@ -809,7 +928,10 @@ export default function InboxTab({
                 <Textarea
                   rows={2}
                   value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
+                  onChange={(e) => {
+                    setDraftText(e.target.value);
+                    if (copilotDraftGlow) setCopilotDraftGlow(false);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
@@ -824,7 +946,9 @@ export default function InboxTab({
                   className={
                     composerMode === "whisper"
                       ? "min-h-[60px] border-amber-500/50 bg-amber-500/5 focus-visible:ring-amber-500/40"
-                      : "min-h-[60px]"
+                      : copilotDraftGlow
+                        ? "min-h-[60px] ring-2 ring-primary/60"
+                        : "min-h-[60px]"
                   }
                 />
                 <Button

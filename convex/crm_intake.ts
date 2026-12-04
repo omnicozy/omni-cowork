@@ -5,7 +5,14 @@ import { requireEditorRole, requireMember } from "./lib/auth";
 import { assertNotSuspended } from "./lib/billing";
 import { cleanText } from "./lib/validation";
 import {
+  calculateFormQuote,
+  formatCurrencyAmount,
+  formatQuoteEstimateText,
+  normalizeHexColor,
+} from "./lib/crm_form_calc";
+import {
   crmFormAfterSubmitAction,
+  crmFormDesignValidator,
   crmIntakeStatus,
   crmLeadFormFieldValidator,
   crmRotatorMode,
@@ -307,6 +314,7 @@ export const upsertLeadForm = mutation({
     pipelineId: v.id("crmPipelines"),
     stageId: v.string(),
     fields: v.array(crmLeadFormFieldValidator),
+    design: v.optional(crmFormDesignValidator),
     submitButtonText: v.optional(v.string()),
     afterSubmitAction: crmFormAfterSubmitAction,
     successMessage: v.optional(v.string()),
@@ -402,12 +410,35 @@ export const upsertLeadForm = mutation({
         .filter((opt) => opt.length > 0)
         .slice(0, 50);
 
-      if (f.type === "select" && (!options || options.length === 0)) {
+      if ((f.type === "select" || f.type === "radio") && (!options || options.length === 0)) {
         throw new ConvexError({
           code: "BAD_REQUEST",
-          message: `Select field "${f.label}" requires at least one option`,
+          message: `${f.type === "radio" ? "Choice" : "Select"} field "${f.label}" requires at least one option`,
         });
       }
+
+      const cleanedOptionPrices: Record<string, number> | undefined = f.optionPrices
+        ? Object.fromEntries(
+            Object.entries(f.optionPrices)
+              .map(([k, val]) => [k.trim().slice(0, 120), val] as const)
+              .filter(
+                ([k, val]) =>
+                  k.length > 0 && typeof val === "number" && Number.isFinite(val) && val >= 0 && val <= 1_000_000_000,
+              )
+              .slice(0, 50),
+          )
+        : undefined;
+
+      const min = typeof f.min === "number" && Number.isFinite(f.min) ? f.min : undefined;
+      const max = typeof f.max === "number" && Number.isFinite(f.max) ? f.max : undefined;
+      const step =
+        typeof f.step === "number" && Number.isFinite(f.step) && f.step > 0 ? f.step : undefined;
+      const unitPrice =
+        typeof f.unitPrice === "number" && Number.isFinite(f.unitPrice) && f.unitPrice >= 0
+          ? Math.min(f.unitPrice, 1_000_000_000)
+          : undefined;
+      const helpText = cleanOptionalText(f.helpText, "Help text", 240);
+      const unitLabel = cleanOptionalText(f.unitLabel, "Unit label", 24);
 
       return {
         id,
@@ -420,8 +451,80 @@ export const upsertLeadForm = mutation({
         placeholder: cleanOptionalText(f.placeholder, "Placeholder", 160),
         options,
         mapTo: f.mapTo,
+        ...(helpText ? { helpText } : {}),
+        ...(f.defaultValue !== undefined ? { defaultValue: f.defaultValue } : {}),
+        ...(min !== undefined ? { min } : {}),
+        ...(max !== undefined ? { max } : {}),
+        ...(step !== undefined ? { step } : {}),
+        ...(unitLabel ? { unitLabel } : {}),
+        ...(f.pricingMode ? { pricingMode: f.pricingMode } : {}),
+        ...(unitPrice !== undefined ? { unitPrice } : {}),
+        ...(cleanedOptionPrices && Object.keys(cleanedOptionPrices).length > 0
+          ? { optionPrices: cleanedOptionPrices }
+          : {}),
       };
     });
+
+    const cleanedDesign = args.design
+      ? {
+          ...(args.design.mode ? { mode: args.design.mode } : {}),
+          ...(args.design.layout ? { layout: args.design.layout } : {}),
+          ...(args.design.accentColor
+            ? { accentColor: normalizeHexColor(args.design.accentColor) }
+            : {}),
+          ...(args.design.surfaceTone ? { surfaceTone: args.design.surfaceTone } : {}),
+          ...(cleanOptionalText(args.design.badgeText, "Badge text", 48)
+            ? { badgeText: cleanOptionalText(args.design.badgeText, "Badge text", 48) }
+            : {}),
+          ...(cleanOptionalText(args.design.heroHighlight, "Hero highlight", 280)
+            ? {
+                heroHighlight: cleanOptionalText(
+                  args.design.heroHighlight,
+                  "Hero highlight",
+                  280,
+                ),
+              }
+            : {}),
+          ...(args.design.currency?.trim()
+            ? { currency: args.design.currency.trim().toUpperCase().slice(0, 8) }
+            : {}),
+          ...(typeof args.design.basePrice === "number" &&
+          Number.isFinite(args.design.basePrice) &&
+          args.design.basePrice >= 0
+            ? { basePrice: Math.min(args.design.basePrice, 1_000_000_000) }
+            : {}),
+          ...(cleanOptionalText(args.design.estimateLabel, "Estimate label", 80)
+            ? {
+                estimateLabel: cleanOptionalText(
+                  args.design.estimateLabel,
+                  "Estimate label",
+                  80,
+                ),
+              }
+            : {}),
+          ...(typeof args.design.estimateRangePercent === "number" &&
+          Number.isFinite(args.design.estimateRangePercent)
+            ? {
+                estimateRangePercent: Math.min(
+                  50,
+                  Math.max(0, Math.round(args.design.estimateRangePercent)),
+                ),
+              }
+            : {}),
+          ...(args.design.showBreakdown !== undefined
+            ? { showBreakdown: args.design.showBreakdown }
+            : {}),
+          ...(cleanOptionalText(args.design.designNotes, "Design notes", 500)
+            ? {
+                designNotes: cleanOptionalText(
+                  args.design.designNotes,
+                  "Design notes",
+                  500,
+                ),
+              }
+            : {}),
+        }
+      : undefined;
 
     const existingWithSlug = await ctx.db
       .query("crmLeadForms")
@@ -452,6 +555,7 @@ export const upsertLeadForm = mutation({
         pipelineId: args.pipelineId,
         stageId: args.stageId,
         fields,
+        design: cleanedDesign,
         submitButtonText,
         afterSubmitAction: args.afterSubmitAction,
         successMessage,
@@ -474,6 +578,7 @@ export const upsertLeadForm = mutation({
       pipelineId: args.pipelineId,
       stageId: args.stageId,
       fields,
+      ...(cleanedDesign ? { design: cleanedDesign } : {}),
       submitButtonText,
       afterSubmitAction: args.afterSubmitAction,
       successMessage,
@@ -622,6 +727,7 @@ export const getPublicLeadForm = query({
       description: form.description,
       status: form.status,
       fields: form.fields,
+      design: form.design,
       submitButtonText: form.submitButtonText ?? "Submit",
     };
   },
@@ -686,7 +792,7 @@ export const submitPublicLeadForm = mutation({
       if (!cleaned) continue;
 
       if (
-        field.type === "select" &&
+        (field.type === "select" || field.type === "radio") &&
         field.options &&
         field.options.length > 0 &&
         !field.options.includes(cleaned)
@@ -695,6 +801,28 @@ export const submitPublicLeadForm = mutation({
           code: "BAD_REQUEST",
           message: `Invalid option selected for ${field.label}`,
         });
+      }
+
+      if (field.type === "number" || field.type === "slider") {
+        const numericVal = Number(cleaned);
+        if (!Number.isFinite(numericVal)) {
+          throw new ConvexError({
+            code: "BAD_REQUEST",
+            message: `${field.label} must be a valid number`,
+          });
+        }
+        if (field.min !== undefined && numericVal < field.min) {
+          throw new ConvexError({
+            code: "BAD_REQUEST",
+            message: `${field.label} must be at least ${field.min}`,
+          });
+        }
+        if (field.max !== undefined && numericVal > field.max) {
+          throw new ConvexError({
+            code: "BAD_REQUEST",
+            message: `${field.label} must be at most ${field.max}`,
+          });
+        }
       }
 
       if (
@@ -729,6 +857,20 @@ export const submitPublicLeadForm = mutation({
       }
     }
 
+    const quote = calculateFormQuote(
+      { fields: form.fields, design: form.design },
+      args.values,
+    );
+    const estimateText = formatQuoteEstimateText(quote);
+    if (quote.enabled && quote.total > 0) {
+      notesParts.push(`Estimated Quote: ${estimateText}`);
+      for (const line of quote.breakdown) {
+        notesParts.push(
+          `  - ${line.label}${line.detail ? ` (${line.detail})` : ""}: ${formatCurrencyAmount(line.amount, quote.currency)}`,
+        );
+      }
+    }
+
     if (utmSource) notesParts.push(`UTM Source: ${utmSource}`);
     if (utmCampaign) notesParts.push(`UTM Campaign: ${utmCampaign}`);
     const combinedNotes =
@@ -756,6 +898,11 @@ export const submitPublicLeadForm = mutation({
           .first()
       : null;
 
+    const dealFields =
+      quote.enabled && quote.total > 0
+        ? { dealValue: quote.total, currency: quote.currency }
+        : {};
+
     if (existingContact) {
       const mergedNotes = [existingContact.notes, combinedNotes]
         .filter((part): part is string => Boolean(part && part.trim()))
@@ -767,6 +914,7 @@ export const submitPublicLeadForm = mutation({
         ...(mappedEmail ? { email: mappedEmail } : {}),
         ...(mappedCompany ? { company: mappedCompany } : {}),
         ...(mergedNotes ? { notes: mergedNotes } : {}),
+        ...dealFields,
         pipelineId: form.pipelineId,
         stageId: resolvedStageId,
         updatedAt: nowIso,
@@ -781,6 +929,7 @@ export const submitPublicLeadForm = mutation({
         company: mappedCompany,
         pipelineId: form.pipelineId,
         stageId: resolvedStageId,
+        ...dealFields,
         tags: form.tags && form.tags.length > 0 ? form.tags : ["lead-form"],
         notes: combinedNotes,
         source: "form",
@@ -794,9 +943,13 @@ export const submitPublicLeadForm = mutation({
       updatedAt: nowIso,
     });
 
+    const interpolatedWaMessage = form.whatsappMessageTemplate
+      ?.replace(/\{\{\s*estimate\s*\}\}/gi, estimateText || "Pending estimate")
+      .replace(/\{\{\s*name\s*\}\}/gi, mappedName || "there");
+
     const waUrl =
       form.afterSubmitAction === "whatsapp" && form.whatsappNumber
-        ? buildWaUrl(form.whatsappNumber, form.whatsappMessageTemplate)
+        ? buildWaUrl(form.whatsappNumber, interpolatedWaMessage)
         : undefined;
 
     return {
@@ -806,6 +959,9 @@ export const submitPublicLeadForm = mutation({
       redirectUrl:
         form.afterSubmitAction === "redirect" ? form.redirectUrl : undefined,
       waUrl,
+      ...(quote.enabled && quote.total > 0
+        ? { estimateText, dealValue: quote.total, currency: quote.currency }
+        : {}),
     };
   },
 });

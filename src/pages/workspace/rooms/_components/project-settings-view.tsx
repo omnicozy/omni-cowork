@@ -64,7 +64,7 @@ type LinkedSopSummary = {
 
 type RoomSettingsTarget = {
   _id: Id<"rooms">;
-  roomKind?: "project" | "meeting" | "lounge";
+  roomKind?: "project" | "meeting" | "lounge" | "app";
   name: string;
   description?: string;
   agenda?: string;

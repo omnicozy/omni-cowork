@@ -40,7 +40,9 @@ export const crmFormFieldType = v.union(
   v.literal("phone"),
   v.literal("textarea"),
   v.literal("select"),
+  v.literal("radio"),
   v.literal("number"),
+  v.literal("slider"),
 );
 
 export const crmFormFieldMapTo = v.union(
@@ -50,6 +52,13 @@ export const crmFormFieldMapTo = v.union(
   v.literal("company"),
   v.literal("notes"),
   v.literal("none"),
+);
+
+export const crmFormPricingMode = v.union(
+  v.literal("none"),
+  v.literal("fixed_option"),
+  v.literal("per_unit"),
+  v.literal("multiplier"),
 );
 
 export const crmFormAfterSubmitAction = v.union(
@@ -66,6 +75,34 @@ export const crmLeadFormFieldValidator = v.object({
   placeholder: v.optional(v.string()),
   options: v.optional(v.array(v.string())),
   mapTo: v.optional(crmFormFieldMapTo),
+  helpText: v.optional(v.string()),
+  defaultValue: v.optional(v.union(v.string(), v.number())),
+  min: v.optional(v.number()),
+  max: v.optional(v.number()),
+  step: v.optional(v.number()),
+  unitLabel: v.optional(v.string()),
+  pricingMode: v.optional(crmFormPricingMode),
+  unitPrice: v.optional(v.number()),
+  optionPrices: v.optional(v.record(v.string(), v.number())),
+});
+
+export const crmFormDesignValidator = v.object({
+  mode: v.optional(v.union(v.literal("form"), v.literal("quote_calculator"))),
+  layout: v.optional(
+    v.union(v.literal("centered"), v.literal("split_hero"), v.literal("compact")),
+  ),
+  accentColor: v.optional(v.string()),
+  surfaceTone: v.optional(
+    v.union(v.literal("light"), v.literal("dark"), v.literal("warm")),
+  ),
+  badgeText: v.optional(v.string()),
+  heroHighlight: v.optional(v.string()),
+  currency: v.optional(v.string()),
+  basePrice: v.optional(v.number()),
+  estimateLabel: v.optional(v.string()),
+  estimateRangePercent: v.optional(v.number()),
+  showBreakdown: v.optional(v.boolean()),
+  designNotes: v.optional(v.string()),
 });
 
 export const crmConversationMode = v.union(
@@ -123,6 +160,7 @@ export const crmTables = {
     notes: v.optional(v.string()),
     assignedTo: v.optional(v.id("users")),
     source: crmContactSource,
+    isDemo: v.optional(v.boolean()),
     lastContactedAt: v.optional(v.string()),
     createdAt: v.string(),
     updatedAt: v.string(),
@@ -143,6 +181,7 @@ export const crmTables = {
     lastMessageAt: v.string(),
     lastMessagePreview: v.optional(v.string()),
     escalationReason: v.optional(v.string()),
+    isDemo: v.optional(v.boolean()),
     createdAt: v.string(),
     updatedAt: v.string(),
   })
@@ -158,6 +197,7 @@ export const crmTables = {
     senderAgentId: v.optional(v.id("agents")),
     senderName: v.optional(v.string()),
     content: v.string(),
+    isDemo: v.optional(v.boolean()),
     createdAt: v.string(),
   })
     .index("by_conversation", ["conversationId"])
@@ -173,6 +213,7 @@ export const crmTables = {
     completedAt: v.optional(v.string()),
     assignedTo: v.optional(v.id("users")),
     createdBy: v.id("users"),
+    isDemo: v.optional(v.boolean()),
     createdAt: v.string(),
     updatedAt: v.string(),
   })
@@ -203,6 +244,7 @@ export const crmTables = {
     status: crmStageSuggestionStatus,
     resolvedBy: v.optional(v.id("users")),
     resolvedAt: v.optional(v.string()),
+    isDemo: v.optional(v.boolean()),
     createdAt: v.string(),
     updatedAt: v.string(),
   })
@@ -221,6 +263,7 @@ export const crmTables = {
     failedCount: v.number(),
     status: crmBroadcastStatus,
     createdBy: v.id("users"),
+    isDemo: v.optional(v.boolean()),
     createdAt: v.string(),
     updatedAt: v.string(),
     completedAt: v.optional(v.string()),
@@ -236,6 +279,7 @@ export const crmTables = {
     messageTemplate: v.optional(v.string()),
     nextOperatorIndex: v.number(),
     clicks: v.number(),
+    isDemo: v.optional(v.boolean()),
     createdBy: v.optional(v.id("users")),
     createdAt: v.string(),
     updatedAt: v.string(),
@@ -253,6 +297,7 @@ export const crmTables = {
     pipelineId: v.id("crmPipelines"),
     stageId: v.string(),
     fields: v.array(crmLeadFormFieldValidator),
+    design: v.optional(crmFormDesignValidator),
     submitButtonText: v.optional(v.string()),
     afterSubmitAction: crmFormAfterSubmitAction,
     successMessage: v.optional(v.string()),
@@ -261,6 +306,7 @@ export const crmTables = {
     whatsappMessageTemplate: v.optional(v.string()),
     tags: v.optional(v.array(v.string())),
     submissionsCount: v.number(),
+    isDemo: v.optional(v.boolean()),
     createdBy: v.optional(v.id("users")),
     createdAt: v.string(),
     updatedAt: v.string(),

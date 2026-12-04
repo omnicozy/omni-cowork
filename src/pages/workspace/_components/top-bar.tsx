@@ -11,13 +11,15 @@ import { useRightPane } from "../_lib/use-right-pane.ts";
 export default function TopBar({
   title,
   children,
+  hideGlobalToggle = false,
 }: {
   title: React.ReactNode;
   children?: React.ReactNode;
+  hideGlobalToggle?: boolean;
 }) {
   const { workspaceId, agentId, roomId } = useParams();
   const rightPane = useRightPane();
-  const showGlobalToggle = !agentId && !roomId && Boolean(rightPane);
+  const showGlobalToggle = !hideGlobalToggle && !agentId && !roomId && Boolean(rightPane);
   const agents = useQuery(
     api.agents.list,
     showGlobalToggle && workspaceId ? { workspaceId: workspaceId as Id<"workspaces"> } : "skip",

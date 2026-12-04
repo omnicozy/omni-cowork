@@ -14,3 +14,7 @@ This repository follows **Secure-by-Design** engineering guardrails (OWASP ASVS 
 
 ## UI Safety Rules
 - **Always Confirm Deletions:** Every delete, trash, or remove button in the UI must require an explicit confirmation dialog (`ConfirmDeleteButton` or `ConfirmDeleteDialog` from `src/components/confirm-delete.tsx`) to prevent accidental deletion.
+
+## Product Architecture & Roadmaps
+- **North Star UX Blueprint, Modular Workspace, Omni-Growth CRM & Omni-ERP Plan:** [docs/omni-cowork-modular-roadmap.md](docs/omni-cowork-modular-roadmap.md) — **Mandatory conformance check:** adhere to **Live Stage + Right-Pane Co-Pilot with Hands**, **Follow-Me Mode** (default inspector tab/item sync with pause/takeover & HITL approval gates), **Talk-to-Design** studios (chat + screenshot -> live interactive widget/form with minimal manual controls), unified admin/staff pane, and the 4 Compounding Moats.
+- **Pre-Launch Checklist:** [docs/pre-launch-checklist.md](docs/pre-launch-checklist.md)

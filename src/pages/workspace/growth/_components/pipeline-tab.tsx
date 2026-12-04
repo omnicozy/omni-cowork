@@ -72,9 +72,11 @@ function getStageDurationLabel(iso: string): { label: string; isStuck: boolean }
 export default function PipelineTab({
   workspaceId,
   onOpenChat,
+  highlightContactId,
 }: {
   workspaceId: Id<"workspaces">;
   onOpenChat: (contactId: Id<"crmContacts">) => void;
+  highlightContactId?: string | null;
 }) {
   const pipelines = useQuery(api.crm.listPipelines, { workspaceId });
   const membersData = useQuery(api.members.list, { workspaceId });
@@ -582,6 +584,7 @@ export default function PipelineTab({
                         const openTaskCount =
                           taskCountByContact.get(contact._id) ?? 0;
 
+                        const isHighlighted = highlightContactId === contact._id;
                         return (
                           <div
                             key={contact._id}
@@ -595,7 +598,11 @@ export default function PipelineTab({
                               setDraggedContactId(null);
                               setDragOverStageId(null);
                             }}
-                            className="cursor-grab space-y-2 rounded-lg border bg-background p-3 shadow-xs transition-shadow hover:shadow-sm active:cursor-grabbing"
+                            className={`cursor-grab space-y-2 rounded-lg border bg-background p-3 shadow-xs transition-shadow hover:shadow-sm active:cursor-grabbing ${
+                              isHighlighted
+                                ? "ring-2 ring-primary bg-primary/5"
+                                : ""
+                            }`}
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
@@ -613,14 +620,26 @@ export default function PipelineTab({
                                   </p>
                                 )}
                               </div>
-                              {contact.dealValue !== undefined && (
-                                <Badge
-                                  variant="outline"
-                                  className="shrink-0 text-[10px] font-semibold"
-                                >
-                                  {contact.currency ?? "USD"}{" "}
-                                  {contact.dealValue.toLocaleString()}
-                                </Badge>
+                              {(contact.dealValue !== undefined || contact.isDemo) && (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {contact.isDemo && (
+                                    <Badge
+                                      variant="outline"
+                                      className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                                    >
+                                      Demo
+                                    </Badge>
+                                  )}
+                                  {contact.dealValue !== undefined && (
+                                    <Badge
+                                      variant="outline"
+                                      className="shrink-0 text-[10px] font-semibold"
+                                    >
+                                      {contact.currency ?? "USD"}{" "}
+                                      {contact.dealValue.toLocaleString()}
+                                    </Badge>
+                                  )}
+                                </div>
                               )}
                             </div>
 

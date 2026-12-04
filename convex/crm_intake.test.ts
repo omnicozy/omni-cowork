@@ -398,4 +398,98 @@ describe("Omni-Growth CRM Intake (Rotator Links & Lead Forms)", () => {
       }),
     ).rejects.toThrow();
   });
+
+  it("calculates server-side quotes, sets dealValue on lead creation, and provisions hidden app rooms", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({
+      subject: "quote-owner",
+      tokenIdentifier: "test|quote-owner",
+      name: "Quote Owner",
+    });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    const workspaceId = await owner.mutation(api.workspaces.create, {
+      name: "Quote Studio Workspace",
+    });
+    await owner.mutation(api.crm.ensureDefaults, { workspaceId });
+    const pipelines = await owner.query(api.crm.listPipelines, { workspaceId });
+    const pipeline = pipelines[0]!;
+
+    await owner.mutation(api.crm_intake.upsertLeadForm, {
+      workspaceId,
+      name: "Kitchen Renovation Quote",
+      slug: "kitchen-quote",
+      status: "active",
+      pipelineId: pipeline._id,
+      stageId: pipeline.stages[0]!.id,
+      design: {
+        mode: "quote_calculator",
+        layout: "split_hero",
+        accentColor: "#10b981",
+        surfaceTone: "light",
+        currency: "IDR",
+        basePrice: 1_000_000,
+      },
+      fields: [
+        { id: "full_name", label: "Name", type: "text", required: true, mapTo: "name" },
+        { id: "phone", label: "Phone", type: "phone", required: true, mapTo: "phone" },
+        {
+          id: "tier",
+          label: "Tier",
+          type: "radio",
+          required: true,
+          options: ["Standard", "Premium"],
+          pricingMode: "fixed_option",
+          optionPrices: { Standard: 2_000_000, Premium: 5_000_000 },
+          mapTo: "notes",
+        },
+        {
+          id: "area",
+          label: "Area",
+          type: "slider",
+          required: true,
+          min: 5,
+          max: 100,
+          step: 5,
+          unitLabel: "m2",
+          pricingMode: "per_unit",
+          unitPrice: 500_000,
+          mapTo: "notes",
+        },
+      ],
+      afterSubmitAction: "whatsapp",
+      whatsappNumber: "+62 812-3333-4444",
+      whatsappMessageTemplate: "Hi, I'm {{name}}. My estimate is {{estimate}}.",
+    });
+
+    const res = await t.mutation(api.crm_intake.submitPublicLeadForm, {
+      slug: "kitchen-quote",
+      values: {
+        full_name: "Andi Kitchen",
+        phone: "+62 813-9999-8888",
+        tier: "Premium",
+        area: 10,
+      },
+    });
+
+    // 1,000,000 + 5,000,000 + (10 * 500,000) = 11,000,000
+    expect(res.dealValue).toBe(11_000_000);
+    expect(res.currency).toBe("IDR");
+    expect(res.waUrl).toContain("Andi%20Kitchen");
+
+    const contacts = await owner.query(api.crm.listContacts, { workspaceId });
+    const andi = contacts.find((c) => c.name === "Andi Kitchen");
+    expect(andi?.dealValue).toBe(11_000_000);
+    expect(andi?.currency).toBe("IDR");
+    expect(andi?.notes).toContain("Estimated Quote:");
+
+    const appRoomId = await owner.mutation(api.rooms.ensureAppRoom, {
+      workspaceId,
+      appSlug: "omni-growth",
+      name: "Omni-Growth CRM",
+    });
+    const appRoom = await owner.query(api.rooms.get, { roomId: appRoomId });
+    expect(appRoom.roomKind).toBe("app");
+    const projectList = await owner.query(api.rooms.list, { workspaceId });
+    expect(projectList.some((r) => r._id === appRoomId)).toBe(false);
+  });
 });

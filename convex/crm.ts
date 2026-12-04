@@ -717,6 +717,7 @@ export const listConversations = query({
               company: contact.company,
               stageId: contact.stageId,
               pipelineId: contact.pipelineId,
+              isDemo: contact.isDemo,
             }
           : null,
       };
@@ -1363,18 +1364,46 @@ export const getCopilotContext = internalQuery({
   },
 });
 
+async function ensureUniqueDemoSlug(
+  ctx: MutationCtx,
+  table: "crmRotatorLinks" | "crmLeadForms",
+  base: string,
+): Promise<string> {
+  let candidate = base.slice(0, 60);
+  let suffix = 2;
+  while (
+    await ctx.db
+      .query(table)
+      .withIndex("by_slug", (q) => q.eq("slug", candidate))
+      .unique()
+  ) {
+    candidate = `${base.slice(0, 52)}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
 async function seedDemoDataForWorkspace(
   ctx: MutationCtx,
   workspaceId: Id<"workspaces">,
   actingUserId: Id<"users">,
 ) {
-  const existingContacts = await ctx.db
-    .query("crmContacts")
-    .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
-    .take(1);
+  const [existingDemoContacts, existingDemoLinks, existingDemoForms, existingDemoBroadcasts] =
+    await Promise.all([
+      ctx.db.query("crmContacts").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).take(200),
+      ctx.db.query("crmRotatorLinks").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).take(100),
+      ctx.db.query("crmLeadForms").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).take(100),
+      ctx.db.query("crmBroadcasts").withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId)).take(100),
+    ]);
 
-  if (existingContacts.length > 0) {
-    return { seeded: false, reason: "Contacts already exist in this workspace." };
+  const alreadyActive =
+    existingDemoContacts.some((c) => c.isDemo) ||
+    existingDemoLinks.some((l) => l.isDemo) ||
+    existingDemoForms.some((f) => f.isDemo) ||
+    existingDemoBroadcasts.some((b) => b.isDemo);
+
+  if (alreadyActive) {
+    return { seeded: false, reason: "Demo Mode is already active." };
   }
 
   const now = Date.now();
@@ -1399,6 +1428,11 @@ async function seedDemoDataForWorkspace(
     pipeline = (await ctx.db.get("crmPipelines", pipelineId))!;
   }
 
+  const stageIds = new Set(pipeline.stages.map((s) => s.id));
+  const fallbackStageId = pipeline.stages[0]?.id ?? "new_lead";
+  const resolveStageId = (preferred: string) =>
+    stageIds.has(preferred) ? preferred : fallbackStageId;
+
   const existingSettings = await ctx.db
     .query("crmSettings")
     .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
@@ -1413,7 +1447,7 @@ async function seedDemoDataForWorkspace(
     });
   }
 
-  // Ensure a WhatsApp channel exists for linking conversations
+  // Ensure a WhatsApp channel exists for linking conversations (tagged isDemo if created only for Demo Mode)
   const existingChannels = await ctx.db
     .query("whatsappChannels")
     .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
@@ -1429,7 +1463,7 @@ async function seedDemoDataForWorkspace(
     channelId = await ctx.db.insert("whatsappChannels", {
       workspaceId,
       scope: "workspace",
-      label: "WhatsApp Sales Line",
+      label: "WhatsApp Sales Line (Demo)",
       routingMode: "single",
       defaultAgentId: primaryAgent?._id,
       status: "disconnected",
@@ -1444,6 +1478,7 @@ async function seedDemoDataForWorkspace(
       startHour: 9,
       endHour: 18,
       timezoneOffsetMinutes: 420,
+      isDemo: true,
       updatedAt: isoAgo(14_400),
     });
   }
@@ -1653,9 +1688,16 @@ async function seedDemoDataForWorkspace(
   let createdContacts = 0;
   let createdConversations = 0;
   let createdTasks = 0;
+  const seededContacts: Array<{
+    name: string;
+    contactId: Id<"crmContacts">;
+    conversationId?: Id<"crmConversations">;
+    stageId: string;
+  }> = [];
 
   for (const lead of demoLeads) {
     const contactTs = isoAgo(lead.minutesAgo);
+    const stageId = resolveStageId(lead.stageId);
     const contactId = await ctx.db.insert("crmContacts", {
       workspaceId,
       name: lead.name,
@@ -1663,22 +1705,24 @@ async function seedDemoDataForWorkspace(
       email: lead.email,
       company: lead.company,
       pipelineId: pipeline._id,
-      stageId: lead.stageId,
+      stageId,
       dealValue: lead.dealValue,
       currency: DEFAULT_CURRENCY,
       tags: lead.tags,
       notes: lead.notes,
       assignedTo: actingUserId,
       source: lead.source,
+      isDemo: true,
       lastContactedAt: contactTs,
       createdAt: contactTs,
       updatedAt: contactTs,
     });
     createdContacts += 1;
 
+    let conversationId: Id<"crmConversations"> | undefined;
     if (lead.messages && lead.messages.length > 0 && lead.mode && lead.status) {
       const lastMsg = lead.messages[lead.messages.length - 1];
-      const conversationId = await ctx.db.insert("crmConversations", {
+      conversationId = await ctx.db.insert("crmConversations", {
         workspaceId,
         contactId,
         channelId,
@@ -1690,6 +1734,7 @@ async function seedDemoDataForWorkspace(
         lastMessageAt: isoAgo(lastMsg.minutesAgo),
         lastMessagePreview: lastMsg.content.slice(0, 120),
         escalationReason: lead.escalationReason,
+        isDemo: true,
         createdAt: isoAgo(lead.messages[0].minutesAgo),
         updatedAt: isoAgo(lastMsg.minutesAgo),
       });
@@ -1706,6 +1751,7 @@ async function seedDemoDataForWorkspace(
             msg.direction === "outbound_ai" ? primaryAgent?._id : undefined,
           senderName: msg.senderName,
           content: msg.content,
+          isDemo: true,
           createdAt: isoAgo(msg.minutesAgo),
         });
       }
@@ -1721,20 +1767,304 @@ async function seedDemoDataForWorkspace(
         completedAt: lead.task.completed ? isoAgo(720) : undefined,
         assignedTo: actingUserId,
         createdBy: actingUserId,
+        isDemo: true,
         createdAt: contactTs,
         updatedAt: contactTs,
       });
       createdTasks += 1;
     }
+
+    seededContacts.push({ name: lead.name, contactId, conversationId, stageId });
   }
+
+  // AI Stage Suggestions for Pipeline & Inbox
+  let createdSuggestions = 0;
+  const rina = seededContacts.find((c) => c.name === "Rina Kusuma");
+  if (rina && stageIds.has("proposal") && rina.stageId !== "proposal") {
+    await ctx.db.insert("crmStageSuggestions", {
+      workspaceId,
+      contactId: rina.contactId,
+      conversationId: rina.conversationId,
+      fromStageId: rina.stageId,
+      toStageId: "proposal",
+      confidence: 0.92,
+      reason: "Confirmed 25-seat requirement and asked for a 20% annual discount proposal.",
+      status: "pending",
+      isDemo: true,
+      createdAt: isoAgo(6),
+      updatedAt: isoAgo(6),
+    });
+    createdSuggestions += 1;
+  }
+  const budi = seededContacts.find((c) => c.name === "Budi Santoso");
+  if (budi && stageIds.has("contacted") && budi.stageId !== "contacted") {
+    await ctx.db.insert("crmStageSuggestions", {
+      workspaceId,
+      contactId: budi.contactId,
+      conversationId: budi.conversationId,
+      fromStageId: budi.stageId,
+      toStageId: "contacted",
+      confidence: 0.86,
+      reason: "Active WhatsApp dialogue confirmed 4 staff across 2 Jakarta outlets.",
+      status: "pending",
+      isDemo: true,
+      createdAt: isoAgo(15),
+      updatedAt: isoAgo(15),
+    });
+    createdSuggestions += 1;
+  }
+
+  // WhatsApp Rotator Links
+  const wsSuffix = String(workspaceId).slice(-5).toLowerCase();
+  const [salesSlug, promoSlug, demoFormSlug, partnerFormSlug] = await Promise.all([
+    ensureUniqueDemoSlug(ctx, "crmRotatorLinks", `sales-team-${wsSuffix}`),
+    ensureUniqueDemoSlug(ctx, "crmRotatorLinks", `promo-q4-${wsSuffix}`),
+    ensureUniqueDemoSlug(ctx, "crmLeadForms", `demo-request-${wsSuffix}`),
+    ensureUniqueDemoSlug(ctx, "crmLeadForms", `partner-intake-${wsSuffix}`),
+  ]);
+
+  await ctx.db.insert("crmRotatorLinks", {
+    workspaceId,
+    name: "Sales Team Rotator",
+    slug: salesSlug,
+    mode: "round_robin",
+    status: "active",
+    operators: [
+      { id: "op-1", name: "Rina (Senior AE)", phone: "628123450001", active: true, weight: 1 },
+      { id: "op-2", name: "Andi (Account Exec)", phone: "628123450002", active: true, weight: 1 },
+    ],
+    messageTemplate: "Hi team, I'd like a walkthrough of [utm_campaign]!",
+    nextOperatorIndex: 1,
+    clicks: 47,
+    isDemo: true,
+    createdBy: actingUserId,
+    createdAt: isoAgo(4_320),
+    updatedAt: isoAgo(30),
+  });
+  await ctx.db.insert("crmRotatorLinks", {
+    workspaceId,
+    name: "Webinar Promo Link",
+    slug: promoSlug,
+    mode: "sequential",
+    status: "active",
+    operators: [
+      { id: "op-3", name: "Clara (Growth Lead)", phone: "628123450003", active: true, weight: 1 },
+      { id: "op-4", name: "Budi (Onboarding)", phone: "628123450004", active: true, weight: 1 },
+    ],
+    messageTemplate: "Hello! Interested in the Q4 promo package.",
+    nextOperatorIndex: 0,
+    clicks: 19,
+    isDemo: true,
+    createdBy: actingUserId,
+    createdAt: isoAgo(2_880),
+    updatedAt: isoAgo(120),
+  });
+  const createdLinks = 2;
+
+  // Lead Capture Forms
+  await ctx.db.insert("crmLeadForms", {
+    workspaceId,
+    name: "Website Demo Request",
+    slug: demoFormSlug,
+    title: "Request a Live Product Demo",
+    description: "Tell us about your team and we'll reach out on WhatsApp within 15 minutes.",
+    status: "active",
+    pipelineId: pipeline._id,
+    stageId: resolveStageId("new_lead"),
+    fields: [
+      { id: "f-name", label: "Full Name", type: "text", required: true, placeholder: "Rina Kusuma", mapTo: "name" },
+      { id: "f-phone", label: "WhatsApp Number", type: "phone", required: true, placeholder: "6281234567890", mapTo: "phone" },
+      { id: "f-company", label: "Company Name", type: "text", required: false, placeholder: "PT Nusantara Tech", mapTo: "company" },
+      { id: "f-notes", label: "What do you want to automate?", type: "textarea", required: false, placeholder: "Lead follow-up, customer support...", mapTo: "notes" },
+    ],
+    submitButtonText: "Book Demo via WhatsApp",
+    afterSubmitAction: "whatsapp",
+    successMessage: "Thanks! Redirecting you to WhatsApp now.",
+    whatsappNumber: "628123450001",
+    whatsappMessageTemplate: "Hi, I just submitted a demo request for [company] ([name]).",
+    tags: ["Website", "Inbound"],
+    submissionsCount: 18,
+    isDemo: true,
+    createdBy: actingUserId,
+    createdAt: isoAgo(7_200),
+    updatedAt: isoAgo(45),
+  });
+  await ctx.db.insert("crmLeadForms", {
+    workspaceId,
+    name: "Partner & Reseller Application",
+    slug: partnerFormSlug,
+    title: "Become an Implementation Partner",
+    description: "Apply to offer Omni-Growth CRM to your clients.",
+    status: "active",
+    pipelineId: pipeline._id,
+    stageId: resolveStageId("qualified"),
+    fields: [
+      { id: "p-name", label: "Contact Name", type: "text", required: true, mapTo: "name" },
+      { id: "p-email", label: "Work Email", type: "email", required: true, mapTo: "email" },
+      { id: "p-phone", label: "Phone / WhatsApp", type: "phone", required: true, mapTo: "phone" },
+      { id: "p-company", label: "Agency Name", type: "text", required: true, mapTo: "company" },
+    ],
+    submitButtonText: "Submit Partner Application",
+    afterSubmitAction: "message",
+    successMessage: "Application received! Our partnerships lead will contact you soon.",
+    tags: ["Partner"],
+    submissionsCount: 6,
+    isDemo: true,
+    createdBy: actingUserId,
+    createdAt: isoAgo(5_040),
+    updatedAt: isoAgo(360),
+  });
+  const createdForms = 2;
+
+  // Broadcast Campaigns
+  await ctx.db.insert("crmBroadcasts", {
+    workspaceId,
+    name: "Q4 Annual Plan Promo",
+    channelId,
+    messageTemplate: "Hi {{name}}, lock in our Q4 annual plan bundle with priority onboarding for {{company}} before Friday!",
+    targetTag: "Leads",
+    recipientCount: 24,
+    sentCount: 24,
+    failedCount: 0,
+    status: "completed",
+    isDemo: true,
+    createdBy: actingUserId,
+    createdAt: isoAgo(2_160),
+    updatedAt: isoAgo(2_100),
+    completedAt: isoAgo(2_100),
+  });
+  await ctx.db.insert("crmBroadcasts", {
+    workspaceId,
+    name: "Workshop Follow-Up Sequence",
+    channelId,
+    messageTemplate: "Hi {{name}}, thanks for joining our automation session! Reply YES if you'd like the replay & template pack.",
+    targetStageId: resolveStageId("contacted"),
+    recipientCount: 4,
+    sentCount: 0,
+    failedCount: 0,
+    status: "draft",
+    isDemo: true,
+    createdBy: actingUserId,
+    createdAt: isoAgo(90),
+    updatedAt: isoAgo(90),
+  });
+  const createdBroadcasts = 2;
 
   return {
     seeded: true,
     createdContacts,
     createdConversations,
     createdTasks,
+    createdSuggestions,
+    createdLinks,
+    createdForms,
+    createdBroadcasts,
   };
 }
+
+export const getDemoStatus = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const [contacts, conversations, tasks, suggestions, links, forms, broadcasts] =
+      await Promise.all([
+        ctx.db.query("crmContacts").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(200),
+        ctx.db.query("crmConversations").withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId)).take(200),
+        ctx.db.query("crmTasks").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(200),
+        ctx.db.query("crmStageSuggestions").withIndex("by_workspace_and_status", (q) => q.eq("workspaceId", args.workspaceId)).take(100),
+        ctx.db.query("crmRotatorLinks").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(100),
+        ctx.db.query("crmLeadForms").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(100),
+        ctx.db.query("crmBroadcasts").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(100),
+      ]);
+
+    const counts = {
+      contacts: contacts.filter((r) => r.isDemo).length,
+      conversations: conversations.filter((r) => r.isDemo).length,
+      tasks: tasks.filter((r) => r.isDemo).length,
+      stageSuggestions: suggestions.filter((r) => r.isDemo).length,
+      rotatorLinks: links.filter((r) => r.isDemo).length,
+      leadForms: forms.filter((r) => r.isDemo).length,
+      broadcasts: broadcasts.filter((r) => r.isDemo).length,
+    };
+    const active = Object.values(counts).some((n) => n > 0);
+    return { active, counts };
+  },
+});
+
+export const clearDemoData = mutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    const [
+      contacts,
+      conversations,
+      messages,
+      tasks,
+      suggestions,
+      links,
+      forms,
+      broadcasts,
+      channels,
+    ] = await Promise.all([
+      ctx.db.query("crmContacts").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(500),
+      ctx.db.query("crmConversations").withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId)).take(500),
+      ctx.db.query("crmMessages").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(1000),
+      ctx.db.query("crmTasks").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(500),
+      ctx.db.query("crmStageSuggestions").withIndex("by_workspace_and_status", (q) => q.eq("workspaceId", args.workspaceId)).take(500),
+      ctx.db.query("crmRotatorLinks").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(200),
+      ctx.db.query("crmLeadForms").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(200),
+      ctx.db.query("crmBroadcasts").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(200),
+      ctx.db.query("whatsappChannels").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(50),
+    ]);
+
+    const demoContacts = contacts.filter((r) => r.isDemo);
+    const demoContactIds = new Set(demoContacts.map((c) => c._id));
+    const demoConvs = conversations.filter((r) => r.isDemo || demoContactIds.has(r.contactId));
+    const demoConvIds = new Set(demoConvs.map((c) => c._id));
+    const demoMsgs = messages.filter((r) => r.isDemo || demoConvIds.has(r.conversationId));
+    const demoTasks = tasks.filter(
+      (r) => r.isDemo || (r.contactId ? demoContactIds.has(r.contactId) : false),
+    );
+    const demoSuggestions = suggestions.filter(
+      (r) => r.isDemo || demoContactIds.has(r.contactId),
+    );
+    const demoLinks = links.filter((r) => r.isDemo);
+    const demoForms = forms.filter((r) => r.isDemo);
+    const demoBroadcasts = broadcasts.filter((r) => r.isDemo);
+    const demoChannels = channels.filter((c) => c.isDemo);
+
+    await Promise.all([
+      ...demoSuggestions.map((r) => ctx.db.delete("crmStageSuggestions", r._id)),
+      ...demoMsgs.map((r) => ctx.db.delete("crmMessages", r._id)),
+      ...demoConvs.map((r) => ctx.db.delete("crmConversations", r._id)),
+      ...demoTasks.map((r) => ctx.db.delete("crmTasks", r._id)),
+      ...demoContacts.map((r) => ctx.db.delete("crmContacts", r._id)),
+      ...demoLinks.map((r) => ctx.db.delete("crmRotatorLinks", r._id)),
+      ...demoForms.map((r) => ctx.db.delete("crmLeadForms", r._id)),
+      ...demoBroadcasts.map((r) => ctx.db.delete("crmBroadcasts", r._id)),
+    ]);
+
+    for (const ch of demoChannels) {
+      const chMsgs = await ctx.db
+        .query("whatsappMessages")
+        .withIndex("by_channel", (q) => q.eq("channelId", ch._id))
+        .take(500);
+      await Promise.all(chMsgs.map((m) => ctx.db.delete("whatsappMessages", m._id)));
+      await ctx.db.delete("whatsappChannels", ch._id);
+    }
+
+    return {
+      cleared: true,
+      deletedContacts: demoContacts.length,
+      deletedConversations: demoConvs.length,
+      deletedLinks: demoLinks.length,
+      deletedForms: demoForms.length,
+      deletedBroadcasts: demoBroadcasts.length,
+    };
+  },
+});
 
 export const seedDemoData = mutation({
   args: { workspaceId: v.id("workspaces") },

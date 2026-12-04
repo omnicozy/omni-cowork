@@ -1,30 +1,37 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
-  ArrowDown,
-  ArrowUp,
+  Calculator,
+  Check,
   Code2,
   Copy,
   ExternalLink,
   FileText,
-  Inbox,
+  Monitor,
+  MoreHorizontal,
   Pencil,
   Plus,
+  Redo2,
+  Route,
+  Save,
+  Smartphone,
+  Sparkles,
   Trash2,
+  Undo2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
-import type { Doc, Id } from "@/convex/_generated/dataModel.d.ts";
-import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
+import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import {
+  calculateFormQuote,
+  formatQuoteEstimateText,
+  type CrmFormPatchPayload,
+} from "@/convex/lib/crm_form_calc.ts";
+import { ConfirmDeleteDialog } from "@/components/confirm-delete.tsx";
+import LeadFormRenderer from "@/components/crm/lead-form-renderer.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card.tsx";
+import { Card, CardContent } from "@/components/ui/card.tsx";
 import {
   Dialog,
   DialogContent,
@@ -33,8 +40,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { Label } from "@/components/ui/label.tsx";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover.tsx";
 import {
   Select,
   SelectContent,
@@ -46,189 +65,354 @@ import { Spinner } from "@/components/ui/spinner.tsx";
 import { Switch } from "@/components/ui/switch.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
+import { cn } from "@/lib/utils.ts";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
+import FormManualDialog from "./form-manual-dialog.tsx";
+import {
+  applyPatchToDraft,
+  buildStudioContextSummary,
+  createStarterDraft,
+  docToDraft,
+  type AfterSubmitAction,
+  type LeadFormDraftState,
+} from "./form-studio-types.ts";
 
-type IntakeStatus = "active" | "paused";
-type FieldType = "text" | "phone" | "email" | "textarea" | "select" | "number";
-type FieldMapTo = "name" | "phone" | "email" | "company" | "notes" | "none";
-type AfterSubmitAction = "message" | "redirect" | "whatsapp";
-
-type EditableField = {
-  id: string;
-  label: string;
-  type: FieldType;
-  required: boolean;
-  placeholder: string;
-  optionsText: string;
-  mapTo: FieldMapTo;
-};
-
-type LeadFormState = {
-  name: string;
-  title: string;
-  description: string;
-  slug: string;
-  status: IntakeStatus;
-  pipelineId: string;
-  stageId: string;
-  fields: EditableField[];
-  submitButtonText: string;
-  afterSubmitAction: AfterSubmitAction;
-  successMessage: string;
-  redirectUrl: string;
-  whatsappNumber: string;
-  whatsappMessageTemplate: string;
-};
-
-function slugify(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/-{2,}/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 80);
-}
-
-function createEmptyField(index: number): EditableField {
-  return {
-    id: `field_${Date.now()}_${index}`,
-    label: "",
-    type: "text",
-    required: false,
-    placeholder: "",
-    optionsText: "",
-    mapTo: "none",
-  };
-}
-
-function createInitialState(
-  form: Doc<"crmLeadForms"> | null,
-  pipelines: Doc<"crmPipelines">[] | undefined,
-): LeadFormState {
-  const defaultPipeline =
-    pipelines?.find((p) => p.isDefault) ?? pipelines?.[0];
-
-  if (!form) {
-    return {
-      name: "",
-      title: "",
-      description: "",
-      slug: "",
-      status: "active",
-      pipelineId: defaultPipeline?._id ?? "",
-      stageId: defaultPipeline?.stages[0]?.id ?? "",
-      fields: [
-        {
-          id: "full_name",
-          label: "Full Name",
-          type: "text",
-          required: true,
-          placeholder: "Your full name",
-          optionsText: "",
-          mapTo: "name",
-        },
-        {
-          id: "phone",
-          label: "WhatsApp / Phone",
-          type: "phone",
-          required: true,
-          placeholder: "+62 812...",
-          optionsText: "",
-          mapTo: "phone",
-        },
-      ],
-      submitButtonText: "Submit",
-      afterSubmitAction: "message",
-      successMessage: "Thank you! Your information has been submitted.",
-      redirectUrl: "",
-      whatsappNumber: "",
-      whatsappMessageTemplate: "",
-    };
-  }
-
-  return {
-    name: form.name,
-    title: form.title ?? "",
-    description: form.description ?? "",
-    slug: form.slug,
-    status: form.status,
-    pipelineId: form.pipelineId,
-    stageId: form.stageId,
-    fields: form.fields.map((f) => ({
-      id: f.id,
-      label: f.label,
-      type: f.type,
-      required: f.required,
-      placeholder: f.placeholder ?? "",
-      optionsText: (f.options ?? []).join(", "),
-      mapTo: f.mapTo ?? "none",
-    })),
-    submitButtonText: form.submitButtonText ?? "Submit",
-    afterSubmitAction: form.afterSubmitAction,
-    successMessage:
-      form.successMessage ?? "Thank you! Your information has been submitted.",
-    redirectUrl: form.redirectUrl ?? "",
-    whatsappNumber: form.whatsappNumber ?? "",
-    whatsappMessageTemplate: form.whatsappMessageTemplate ?? "",
-  };
+function sanitizePhoneOptional(raw: string): string | undefined {
+  const digits = raw.replace(/\D/g, "");
+  return digits.length > 0 ? digits : undefined;
 }
 
 export default function FormsTab({
   workspaceId,
+  onStudioContextChange,
 }: {
   workspaceId: Id<"workspaces">;
+  onStudioContextChange?: (summary: string | undefined) => void;
 }) {
   const forms = useQuery(api.crm_intake.listLeadForms, { workspaceId });
   const pipelines = useQuery(api.crm.listPipelines, { workspaceId });
   const upsertLeadForm = useMutation(api.crm_intake.upsertLeadForm);
   const deleteLeadForm = useMutation(api.crm_intake.deleteLeadForm);
+  const bridge = useOptionalWorkspaceEditorBridge();
 
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [editingForm, setEditingForm] = useState<Doc<"crmLeadForms"> | null>(
-    null,
-  );
-  const [formState, setFormState] = useState<LeadFormState>(() =>
-    createInitialState(null, undefined),
-  );
-  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
+  const [selectedFormId, setSelectedFormId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<LeadFormDraftState | null>(null);
+  const [undoStack, setUndoStack] = useState<LeadFormDraftState[]>([]);
+  const [redoStack, setRedoStack] = useState<LeadFormDraftState[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
+
+  const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [previewValues, setPreviewValues] = useState<Record<string, string>>({});
+  const [previewSubmitNote, setPreviewSubmitNote] = useState<string | null>(null);
+
   const [saving, setSaving] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [embedOpen, setEmbedOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
-  const [embedForm, setEmbedForm] = useState<Doc<"crmLeadForms"> | null>(null);
-
-  const selectedPipeline = useMemo(
-    () => pipelines?.find((p) => p._id === formState.pipelineId) ?? null,
-    [pipelines, formState.pipelineId],
+  const activeSavedForm = useMemo(
+    () =>
+      selectedFormId && forms
+        ? forms.find((f) => f._id === selectedFormId) ?? null
+        : (forms?.[0] ?? null),
+    [forms, selectedFormId],
   );
 
-  const openCreateDialog = () => {
-    setEditingForm(null);
-    setFormState(createInitialState(null, pipelines));
-    setSlugManuallyEdited(false);
-    setDialogOpen(true);
+  // Hydrate initial draft automatically when saved forms load cleanly (without clobbering unsaved work)
+  useEffect(() => {
+    if (draft !== null || dirty) return;
+    if (forms === undefined || pipelines === undefined) return;
+    if (activeSavedForm) {
+      setSelectedFormId(activeSavedForm._id);
+      setDraft(docToDraft(activeSavedForm, pipelines));
+      setUndoStack([]);
+      setRedoStack([]);
+      setPreviewValues({});
+      setPreviewSubmitNote(null);
+    }
+  }, [forms, pipelines, activeSavedForm, draft, dirty]);
+
+  // Keep saved form view synced if saved remotely while clean
+  useEffect(() => {
+    if (dirty || !activeSavedForm || !pipelines || !draft) return;
+    if (draft.formId !== activeSavedForm._id) {
+      setDraft(docToDraft(activeSavedForm, pipelines));
+      setUndoStack([]);
+      setRedoStack([]);
+      setPreviewValues({});
+      setPreviewSubmitNote(null);
+    }
+  }, [activeSavedForm, pipelines, draft, dirty]);
+
+  const draftRef = useRef(draft);
+  const pipelinesRef = useRef(pipelines);
+  useEffect(() => {
+    draftRef.current = draft;
+    pipelinesRef.current = pipelines;
+  });
+
+  const commitDraftChange = useCallback(
+    (updater: (prev: LeadFormDraftState) => LeadFormDraftState, notice?: string) => {
+      setDraft((prev) => {
+        if (!prev) return prev;
+        const next = updater(prev);
+        setUndoStack((u) => [...u.slice(-29), prev]);
+        setRedoStack([]);
+        setDirty(true);
+        if (notice !== undefined) setAiNotice(notice);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleSelectSavedForm = (formId: Id<"crmLeadForms">) => {
+    const found = forms?.find((f) => f._id === formId);
+    if (!found) return;
+    setSelectedFormId(found._id);
+    setDraft(docToDraft(found, pipelines));
+    setUndoStack([]);
+    setRedoStack([]);
+    setDirty(false);
+    setAiNotice(null);
+    setPreviewValues({});
+    setPreviewSubmitNote(null);
   };
 
-  const openEditDialog = (form: Doc<"crmLeadForms">) => {
-    setEditingForm(form);
-    setFormState(createInitialState(form, pipelines));
-    setSlugManuallyEdited(true);
-    setDialogOpen(true);
+  const handleStartStarter = (kind: "form" | "quote_calculator") => {
+    const next = createStarterDraft(kind, pipelines);
+    setSelectedFormId(null);
+    setDraft(next);
+    setUndoStack([]);
+    setRedoStack([]);
+    setDirty(true);
+    setAiNotice(
+      kind === "quote_calculator"
+        ? "Quote Widget starter ready — chat on the right or drop a screenshot to customize!"
+        : "Blank Lead Form ready — chat on the right or drop a screenshot to design it!",
+    );
+    setPreviewValues({});
+    setPreviewSubmitNote(null);
   };
 
-  const handleCopyLink = async (slug: string) => {
-    const url = `${window.location.origin}/f/${slug}`;
+  const handleUndo = () => {
+    if (undoStack.length === 0 || !draft) return;
+    const previous = undoStack[undoStack.length - 1]!;
+    setUndoStack((u) => u.slice(0, -1));
+    setRedoStack((r) => [...r, draft]);
+    setDraft(previous);
+    setDirty(true);
+    setPreviewSubmitNote(null);
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0 || !draft) return;
+    const next = redoStack[redoStack.length - 1]!;
+    setRedoStack((r) => r.slice(0, -1));
+    setUndoStack((u) => [...u, draft]);
+    setDraft(next);
+    setDirty(true);
+    setPreviewSubmitNote(null);
+  };
+
+  // Register Center-Pane Build Control target for the Unified Multi-Agent Chat
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.registerBuildTarget({
+      id: `crm-forms-${workspaceId}`,
+      tab: "crm-forms",
+      label: "CRM Forms & Quote Studio",
+      applyPatch: (rawPatch) => {
+        const patch = rawPatch as CrmFormPatchPayload;
+        const before =
+          draftRef.current ??
+          createStarterDraft(
+            patch.design?.mode === "quote_calculator" ? "quote_calculator" : "form",
+            pipelinesRef.current,
+          );
+        const after = applyPatchToDraft(before, patch);
+        setDraft(after);
+        setUndoStack((u) => [...u.slice(-29), before]);
+        setRedoStack([]);
+        setDirty(true);
+        setPreviewSubmitNote(null);
+        setAiNotice(patch.summary || "AI updated your Form Studio preview.");
+        toast.success("Updated Form Studio from AI Team Chat");
+        return () => {
+          setDraft(before);
+          setDirty(true);
+        };
+      },
+    });
+  }, [bridge, workspaceId]);
+
+  const activePipeline = useMemo(
+    () => pipelines?.find((p) => p._id === draft?.pipelineId) ?? pipelines?.[0] ?? null,
+    [pipelines, draft?.pipelineId],
+  );
+
+  const activeStage = useMemo(
+    () =>
+      activePipeline?.stages.find((s) => s.id === draft?.stageId) ??
+      activePipeline?.stages[0] ??
+      null,
+    [activePipeline, draft?.stageId],
+  );
+
+  // Sync live Form Studio context up to GrowthCrmPage -> Unified Multi-Agent Right Pane
+  useEffect(() => {
+    if (!onStudioContextChange) return;
+    if (!draft) {
+      onStudioContextChange(
+        `Active Screen: CRM Forms & Quote Studio (no form selected yet, ${forms?.length ?? 0} saved forms). If the user asks to create a form or quote widget or uploads a screenshot, call design_crm_form immediately.`,
+      );
+      return;
+    }
+    onStudioContextChange(
+      buildStudioContextSummary(
+        draft,
+        dirty,
+        forms?.length ?? 0,
+        activePipeline?.name,
+        activeStage?.name,
+      ),
+    );
+  }, [
+    onStudioContextChange,
+    draft,
+    dirty,
+    forms?.length,
+    activePipeline?.name,
+    activeStage?.name,
+  ]);
+
+  const handleSave = async (statusOverride?: "active" | "paused") => {
+    if (!draft) return;
+    const pipelineId = (draft.pipelineId || activePipeline?._id || "") as Id<"crmPipelines">;
+    const stageId = draft.stageId || activeStage?.id || "";
+    if (!pipelineId || !stageId) {
+      toast.error("Please choose a target Pipeline & Stage in Routing");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const nextStatus = statusOverride ?? draft.status;
+      const savedId = await upsertLeadForm({
+        workspaceId,
+        formId: draft.formId,
+        name: draft.name,
+        slug: draft.slug,
+        title: draft.title.trim() || undefined,
+        description: draft.description.trim() || undefined,
+        status: nextStatus,
+        pipelineId,
+        stageId,
+        fields: draft.fields.map((f) => ({
+          id: f.id,
+          label: f.label,
+          type: f.type,
+          required: f.required,
+          placeholder: f.placeholder?.trim() || undefined,
+          options:
+            f.type === "select" || f.type === "radio"
+              ? f.options
+              : undefined,
+          mapTo: f.mapTo ?? "none",
+          ...(f.helpText?.trim() ? { helpText: f.helpText.trim() } : {}),
+          ...(f.defaultValue !== undefined ? { defaultValue: f.defaultValue } : {}),
+          ...(f.min !== undefined ? { min: f.min } : {}),
+          ...(f.max !== undefined ? { max: f.max } : {}),
+          ...(f.step !== undefined ? { step: f.step } : {}),
+          ...(f.unitLabel?.trim() ? { unitLabel: f.unitLabel.trim() } : {}),
+          ...(f.pricingMode ? { pricingMode: f.pricingMode } : {}),
+          ...(f.unitPrice !== undefined ? { unitPrice: f.unitPrice } : {}),
+          ...(f.optionPrices && Object.keys(f.optionPrices).length > 0
+            ? { optionPrices: f.optionPrices }
+            : {}),
+        })),
+        design: draft.design,
+        submitButtonText: draft.submitButtonText.trim() || undefined,
+        afterSubmitAction: draft.afterSubmitAction,
+        successMessage: draft.successMessage.trim() || undefined,
+        redirectUrl:
+          draft.afterSubmitAction === "redirect"
+            ? draft.redirectUrl.trim() || undefined
+            : undefined,
+        whatsappNumber:
+          draft.afterSubmitAction === "whatsapp"
+            ? sanitizePhoneOptional(draft.whatsappNumber)
+            : undefined,
+        whatsappMessageTemplate:
+          draft.afterSubmitAction === "whatsapp"
+            ? draft.whatsappMessageTemplate.trim() || undefined
+            : undefined,
+      });
+
+      setSelectedFormId(savedId);
+      setDraft((prev) =>
+        prev ? { ...prev, formId: savedId, status: nextStatus } : prev,
+      );
+      setDirty(false);
+      setAiNotice(null);
+      toast.success(
+        draft.formId
+          ? `Saved "${draft.name}" — live at /f/${draft.slug}`
+          : `Created & saved "${draft.name}" at /f/${draft.slug}`,
+      );
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Could not save form"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleStatus = (checked: boolean) => {
+    if (!draft) return;
+    const nextStatus = checked ? "active" : "paused";
+    if (!dirty && draft.formId) {
+      void handleSave(nextStatus);
+    } else {
+      commitDraftChange((prev) => ({ ...prev, status: nextStatus }));
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!draft?.formId) {
+      setDraft(null);
+      setDirty(false);
+      setSelectedFormId(null);
+      return;
+    }
+    try {
+      await deleteLeadForm({ workspaceId, formId: draft.formId });
+      toast.success("Form deleted");
+      setDraft(null);
+      setDirty(false);
+      setAiNotice(null);
+      setSelectedFormId(null);
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Failed to delete form"));
+    }
+  };
+
+  const handleCopyLink = async () => {
+    if (!draft?.slug) return;
+    const url = `${window.location.origin}/f/${draft.slug}`;
     try {
       await navigator.clipboard.writeText(url);
-      toast.success("Form URL copied to clipboard");
+      toast.success("Public form URL copied");
     } catch {
       toast.error("Could not copy URL");
     }
   };
 
   const embedSnippet = useMemo(() => {
-    if (!embedForm) return "";
-    const iframeId = `omni-form-${embedForm.slug}`;
-    const src = `${window.location.origin}/f/${embedForm.slug}?embed=1`;
-    return `<iframe id="${iframeId}" src="${src}" style="width:100%;border:0;min-height:380px;" loading="lazy"></iframe>
+    if (!draft?.slug) return "";
+    const iframeId = `omni-form-${draft.slug}`;
+    const src = `${window.location.origin}/f/${draft.slug}?embed=1`;
+    return `<iframe id="${iframeId}" src="${src}" style="width:100%;border:0;min-height:420px;" loading="lazy"></iframe>
 <script>
   window.addEventListener("message", function (e) {
     if (e.data && e.data.type === "omni-form-resize" && typeof e.data.height === "number") {
@@ -237,730 +421,603 @@ export default function FormsTab({
     }
   });
 </script>`;
-  }, [embedForm]);
+  }, [draft?.slug]);
 
-  const handleCopyEmbed = async () => {
-    try {
-      await navigator.clipboard.writeText(embedSnippet);
-      toast.success("Embed code copied to clipboard");
-    } catch {
-      toast.error("Could not copy embed code");
-    }
-  };
-
-  const handleNameChange = (name: string) => {
-    setFormState((prev) => ({
-      ...prev,
-      name,
-      slug: slugManuallyEdited ? prev.slug : slugify(name),
-    }));
-  };
-
-  const handlePipelineChange = (pipelineId: string) => {
-    const pipeline = pipelines?.find((p) => p._id === pipelineId);
-    setFormState((prev) => ({
-      ...prev,
-      pipelineId,
-      stageId: pipeline?.stages[0]?.id ?? "",
-    }));
-  };
-
-  const handleFieldChange = (index: number, patch: Partial<EditableField>) => {
-    setFormState((prev) => ({
-      ...prev,
-      fields: prev.fields.map((f, i) => (i === index ? { ...f, ...patch } : f)),
-    }));
-  };
-
-  const handleAddField = () => {
-    setFormState((prev) => ({
-      ...prev,
-      fields: [...prev.fields, createEmptyField(prev.fields.length + 1)],
-    }));
-  };
-
-  const handleRemoveField = (index: number) => {
-    setFormState((prev) => ({
-      ...prev,
-      fields: prev.fields.filter((_, i) => i !== index),
-    }));
-  };
-
-  const handleMoveField = (index: number, direction: -1 | 1) => {
-    const target = index + direction;
-    setFormState((prev) => {
-      if (target < 0 || target >= prev.fields.length) return prev;
-      const next = [...prev.fields];
-      const [item] = next.splice(index, 1);
-      if (!item) return prev;
-      next.splice(target, 0, item);
-      return { ...prev, fields: next };
-    });
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
+  const handlePreviewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formState.pipelineId || !formState.stageId) {
-      toast.error("Please select a target pipeline and stage");
-      return;
-    }
-
-    setSaving(true);
-    try {
-      await upsertLeadForm({
-        workspaceId,
-        formId: editingForm?._id,
-        name: formState.name,
-        slug: formState.slug,
-        title: formState.title.trim() || undefined,
-        description: formState.description.trim() || undefined,
-        status: formState.status,
-        pipelineId: formState.pipelineId as Id<"crmPipelines">,
-        stageId: formState.stageId,
-        fields: formState.fields.map((f) => ({
-          id: f.id,
-          label: f.label,
-          type: f.type,
-          required: f.required,
-          placeholder: f.placeholder.trim() || undefined,
-          options:
-            f.type === "select"
-              ? f.optionsText
-                  .split(",")
-                  .map((o) => o.trim())
-                  .filter(Boolean)
-              : undefined,
-          mapTo: f.mapTo,
-        })),
-        submitButtonText: formState.submitButtonText.trim() || undefined,
-        afterSubmitAction: formState.afterSubmitAction,
-        successMessage: formState.successMessage.trim() || undefined,
-        redirectUrl:
-          formState.afterSubmitAction === "redirect"
-            ? formState.redirectUrl.trim() || undefined
-            : undefined,
-        whatsappNumber:
-          formState.afterSubmitAction === "whatsapp"
-            ? formState.whatsappNumber.trim() || undefined
-            : undefined,
-        whatsappMessageTemplate:
-          formState.afterSubmitAction === "whatsapp"
-            ? formState.whatsappMessageTemplate.trim() || undefined
-            : undefined,
-      });
-
-      toast.success(editingForm ? "Lead form updated" : "Lead form created");
-      setDialogOpen(false);
-    } catch (err) {
-      toast.error(getErrorMessage(err, "Failed to save lead form"));
-    } finally {
-      setSaving(false);
-    }
+    if (!draft) return;
+    const quote = calculateFormQuote(
+      { fields: draft.fields, design: draft.design },
+      previewValues,
+    );
+    const est = formatQuoteEstimateText(quote);
+    const stageLabel = activeStage?.name ?? "Pipeline";
+    setPreviewSubmitNote(
+      est
+        ? `Test submit passed! Live submissions create a Contact in "${stageLabel}" with Deal Value ${est}.`
+        : `Test submit passed! Live submissions create a Contact in "${stageLabel}".`,
+    );
   };
 
-  const handleDelete = async (formId: Id<"crmLeadForms">) => {
-    try {
-      await deleteLeadForm({ workspaceId, formId });
-      toast.success("Lead form deleted");
-    } catch (err) {
-      toast.error(getErrorMessage(err, "Failed to delete lead form"));
-    }
-  };
+  if (forms === undefined) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Spinner className="size-6 text-primary" />
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6 p-4 md:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold">Embeddable Lead Forms</h2>
-          <p className="text-sm text-muted-foreground">
-            Build public <code className="text-xs">/f/slug</code> forms and
-            embed them on any website to capture leads directly into your
-            pipeline.
-          </p>
-        </div>
-        <Button onClick={openCreateDialog} className="cursor-pointer gap-1.5">
-          <Plus className="size-4" />
-          <span>New Lead Form</span>
-        </Button>
-      </div>
-
-      {forms === undefined ? (
-        <div className="flex items-center justify-center py-16">
-          <Spinner className="size-6 text-primary" />
-        </div>
-      ) : forms.length === 0 ? (
-        <Card className="border-dashed">
-          <CardContent className="flex flex-col items-center justify-center gap-3 py-12 text-center">
-            <div className="flex size-10 items-center justify-center rounded-full bg-primary/10 text-primary">
-              <FileText className="size-5" />
-            </div>
-            <div className="space-y-1">
-              <p className="font-medium">No lead forms yet</p>
-              <p className="text-sm text-muted-foreground">
-                Create your first lead capture form to embed on landing pages or
-                share directly.
-              </p>
-            </div>
-            <Button
-              onClick={openCreateDialog}
-              variant="outline"
-              className="mt-1 cursor-pointer gap-1.5"
-            >
-              <Plus className="size-4" />
-              <span>Create Lead Form</span>
-            </Button>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {forms.map((form) => (
-            <Card key={form._id} className="flex flex-col justify-between">
-              <CardHeader className="pb-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 space-y-1">
-                    <CardTitle className="truncate text-base">
-                      {form.name}
-                    </CardTitle>
-                    <CardDescription className="truncate font-mono text-xs">
-                      /f/{form.slug}
-                    </CardDescription>
-                  </div>
-                  <Badge
-                    variant={form.status === "active" ? "default" : "secondary"}
-                    className="shrink-0 capitalize"
-                  >
-                    {form.status}
-                  </Badge>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                  <span className="inline-flex items-center gap-1">
-                    <Inbox className="size-3.5" />
-                    {form.submissionsCount} submissions
+    <div className="flex h-full min-h-0 flex-col bg-muted/20">
+      {/* Minimal Studio Top Bar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-background px-4 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Select
+            value={draft?.formId ?? "__draft__"}
+            onValueChange={(val) => {
+              if (val === "__new_form__") {
+                handleStartStarter("form");
+              } else if (val === "__new_quote__") {
+                handleStartStarter("quote_calculator");
+              } else if (val !== "__draft__") {
+                handleSelectSavedForm(val as Id<"crmLeadForms">);
+              }
+            }}
+          >
+            <SelectTrigger className="h-8 w-[220px] text-xs font-medium sm:w-[250px]">
+              <SelectValue placeholder="Choose or create a widget" />
+            </SelectTrigger>
+            <SelectContent>
+              {forms.map((f) => (
+                <SelectItem key={f._id} value={f._id}>
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate">{f.name}</span>
+                    {f.isDemo && (
+                      <span className="rounded bg-amber-500/15 px-1 text-[10px] text-amber-700 dark:text-amber-300">
+                        Demo
+                      </span>
+                    )}
                   </span>
-                  <span>{form.fields.length} fields</span>
+                </SelectItem>
+              ))}
+              {draft && !draft.formId && (
+                <SelectItem value="__draft__">
+                  {draft.name} (Unsaved Draft)
+                </SelectItem>
+              )}
+              <SelectItem value="__new_form__">+ New Lead Form</SelectItem>
+              <SelectItem value="__new_quote__">+ New Quote Calculator</SelectItem>
+            </SelectContent>
+          </Select>
+
+          {activeSavedForm?.isDemo && (
+            <Badge
+              variant="outline"
+              className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+            >
+              Demo
+            </Badge>
+          )}
+
+          {draft && (
+            <span className="hidden font-mono text-[11px] text-muted-foreground md:inline">
+              /f/{draft.slug}
+            </span>
+          )}
+        </div>
+
+        {draft ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Desktop / Mobile Viewport Toggle */}
+            <div className="flex items-center rounded-md border bg-muted/40 p-0.5">
+              <button
+                type="button"
+                aria-label="Desktop preview"
+                title="Desktop view"
+                onClick={() => setViewport("desktop")}
+                className={cn(
+                  "cursor-pointer rounded px-2 py-1 transition",
+                  viewport === "desktop"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Monitor className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Mobile preview"
+                title="Mobile view"
+                onClick={() => setViewport("mobile")}
+                className={cn(
+                  "cursor-pointer rounded px-2 py-1 transition",
+                  viewport === "mobile"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Smartphone className="size-3.5" />
+              </button>
+            </div>
+
+            {/* Undo / Redo */}
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              disabled={undoStack.length === 0}
+              onClick={handleUndo}
+              title="Undo"
+              aria-label="Undo change"
+              className="size-8 cursor-pointer"
+            >
+              <Undo2 className="size-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              disabled={redoStack.length === 0}
+              onClick={handleRedo}
+              title="Redo"
+              aria-label="Redo change"
+              className="size-8 cursor-pointer"
+            >
+              <Redo2 className="size-3.5" />
+            </Button>
+
+            {/* Routing Popover */}
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 cursor-pointer gap-1.5 text-xs"
+                >
+                  <Route className="size-3.5" />
+                  <span className="hidden sm:inline">Routing</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-80 space-y-3">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-semibold">Lead Routing & Action</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Choose where submissions land in CRM.
+                  </p>
                 </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="cursor-pointer gap-1.5"
-                      onClick={() => void handleCopyLink(form.slug)}
-                    >
-                      <Copy className="size-3.5" />
-                      <span>Copy Link</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="cursor-pointer gap-1.5"
-                      onClick={() => setEmbedForm(form)}
-                    >
-                      <Code2 className="size-3.5" />
-                      <span>Embed</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      asChild
-                      aria-label={`Open /f/${form.slug}`}
-                    >
-                      <a
-                        href={`/f/${form.slug}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <ExternalLink className="size-4" />
-                      </a>
-                    </Button>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Pipeline</Label>
+                  <Select
+                    value={draft.pipelineId}
+                    onValueChange={(pid) => {
+                      const nextPipeline = pipelines?.find((p) => p._id === pid);
+                      commitDraftChange((prev) => ({
+                        ...prev,
+                        pipelineId: pid,
+                        stageId: nextPipeline?.stages[0]?.id ?? "",
+                      }));
+                    }}
+                  >
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(pipelines ?? []).map((p) => (
+                        <SelectItem key={p._id} value={p._id}>
+                          {p.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Stage</Label>
+                  <Select
+                    value={draft.stageId}
+                    onValueChange={(sid) =>
+                      commitDraftChange((prev) => ({ ...prev, stageId: sid }))
+                    }
+                  >
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(activePipeline?.stages ?? []).map((s) => (
+                        <SelectItem key={s.id} value={s.id}>
+                          {s.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">After Submit</Label>
+                  <Select
+                    value={draft.afterSubmitAction}
+                    onValueChange={(act) =>
+                      commitDraftChange((prev) => ({
+                        ...prev,
+                        afterSubmitAction: act as AfterSubmitAction,
+                      }))
+                    }
+                  >
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="message">Show Confirmation Message</SelectItem>
+                      <SelectItem value="whatsapp">Open WhatsApp</SelectItem>
+                      <SelectItem value="redirect">Redirect URL</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {draft.afterSubmitAction === "whatsapp" && (
+                  <div className="space-y-2 border-t pt-2">
+                    <div className="space-y-1">
+                      <Label className="text-xs">WhatsApp Phone</Label>
+                      <Input
+                        value={draft.whatsappNumber}
+                        onChange={(e) =>
+                          commitDraftChange((prev) => ({
+                            ...prev,
+                            whatsappNumber: e.target.value,
+                          }))
+                        }
+                        placeholder="628123456789"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">
+                        Prefilled Message (supports <code>{"{{name}}"}</code> &{" "}
+                        <code>{"{{estimate}}"}</code>)
+                      </Label>
+                      <Input
+                        value={draft.whatsappMessageTemplate}
+                        onChange={(e) =>
+                          commitDraftChange((prev) => ({
+                            ...prev,
+                            whatsappMessageTemplate: e.target.value,
+                          }))
+                        }
+                        placeholder="Hi! Estimate: {{estimate}}"
+                        className="h-8 text-xs"
+                      />
+                    </div>
                   </div>
-
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      aria-label={`Edit ${form.name}`}
-                      className="cursor-pointer"
-                      onClick={() => openEditDialog(form)}
-                    >
-                      <Pencil className="size-4" />
-                    </Button>
-                    <ConfirmDeleteButton
-                      itemName={form.name}
-                      itemType="lead form"
-                      onConfirm={() => handleDelete(form._id)}
+                )}
+                {draft.afterSubmitAction === "redirect" && (
+                  <div className="space-y-1 border-t pt-2">
+                    <Label className="text-xs">Redirect URL</Label>
+                    <Input
+                      value={draft.redirectUrl}
+                      onChange={(e) =>
+                        commitDraftChange((prev) => ({
+                          ...prev,
+                          redirectUrl: e.target.value,
+                        }))
+                      }
+                      placeholder="https://example.com/thank-you"
+                      className="h-8 text-xs"
                     />
                   </div>
+                )}
+              </PopoverContent>
+            </Popover>
+
+            {/* Publish / Pause Switch */}
+            <div className="flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1">
+              <Switch
+                id="studio-active-switch"
+                checked={draft.status === "active"}
+                onCheckedChange={handleToggleStatus}
+                aria-label="Publish form"
+              />
+              <Label htmlFor="studio-active-switch" className="cursor-pointer text-xs">
+                {draft.status === "active" ? "Live" : "Paused"}
+              </Label>
+            </div>
+
+            {/* Primary Save Button */}
+            <Button
+              type="button"
+              size="sm"
+              disabled={saving || (!dirty && Boolean(draft.formId))}
+              onClick={() => void handleSave()}
+              variant={dirty || !draft.formId ? "default" : "outline"}
+              className="h-8 cursor-pointer gap-1.5 text-xs"
+            >
+              {saving ? (
+                <Spinner className="size-3.5" />
+              ) : dirty || !draft.formId ? (
+                <Save className="size-3.5" />
+              ) : (
+                <Check className="size-3.5 text-emerald-500" />
+              )}
+              <span>{dirty || !draft.formId ? "Save Form" : "Saved"}</span>
+            </Button>
+
+            {/* Share / Copy / More */}
+            {draft.formId && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleCopyLink()}
+                  className="h-8 cursor-pointer gap-1.5 text-xs"
+                >
+                  <Copy className="size-3.5" />
+                  <span className="hidden lg:inline">Copy Link</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  asChild
+                  className="size-8"
+                  title={`Open /f/${draft.slug}`}
+                  aria-label={`Open /f/${draft.slug}`}
+                >
+                  <a
+                    href={`/f/${draft.slug}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <ExternalLink className="size-3.5" />
+                  </a>
+                </Button>
+              </>
+            )}
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="size-8 cursor-pointer"
+                  aria-label="More studio actions"
+                >
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  className="cursor-pointer gap-2 text-xs"
+                  onSelect={() => setManualOpen(true)}
+                >
+                  <Pencil className="size-3.5" />
+                  <span>Manual Form & Pricing Editor</span>
+                </DropdownMenuItem>
+                {draft.formId && (
+                  <DropdownMenuItem
+                    className="cursor-pointer gap-2 text-xs"
+                    onSelect={() => setEmbedOpen(true)}
+                  >
+                    <Code2 className="size-3.5" />
+                    <span>Website Embed Code</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  className="cursor-pointer gap-2 text-xs text-destructive focus:text-destructive"
+                  onSelect={() => setDeleteOpen(true)}
+                >
+                  <Trash2 className="size-3.5" />
+                  <span>{draft.formId ? "Delete Form" : "Discard Draft"}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => handleStartStarter("form")}
+              className="h-8 cursor-pointer gap-1.5 text-xs"
+            >
+              <Plus className="size-3.5" />
+              <span>Lead Form</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => handleStartStarter("quote_calculator")}
+              className="h-8 cursor-pointer gap-1.5 text-xs"
+            >
+              <Calculator className="size-3.5" />
+              <span>Quote Widget</span>
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {/* Live Interactive Stage */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+        {!draft ? (
+          <div className="mx-auto flex max-w-2xl flex-col items-center justify-center py-10 text-center">
+            <Card className="w-full border-dashed">
+              <CardContent className="flex flex-col items-center gap-4 py-10">
+                <div className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+                  <Sparkles className="size-6" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="text-lg font-semibold">
+                    Talk-to-Design Forms & Quote Widgets
+                  </h3>
+                  <p className="mx-auto max-w-md text-sm text-muted-foreground">
+                    Upload a screenshot or chat with your AI team in the right pane to build an interactive form or instant price calculator — or pick a starter below.
+                  </p>
+                </div>
+                <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => handleStartStarter("form")}
+                    className="cursor-pointer gap-1.5"
+                  >
+                    <FileText className="size-4" />
+                    <span>Blank Lead Form</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => handleStartStarter("quote_calculator")}
+                    className="cursor-pointer gap-1.5"
+                  >
+                    <Calculator className="size-4" />
+                    <span>Interactive Quote Calculator</span>
+                  </Button>
                 </div>
               </CardContent>
             </Card>
-          ))}
-        </div>
+          </div>
+        ) : (
+          <div className="mx-auto flex max-w-4xl flex-col items-center gap-4">
+            {aiNotice && (
+              <div className="flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3.5 py-2 text-xs">
+                <span className="flex items-center gap-2 font-medium text-foreground">
+                  <Sparkles className="size-3.5 shrink-0 text-primary" />
+                  <span>{aiNotice}</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {undoStack.length > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={handleUndo}
+                      className="h-6 cursor-pointer px-2 text-xs"
+                    >
+                      Undo
+                    </Button>
+                  )}
+                  {dirty && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => void handleSave()}
+                      disabled={saving}
+                      className="h-6 cursor-pointer px-2.5 text-xs"
+                    >
+                      Save to Live URL
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {previewSubmitNote && (
+              <div className="w-full max-w-2xl rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
+                {previewSubmitNote}
+              </div>
+            )}
+
+            <div
+              className={cn(
+                "w-full transition-all",
+                viewport === "mobile"
+                  ? "max-w-[390px] rounded-[28px] border-4 border-foreground/15 bg-background p-3 shadow-lg"
+                  : "max-w-2xl",
+              )}
+            >
+              <LeadFormRenderer
+                title={draft.title || draft.name}
+                description={draft.description}
+                fields={draft.fields}
+                design={draft.design}
+                submitButtonText={draft.submitButtonText}
+                values={previewValues}
+                onChange={(fid, next) => {
+                  setPreviewSubmitNote(null);
+                  setPreviewValues((prev) => ({ ...prev, [fid]: next }));
+                }}
+                onSubmit={handlePreviewSubmit}
+                previewMode
+                forceCompactViewport={viewport === "mobile"}
+              />
+            </div>
+
+            {activeSavedForm && (
+              <p className="text-xs text-muted-foreground">
+                {activeSavedForm.submissionsCount} real submissions · Routes to{" "}
+                <span className="font-medium text-foreground">
+                  {activePipeline?.name ?? "Default"} → {activeStage?.name ?? "First Stage"}
+                </span>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Fallback Manual Tweaks Modal */}
+      {draft && (
+        <FormManualDialog
+          open={manualOpen}
+          onOpenChange={setManualOpen}
+          draft={draft}
+          onChangeDraft={(updater) => commitDraftChange(updater)}
+          onSave={handleSave}
+          saving={saving}
+        />
       )}
 
       {/* Embed Code Dialog */}
-      <Dialog
-        open={Boolean(embedForm)}
-        onOpenChange={(open) => !open && setEmbedForm(null)}
-      >
+      <Dialog open={embedOpen} onOpenChange={setEmbedOpen}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
-            <DialogTitle>Embed Lead Form</DialogTitle>
+            <DialogTitle>Embed Lead Form or Quote Widget</DialogTitle>
             <DialogDescription>
-              Paste this snippet into your website HTML. The script
-              automatically resizes the iframe to fit the form.
+              Paste this snippet into your website HTML. The script automatically resizes to fit.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3">
-            <Textarea
-              readOnly
-              value={embedSnippet}
-              rows={8}
-              className="font-mono text-xs"
-            />
-          </div>
+          <Textarea
+            readOnly
+            value={embedSnippet}
+            rows={8}
+            className="font-mono text-xs"
+          />
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
-              onClick={() => setEmbedForm(null)}
+              onClick={() => setEmbedOpen(false)}
             >
               Close
             </Button>
             <Button
               type="button"
-              onClick={() => void handleCopyEmbed()}
+              onClick={() => {
+                void navigator.clipboard.writeText(embedSnippet).then(
+                  () => toast.success("Embed code copied"),
+                  () => toast.error("Could not copy embed code"),
+                );
+              }}
               className="cursor-pointer gap-1.5"
             >
-              <Copy className="size-4" />
-              <span>Copy Embed Code</span>
+              <Copy className="size-3.5" />
+              Copy Code
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Create / Edit Lead Form Dialog */}
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>
-              {editingForm ? "Edit Lead Form" : "New Lead Form"}
-            </DialogTitle>
-            <DialogDescription>
-              Design your form fields, CRM contact mapping, and post-submission
-              behavior.
-            </DialogDescription>
-          </DialogHeader>
-
-          <form onSubmit={(e) => void handleSave(e)} className="space-y-5">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="form-name">Form Name (Internal)</Label>
-                <Input
-                  id="form-name"
-                  value={formState.name}
-                  onChange={(e) => handleNameChange(e.target.value)}
-                  placeholder="e.g. Website Demo Request"
-                  required
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="form-slug">Slug</Label>
-                <div className="flex items-center rounded-md border bg-muted/40 pl-2.5">
-                  <span className="text-xs text-muted-foreground">/f/</span>
-                  <Input
-                    id="form-slug"
-                    value={formState.slug}
-                    onChange={(e) => {
-                      setSlugManuallyEdited(true);
-                      setFormState((prev) => ({
-                        ...prev,
-                        slug: e.target.value,
-                      }));
-                    }}
-                    placeholder="demo-request"
-                    className="border-0 bg-transparent shadow-none focus-visible:ring-0"
-                    required
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="form-title">Public Heading (Optional)</Label>
-                <Input
-                  id="form-title"
-                  value={formState.title}
-                  onChange={(e) =>
-                    setFormState((prev) => ({ ...prev, title: e.target.value }))
-                  }
-                  placeholder="Request a Free Demo"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label>Status</Label>
-                <Select
-                  value={formState.status}
-                  onValueChange={(val) =>
-                    setFormState((prev) => ({
-                      ...prev,
-                      status: val as IntakeStatus,
-                    }))
-                  }
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="paused">Paused</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="form-desc">Description (Optional)</Label>
-              <Textarea
-                id="form-desc"
-                value={formState.description}
-                onChange={(e) =>
-                  setFormState((prev) => ({
-                    ...prev,
-                    description: e.target.value,
-                  }))
-                }
-                rows={2}
-                placeholder="Tell visitors what happens after they submit..."
-              />
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label>Target Pipeline</Label>
-                <Select
-                  value={formState.pipelineId}
-                  onValueChange={handlePipelineChange}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Select pipeline" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(pipelines ?? []).map((p) => (
-                      <SelectItem key={p._id} value={p._id}>
-                        {p.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label>Target Stage</Label>
-                <Select
-                  value={formState.stageId}
-                  onValueChange={(val) =>
-                    setFormState((prev) => ({ ...prev, stageId: val }))
-                  }
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Select stage" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(selectedPipeline?.stages ?? []).map((s) => (
-                      <SelectItem key={s.id} value={s.id}>
-                        {s.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            {/* Field Builder */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <Label>Form Fields</Label>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={handleAddField}
-                  className="cursor-pointer gap-1"
-                >
-                  <Plus className="size-3.5" />
-                  <span>Add Field</span>
-                </Button>
-              </div>
-
-              <div className="space-y-3">
-                {formState.fields.map((field, index) => (
-                  <div
-                    key={field.id}
-                    className="space-y-3 rounded-lg border bg-muted/20 p-3"
-                  >
-                    <div className="grid gap-2 sm:grid-cols-[1fr_140px_160px_auto]">
-                      <Input
-                        value={field.label}
-                        onChange={(e) =>
-                          handleFieldChange(index, { label: e.target.value })
-                        }
-                        placeholder="Field label"
-                        required
-                      />
-                      <Select
-                        value={field.type}
-                        onValueChange={(val) =>
-                          handleFieldChange(index, { type: val as FieldType })
-                        }
-                      >
-                        <SelectTrigger className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="text">Text</SelectItem>
-                          <SelectItem value="phone">Phone</SelectItem>
-                          <SelectItem value="email">Email</SelectItem>
-                          <SelectItem value="textarea">Textarea</SelectItem>
-                          <SelectItem value="select">Select</SelectItem>
-                          <SelectItem value="number">Number</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <Select
-                        value={field.mapTo}
-                        onValueChange={(val) =>
-                          handleFieldChange(index, {
-                            mapTo: val as FieldMapTo,
-                          })
-                        }
-                      >
-                        <SelectTrigger
-                          className="w-full"
-                          title="Save to contact as"
-                        >
-                          <SelectValue placeholder="Save to contact as" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="name">Map: Name</SelectItem>
-                          <SelectItem value="phone">Map: Phone</SelectItem>
-                          <SelectItem value="email">Map: Email</SelectItem>
-                          <SelectItem value="company">Map: Company</SelectItem>
-                          <SelectItem value="notes">Map: Notes</SelectItem>
-                          <SelectItem value="none">Map: None (Notes)</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <div className="flex items-center justify-end gap-1">
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          disabled={index === 0}
-                          onClick={() => handleMoveField(index, -1)}
-                          aria-label="Move field up"
-                        >
-                          <ArrowUp className="size-4" />
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          disabled={index === formState.fields.length - 1}
-                          onClick={() => handleMoveField(index, 1)}
-                          aria-label="Move field down"
-                        >
-                          <ArrowDown className="size-4" />
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          disabled={formState.fields.length <= 1}
-                          onClick={() => handleRemoveField(index)}
-                          className="text-muted-foreground hover:text-destructive"
-                          aria-label="Remove field"
-                        >
-                          <Trash2 className="size-4" />
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
-                      <Input
-                        value={field.placeholder}
-                        onChange={(e) =>
-                          handleFieldChange(index, {
-                            placeholder: e.target.value,
-                          })
-                        }
-                        placeholder="Placeholder text (optional)"
-                      />
-                      <label className="flex cursor-pointer items-center gap-2 rounded-md border bg-background px-3 py-1.5 text-xs font-medium">
-                        <Switch
-                          checked={field.required}
-                          onCheckedChange={(checked) =>
-                            handleFieldChange(index, { required: checked })
-                          }
-                        />
-                        <span>Required</span>
-                      </label>
-                    </div>
-
-                    {field.type === "select" && (
-                      <Input
-                        value={field.optionsText}
-                        onChange={(e) =>
-                          handleFieldChange(index, {
-                            optionsText: e.target.value,
-                          })
-                        }
-                        placeholder="Select options (comma-separated, e.g. Starter, Pro, Enterprise)"
-                        required
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Submission & After-Submit */}
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="form-submit-text">Submit Button Text</Label>
-                <Input
-                  id="form-submit-text"
-                  value={formState.submitButtonText}
-                  onChange={(e) =>
-                    setFormState((prev) => ({
-                      ...prev,
-                      submitButtonText: e.target.value,
-                    }))
-                  }
-                  placeholder="Submit"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label>After-Submit Action</Label>
-                <Select
-                  value={formState.afterSubmitAction}
-                  onValueChange={(val) =>
-                    setFormState((prev) => ({
-                      ...prev,
-                      afterSubmitAction: val as AfterSubmitAction,
-                    }))
-                  }
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="message">Show Success Message</SelectItem>
-                    <SelectItem value="redirect">Redirect to URL</SelectItem>
-                    <SelectItem value="whatsapp">
-                      Open WhatsApp Chat
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="form-success-msg">Success Message</Label>
-              <Input
-                id="form-success-msg"
-                value={formState.successMessage}
-                onChange={(e) =>
-                  setFormState((prev) => ({
-                    ...prev,
-                    successMessage: e.target.value,
-                  }))
-                }
-                placeholder="Thank you! Your information has been submitted."
-              />
-            </div>
-
-            {formState.afterSubmitAction === "redirect" && (
-              <div className="space-y-1.5">
-                <Label htmlFor="form-redirect-url">Redirect URL</Label>
-                <Input
-                  id="form-redirect-url"
-                  type="url"
-                  value={formState.redirectUrl}
-                  onChange={(e) =>
-                    setFormState((prev) => ({
-                      ...prev,
-                      redirectUrl: e.target.value,
-                    }))
-                  }
-                  placeholder="https://example.com/thank-you"
-                  required
-                />
-              </div>
-            )}
-
-            {formState.afterSubmitAction === "whatsapp" && (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="form-wa-phone">WhatsApp Phone</Label>
-                  <Input
-                    id="form-wa-phone"
-                    value={formState.whatsappNumber}
-                    onChange={(e) =>
-                      setFormState((prev) => ({
-                        ...prev,
-                        whatsappNumber: e.target.value,
-                      }))
-                    }
-                    placeholder="628123456789"
-                    required
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="form-wa-msg">
-                    WhatsApp Message (Optional)
-                  </Label>
-                  <Input
-                    id="form-wa-msg"
-                    value={formState.whatsappMessageTemplate}
-                    onChange={(e) =>
-                      setFormState((prev) => ({
-                        ...prev,
-                        whatsappMessageTemplate: e.target.value,
-                      }))
-                    }
-                    placeholder="Hi! I just submitted the lead form."
-                  />
-                </div>
-              </div>
-            )}
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setDialogOpen(false)}
-                disabled={saving}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" disabled={saving} className="cursor-pointer">
-                {saving && <Spinner className="mr-2 size-4" />}
-                {editingForm ? "Save Changes" : "Create Form"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      {/* Safe Deletion Confirmation */}
+      <ConfirmDeleteDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title={draft?.formId ? `Delete "${draft.name}"?` : "Discard unsaved draft?"}
+        description={
+          draft?.formId
+            ? "The public /f/ link will stop working immediately. Existing contacts already captured are kept."
+            : "Your unsaved form draft will be discarded."
+        }
+        confirmLabel={draft?.formId ? "Delete Form" : "Discard"}
+        onConfirm={handleDelete}
+      />
     </div>
   );
 }

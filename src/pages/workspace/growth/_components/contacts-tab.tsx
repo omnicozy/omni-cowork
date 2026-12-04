@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
   MessageSquare,
@@ -59,11 +59,21 @@ type ContactFormState = {
 export default function ContactsTab({
   workspaceId,
   onOpenChat,
+  highlightContactId,
+  copilotSearch,
 }: {
   workspaceId: Id<"workspaces">;
   onOpenChat: (contactId: Id<"crmContacts">) => void;
+  highlightContactId?: string | null;
+  copilotSearch?: { id: string; query: string } | null;
 }) {
   const [search, setSearch] = useState("");
+  const lastSearchIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!copilotSearch || lastSearchIdRef.current === copilotSearch.id) return;
+    lastSearchIdRef.current = copilotSearch.id;
+    setSearch(copilotSearch.query);
+  }, [copilotSearch]);
   const contacts = useQuery(api.crm.listContacts, {
     workspaceId,
     search: search.trim() || undefined,
@@ -297,10 +307,26 @@ export default function ContactsTab({
                     ? memberNameMap.get(contact.assignedTo)
                     : undefined;
 
+                  const isHighlighted = highlightContactId === contact._id;
                   return (
-                    <TableRow key={contact._id}>
+                    <TableRow
+                      key={contact._id}
+                      className={isHighlighted ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : undefined}
+                    >
                       <TableCell>
-                        <div className="font-medium">{contact.name}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-medium">
+                            {contact.name}
+                          </span>
+                          {contact.isDemo && (
+                            <Badge
+                              variant="outline"
+                              className="border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[10px] text-amber-700 dark:text-amber-300"
+                            >
+                              Demo
+                            </Badge>
+                          )}
+                        </div>
                         {contact.company && (
                           <div className="text-xs text-muted-foreground">
                             {contact.company}
