@@ -691,4 +691,168 @@ describe("Omni-Growth CRM backend", () => {
     expect(formsAfter).toHaveLength(0);
     expect(broadcastsAfter).toHaveLength(0);
   });
+
+  it("enforces broadcast send interval, random jitter, daily message cap, failure refunds, and day rollover", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({
+      subject: "guard_owner",
+      tokenIdentifier: "test|guard_owner",
+      name: "Nico",
+    });
+    const viewer = t.withIdentity({
+      subject: "guard_viewer",
+      tokenIdentifier: "test|guard_viewer",
+      name: "Viewer",
+    });
+
+    await owner.mutation(api.users.updateCurrentUser, {});
+    await viewer.mutation(api.users.updateCurrentUser, {});
+
+    const workspaceId = await owner.mutation(api.workspaces.create, {
+      name: "Broadcast Guard Corp",
+    });
+
+    await t.run(async (ctx) => {
+      const users = await ctx.db.query("users").collect();
+      const viewerUser = users.find((u) => u.tokenIdentifier === "test|guard_viewer");
+      if (viewerUser) {
+        await ctx.db.insert("workspaceMembers", {
+          workspaceId,
+          userId: viewerUser._id,
+          role: "viewer",
+        });
+      }
+    });
+
+    const initialSettings = await owner.query(api.crm.getSettings, { workspaceId });
+    expect(initialSettings.broadcastIntervalSeconds).toBe(8);
+    expect(initialSettings.broadcastJitterEnabled).toBe(true);
+    expect(initialSettings.broadcastDailyLimitEnabled).toBe(true);
+    expect(initialSettings.broadcastDailyLimit).toBe(50);
+    expect(initialSettings.broadcastDailySentCount).toBe(0);
+    expect(initialSettings.broadcastRemainingToday).toBe(50);
+
+    // Viewer cannot mutate broadcast guardrails
+    await expect(
+      viewer.mutation(api.crm.updateBroadcastSettings, {
+        workspaceId,
+        broadcastIntervalSeconds: 20,
+        broadcastDailyLimit: 2,
+      }),
+    ).rejects.toThrow();
+
+    // Admin sets interval (clamped up to 300) and daily limit = 2
+    await owner.mutation(api.crm.updateBroadcastSettings, {
+      workspaceId,
+      broadcastIntervalSeconds: 999,
+      broadcastJitterEnabled: true,
+      broadcastDailyLimitEnabled: true,
+      broadcastDailyLimit: 2,
+    });
+    const clampedSettings = await owner.query(api.crm.getSettings, { workspaceId });
+    expect(clampedSettings.broadcastIntervalSeconds).toBe(300);
+    expect(clampedSettings.broadcastDailyLimit).toBe(2);
+
+    await owner.mutation(api.crm.updateBroadcastSettings, {
+      workspaceId,
+      broadcastIntervalSeconds: 12,
+      broadcastJitterEnabled: true,
+      broadcastDailyLimitEnabled: true,
+      broadcastDailyLimit: 2,
+    });
+
+    // Create 3 contacts with phones
+    for (const i of [1, 2, 3]) {
+      await owner.mutation(api.crm.createContact, {
+        workspaceId,
+        name: `Lead ${i}`,
+        phone: `62812345000${i}`,
+      });
+    }
+
+    // createBroadcast caps recipientCount cleanly to remaining daily quota (2 of 3)
+    const broadcastId = await owner.mutation(api.crm.createBroadcast, {
+      workspaceId,
+      name: "Paced Promo",
+      messageTemplate: "Hi [name]!",
+      intervalSeconds: 12,
+      randomJitter: true,
+    });
+
+    const list1 = await owner.query(api.crm.listBroadcasts, { workspaceId });
+    expect(list1[0]?.recipientCount).toBe(2);
+    expect(list1[0]?.intervalSeconds).toBe(12);
+    expect(list1[0]?.randomJitter).toBe(true);
+
+    // Slot 1: reserve + failed gateway delivery refunds daily quota
+    const s1 = await owner.mutation(api.crm.reserveBroadcastMessageSlot, {
+      broadcastId,
+      workspaceId,
+    });
+    expect(s1.allowed).toBe(true);
+    await owner.mutation(api.crm.recordBroadcastStepResult, {
+      broadcastId,
+      workspaceId,
+      delivered: false,
+    });
+    const afterRefund = await owner.query(api.crm.getSettings, { workspaceId });
+    expect(afterRefund.broadcastDailySentCount).toBe(0);
+    expect(afterRefund.broadcastRemainingToday).toBe(2);
+
+    // Slot 1 & 2 succeed -> quota exhausted (2 / 2)
+    for (let i = 0; i < 2; i += 1) {
+      const slot = await owner.mutation(api.crm.reserveBroadcastMessageSlot, {
+        broadcastId,
+        workspaceId,
+      });
+      expect(slot.allowed).toBe(true);
+      await owner.mutation(api.crm.recordBroadcastStepResult, {
+        broadcastId,
+        workspaceId,
+        delivered: true,
+      });
+    }
+
+    // 3rd attempt blocked by daily limit
+    const s3 = await owner.mutation(api.crm.reserveBroadcastMessageSlot, {
+      broadcastId,
+      workspaceId,
+    });
+    expect(s3.allowed).toBe(false);
+    expect(s3.remainingToday).toBe(0);
+
+    await owner.mutation(api.crm.completeBroadcast, {
+      broadcastId,
+      workspaceId,
+      sentCount: 2,
+      failedCount: 1,
+      status: "stopped",
+    });
+
+    // Starting another broadcast with recipients when remainingToday === 0 is rejected
+    await expect(
+      owner.mutation(api.crm.createBroadcast, {
+        workspaceId,
+        name: "Blocked Campaign",
+        messageTemplate: "Hello",
+      }),
+    ).rejects.toThrow(/Daily WhatsApp broadcast limit reached/);
+
+    // Midnight rollover resets daily sent count automatically
+    await t.run(async (ctx) => {
+      const settingsRow = await ctx.db
+        .query("crmSettings")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+        .unique();
+      if (settingsRow) {
+        await ctx.db.patch("crmSettings", settingsRow._id, {
+          broadcastSentDay: "2020-01-01",
+        });
+      }
+    });
+
+    const afterRollover = await owner.query(api.crm.getSettings, { workspaceId });
+    expect(afterRollover.broadcastDailySentCount).toBe(0);
+    expect(afterRollover.broadcastRemainingToday).toBe(2);
+  });
 });

@@ -19,6 +19,8 @@ import { useMediaQuery } from "@/hooks/use-mobile.ts";
 import { getErrorMessage } from "@/lib/errors.ts";
 import TopBar from "../../_components/top-bar.tsx";
 import ResizableRightPane from "../../_components/resizable-right-pane.tsx";
+import { useFreshRoomThread } from "../../_lib/use-fresh-room-thread.ts";
+import { useRightPane } from "../../_lib/use-right-pane.ts";
 import RoomViewSwitcher from "@/components/room-view-switcher.tsx";
 import ProjectCanvas from "../_components/project-canvas.tsx";
 import ProjectAgentFactory from "../_components/project-agent-factory.tsx";
@@ -32,21 +34,17 @@ export default function RoomPage() {
   const id = roomId as Id<"rooms">;
   const navigate = useNavigate();
   const isMobileOrTablet = useMediaQuery("(max-width: 1023px)");
+  const rightPane = useRightPane();
   const room = useQuery(api.rooms.get, { roomId: id });
   const canvasItems = useQuery(api.projects.listCanvasItems, { roomId: id });
   const threads = useQuery(api.projects.listThreads, { roomId: id });
   const projectAgents = useQuery(api.agents.listByProjectRoom, { roomId: id });
   const setArchived = useMutation(api.rooms.setArchived);
-  const updateRoom = useMutation(api.rooms.update);
   const startOrRevisitBrief = useMutation(api.projects.startOrRevisitBrief);
   const setActiveCanvasItem = useMutation(api.projects.setActiveCanvasItem);
   const createCanvasItem = useMutation(api.projects.createCanvasItem);
   const removeCanvasItem = useMutation(api.projects.removeCanvasItem);
 
-  const [threadState, setThreadState] = useState<{
-    picked: boolean;
-    id: Id<"projectThreads"> | undefined;
-  }>({ picked: false, id: undefined });
   const [selectedCanvasId, setSelectedCanvasId] = useState<Id<"projectCanvasItems"> | null>(null);
   const [roomMode, setRoomMode] = useState<"canvas" | "factory">(() =>
     searchParams.get("view") === "factory" ? "factory" : "canvas",
@@ -63,7 +61,6 @@ export default function RoomPage() {
     () => (threads ?? []).filter((t) => t.status === "active"),
     [threads],
   );
-  const activeThreadIds = new Set(activeThreads.map((t) => t._id));
   const savedCanvasId =
     room?.lastActiveCanvasItemId &&
     canvasItems?.some((i) => i._id === room.lastActiveCanvasItemId)
@@ -73,23 +70,10 @@ export default function RoomPage() {
     selectedCanvasId && canvasItems?.some((i) => i._id === selectedCanvasId)
       ? selectedCanvasId
       : (savedCanvasId ?? canvasItems?.[0]?._id ?? null);
-  const effectiveCanvasItem =
-    canvasItems?.find((i) => i._id === effectiveCanvasId) ?? null;
 
-  const linkedThreadId =
-    effectiveCanvasItem?.lastThreadId && activeThreadIds.has(effectiveCanvasItem.lastThreadId)
-      ? effectiveCanvasItem.lastThreadId
-      : undefined;
-  const fallbackThreadId =
-    linkedThreadId ??
-    activeThreads.find((t) => !t.pinned)?._id ??
-    activeThreads[0]?._id ??
-    undefined;
-  const threadId = threadState.picked ? threadState.id : fallbackThreadId;
-
-  const handleSelectThread = useCallback((nextId: Id<"projectThreads"> | undefined) => {
-    setThreadState({ picked: true, id: nextId });
-  }, []);
+  const { threadId, selectThread: handleSelectThread } = useFreshRoomThread(id, {
+    skip: !room,
+  });
 
   const handleSelectCanvasId = useCallback(
     (nextId: Id<"projectCanvasItems"> | null) => {
@@ -100,10 +84,10 @@ export default function RoomPage() {
       }
       const nextItem = canvasItems?.find((i) => i._id === nextId);
       if (nextItem?.lastThreadId && activeThreads.some((t) => t._id === nextItem.lastThreadId)) {
-        setThreadState({ picked: true, id: nextItem.lastThreadId });
+        handleSelectThread(nextItem.lastThreadId);
       }
     },
-    [id, isArchived, setActiveCanvasItem, canvasItems, activeThreads],
+    [id, isArchived, setActiveCanvasItem, canvasItems, activeThreads, handleSelectThread],
   );
 
   const threadMessages = useQuery(api.rooms.listMessages, { roomId: id, threadId });
@@ -127,7 +111,7 @@ export default function RoomPage() {
     try {
       const res = await startOrRevisitBrief({ roomId: id });
       setShowSettings(false);
-      setThreadState({ picked: true, id: res.briefThreadId });
+      handleSelectThread(res.briefThreadId);
       setSelectedCanvasId(res.briefCanvasItemId ?? null);
     } catch (error) {
       toast.error(getErrorMessage(error, "Could not open Project Brief"));
@@ -150,18 +134,6 @@ export default function RoomPage() {
     }
   };
 
-  const handleToggleFacilitator = async () => {
-    if (!room) return;
-    const next = !room.facilitatorMode;
-    await updateRoom({
-      roomId: room._id,
-      name: room.name,
-      facilitatorMode: next,
-      participantAgentIds: room.participantAgentIds,
-    });
-    toast.success(next ? "AI Facilitator ON" : "AI Facilitator OFF");
-  };
-
   const canvasVisible = !showSettings && roomMode === "canvas";
   const rightPanel = (
     <div className="flex h-full min-h-0 flex-col bg-sidebar">
@@ -180,8 +152,6 @@ export default function RoomPage() {
           isArchived={isArchived}
           archiving={archiving}
           onToggleArchive={() => void handleToggleArchive()}
-          facilitatorMode={Boolean(room?.facilitatorMode)}
-          onToggleFacilitator={() => void handleToggleFacilitator()}
           pageContext={
             canvasVisible
               ? undefined
@@ -199,6 +169,7 @@ export default function RoomPage() {
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar
+          hideGlobalToggle={isMobileOrTablet}
           title={
             <div className="flex min-w-0 items-center gap-2.5">
               <Link
@@ -350,7 +321,7 @@ export default function RoomPage() {
         </div>
       </div>
 
-      {!isMobileOrTablet && (
+      {!isMobileOrTablet && rightPane?.open !== false && (
         <ResizableRightPane ariaLabel="Project chat and setup helper">
           {rightPanel}
         </ResizableRightPane>

@@ -10,6 +10,8 @@ import { PROJECT_LIMITS } from "./lib/project_context";
 import { ROOM_LIMITS } from "./lib/room_limits";
 import { parseLoungeAddressed, parseMentions } from "./lib/room_prompt";
 import { cleanText } from "./lib/validation";
+import { applyWorkspaceAssistantProposal } from "./lib/proposal_apply";
+import { assistantProposal } from "./schema/assistant";
 import { pageContext } from "./schema/page_context";
 import { projectOwnerType, projectStage } from "./schema/rooms";
 
@@ -145,6 +147,32 @@ export const get = query({
   },
 });
 
+async function ensureStarterThread(
+  ctx: MutationCtx,
+  {
+    roomId,
+    workspaceId,
+    userId,
+    nowIso,
+  }: {
+    roomId: Id<"rooms">;
+    workspaceId: Id<"workspaces">;
+    userId: Id<"users">;
+    nowIso: string;
+  },
+) {
+  return await ctx.db.insert("projectThreads", {
+    roomId,
+    workspaceId,
+    title: "New chat",
+    titleSource: "default",
+    status: "active",
+    pinned: false,
+    createdBy: userId,
+    lastMessageAt: nowIso,
+  });
+}
+
 export const create = mutation({
   args: {
     workspaceId: v.id("workspaces"),
@@ -175,7 +203,8 @@ export const create = mutation({
     const primaryContact = args.primaryContact?.trim().slice(0, PROJECT_LIMITS.primaryContact) || undefined;
     const linkedSopIds = await cleanLinkedSops(ctx, args.workspaceId, args.linkedSopIds);
     const participantAgentIds = await cleanParticipants(ctx, args.workspaceId, args.participantAgentIds);
-    return await ctx.db.insert("rooms", {
+    const nowIso = new Date().toISOString();
+    const roomId = await ctx.db.insert("rooms", {
       workspaceId: args.workspaceId,
       name,
       description,
@@ -188,8 +217,15 @@ export const create = mutation({
       status: "active",
       participantAgentIds,
       createdBy: user._id,
-      lastMessageAt: new Date().toISOString(),
+      lastMessageAt: nowIso,
     });
+    await ensureStarterThread(ctx, {
+      roomId,
+      workspaceId: args.workspaceId,
+      userId: user._id,
+      nowIso,
+    });
+    return roomId;
   },
 });
 
@@ -275,7 +311,11 @@ export const setArchived = mutation({
 });
 
 export const clearMessages = mutation({
-  args: { roomId: v.id("rooms") },
+  args: {
+    roomId: v.id("rooms"),
+    threadId: v.optional(v.id("projectThreads")),
+    mainOnly: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const { room } = await requireRoomAccess(ctx, args.roomId);
     await requireEditorRole(ctx, room.workspaceId);
@@ -285,39 +325,73 @@ export const clearMessages = mutation({
         message: "This project is archived. Restore it before clearing chat history.",
       });
     }
+    if (args.threadId !== undefined) {
+      const thread = await ctx.db.get("projectThreads", args.threadId);
+      if (!thread || thread.roomId !== room._id) {
+        throw new ConvexError({ code: "NOT_FOUND", message: "Chat thread not found" });
+      }
+    }
+    const filterByThread = args.threadId !== undefined || Boolean(args.mainOnly);
     const [messages, runs] = await Promise.all([
-      ctx.db
-        .query("roomMessages")
-        .withIndex("by_room", (q) => q.eq("roomId", room._id))
-        .take(ROOM_LIMITS.purgeBatch),
-      ctx.db
-        .query("roomRuns")
-        .withIndex("by_room_and_created", (q) => q.eq("roomId", room._id))
-        .take(ROOM_LIMITS.purgeBatch),
+      filterByThread
+        ? ctx.db
+            .query("roomMessages")
+            .withIndex("by_room_and_thread", (q) =>
+              q.eq("roomId", room._id).eq("threadId", args.threadId),
+            )
+            .take(ROOM_LIMITS.purgeBatch)
+        : ctx.db
+            .query("roomMessages")
+            .withIndex("by_room", (q) => q.eq("roomId", room._id))
+            .take(ROOM_LIMITS.purgeBatch),
+      filterByThread
+        ? Promise.resolve([])
+        : ctx.db
+            .query("roomRuns")
+            .withIndex("by_room_and_created", (q) => q.eq("roomId", room._id))
+            .take(ROOM_LIMITS.purgeBatch),
     ]);
     await Promise.all([
       ...messages.map((m) => ctx.db.delete("roomMessages", m._id)),
       ...runs.map((r) => ctx.db.delete("roomRuns", r._id)),
     ]);
     if (messages.length === ROOM_LIMITS.purgeBatch || runs.length === ROOM_LIMITS.purgeBatch) {
-      await ctx.scheduler.runAfter(0, internal.rooms.purgeMessagesOnly, { roomId: room._id });
+      await ctx.scheduler.runAfter(0, internal.rooms.purgeMessagesOnly, {
+        roomId: room._id,
+        ...(args.threadId !== undefined ? { threadId: args.threadId } : {}),
+        ...(args.mainOnly ? { mainOnly: true } : {}),
+      });
     }
     return null;
   },
 });
 
 export const purgeMessagesOnly = internalMutation({
-  args: { roomId: v.id("rooms") },
+  args: {
+    roomId: v.id("rooms"),
+    threadId: v.optional(v.id("projectThreads")),
+    mainOnly: v.optional(v.boolean()),
+  },
   handler: async (ctx, args): Promise<null> => {
+    const filterByThread = args.threadId !== undefined || Boolean(args.mainOnly);
     const [messages, runs] = await Promise.all([
-      ctx.db
-        .query("roomMessages")
-        .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
-        .take(ROOM_LIMITS.purgeBatch),
-      ctx.db
-        .query("roomRuns")
-        .withIndex("by_room_and_created", (q) => q.eq("roomId", args.roomId))
-        .take(ROOM_LIMITS.purgeBatch),
+      filterByThread
+        ? ctx.db
+            .query("roomMessages")
+            .withIndex("by_room_and_thread", (q) =>
+              q.eq("roomId", args.roomId).eq("threadId", args.threadId),
+            )
+            .take(ROOM_LIMITS.purgeBatch)
+        : ctx.db
+            .query("roomMessages")
+            .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+            .take(ROOM_LIMITS.purgeBatch),
+      filterByThread
+        ? Promise.resolve([])
+        : ctx.db
+            .query("roomRuns")
+            .withIndex("by_room_and_created", (q) => q.eq("roomId", args.roomId))
+            .take(ROOM_LIMITS.purgeBatch),
     ]);
     await Promise.all([
       ...messages.map((m) => ctx.db.delete("roomMessages", m._id)),
@@ -491,6 +565,8 @@ export const listMessages = query({
           crmSteps: m.crmSteps,
           crmFollowDirective: m.crmFollowDirective,
           crmProposals: m.crmProposals,
+          proposals: m.proposals,
+          workspaceNavDirective: m.workspaceNavDirective,
         };
       });
   },
@@ -544,6 +620,141 @@ export const markDirectPushApplied = mutation({
         ...message.directPush,
         status: nextStatus,
       },
+    });
+    return null;
+  },
+});
+
+export const setProposals = internalMutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    proposals: v.array(assistantProposal),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) return null;
+    await ctx.db.patch("roomMessages", args.messageId, {
+      proposals: args.proposals.slice(0, 12),
+    });
+    return null;
+  },
+});
+
+export const setWorkspaceNavDirective = internalMutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    page: v.string(),
+    route: v.string(),
+    label: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) return null;
+    await ctx.db.patch("roomMessages", args.messageId, {
+      workspaceNavDirective: {
+        id: crypto.randomUUID(),
+        page: args.page.slice(0, 60),
+        route: args.route.slice(0, 160),
+        label: args.label.slice(0, 80),
+        status: "pending",
+      },
+    });
+    return null;
+  },
+});
+
+export const markWorkspaceNavApplied = mutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    directiveId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) return null;
+    await requireRoomAccess(ctx, message.roomId);
+    if (
+      message.workspaceNavDirective &&
+      message.workspaceNavDirective.id === args.directiveId &&
+      message.workspaceNavDirective.status === "pending"
+    ) {
+      await ctx.db.patch("roomMessages", message._id, {
+        workspaceNavDirective: {
+          ...message.workspaceNavDirective,
+          status: "applied",
+        },
+      });
+    }
+    return null;
+  },
+});
+
+export const applyRoomProposal = mutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    proposalId: v.string(),
+    draftOnly: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Message not found" });
+    }
+    const { room } = await requireRoomAccess(ctx, message.roomId);
+    const { user } = await requireEditorRole(ctx, room.workspaceId);
+
+    const proposals = message.proposals ?? [];
+    const target = proposals.find((p) => p.id === args.proposalId);
+    if (!target) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Proposal not found" });
+    }
+    if (target.status !== "pending") {
+      throw new ConvexError({ code: "BAD_REQUEST", message: "This proposal was already handled" });
+    }
+
+    const agentDoc =
+      message.sender.type === "agent"
+        ? await ctx.db.get("agents", message.sender.agentId)
+        : null;
+
+    const { kind, createdId } = await applyWorkspaceAssistantProposal(ctx, {
+      workspaceId: room.workspaceId,
+      user,
+      target,
+      draftOnly: args.draftOnly,
+      actorAgentName: agentDoc?.name,
+      roomId: room._id,
+      sourceLabel: room.name,
+    });
+
+    await ctx.db.patch("roomMessages", message._id, {
+      proposals: proposals.map((p) =>
+        p.id === args.proposalId ? { ...p, status: "applied" } : p,
+      ),
+    });
+
+    return { kind, createdId };
+  },
+});
+
+export const dismissRoomProposal = mutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    proposalId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Message not found" });
+    }
+    const { room } = await requireRoomAccess(ctx, message.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    const proposals = message.proposals ?? [];
+    await ctx.db.patch("roomMessages", message._id, {
+      proposals: proposals.map((p) =>
+        p.id === args.proposalId && p.status === "pending"
+          ? { ...p, status: "dismissed" }
+          : p,
+      ),
     });
     return null;
   },
@@ -611,6 +822,7 @@ export const send = mutation({
     canPushToCenterPane: v.optional(v.boolean()),
     buildTargetTab: v.optional(v.string()),
     hasPresentationBoard: v.optional(v.boolean()),
+    canAct: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const { room, user } = await requireRoomAccess(ctx, args.roomId);
@@ -674,19 +886,7 @@ export const send = mutation({
     if (args.threadId) {
       const thread = await ctx.db.get("projectThreads", args.threadId);
       if (thread) {
-        const cleanedSnippet = content
-          .replace(/^\[Selected excerpt from "[^"]*":[\s\S]*?\]\s*/i, "")
-          .replace(/\[Quote from [\s\S]*?\]\s*/gi, "")
-          .replace(/@[a-z0-9_-]+/gi, "")
-          .replace(/\s+/g, " ")
-          .trim();
-        const shouldSetTemp = thread.title === "New chat" && thread.titleSource !== "manual";
-        const autoTitle = shouldSetTemp
-          ? cleanedSnippet.slice(0, 48).trim() || "New chat"
-          : thread.title;
         await ctx.db.patch("projectThreads", thread._id, {
-          title: autoTitle,
-          ...(shouldSetTemp ? { titleSource: "auto" as const } : {}),
           lastMessageAt: now,
         });
       }
@@ -767,6 +967,7 @@ export const send = mutation({
       canPushToCenterPane: args.canPushToCenterPane,
       buildTargetTab: args.buildTargetTab,
       hasPresentationBoard: args.hasPresentationBoard,
+      canAct: args.canAct,
     });
     return null;
   },
@@ -913,6 +1114,12 @@ export const ensureMeetingRoom = mutation({
       updatedBy: "user",
     });
     await ctx.db.patch("rooms", roomId, { lastActiveCanvasItemId: boardId });
+    await ensureStarterThread(ctx, {
+      roomId,
+      workspaceId: args.workspaceId,
+      userId: user._id,
+      nowIso,
+    });
     return roomId;
   },
 });
@@ -960,7 +1167,7 @@ export const ensureAppRoom = mutation({
       agents.find((a) => a.systemRole === "chief_of_staff") ?? agents[0];
     const nowIso = new Date().toISOString();
 
-    return await ctx.db.insert("rooms", {
+    const roomId = await ctx.db.insert("rooms", {
       workspaceId: args.workspaceId,
       roomKind: "app",
       appSlug,
@@ -972,6 +1179,13 @@ export const ensureAppRoom = mutation({
       createdBy: user._id,
       lastMessageAt: nowIso,
     });
+    await ensureStarterThread(ctx, {
+      roomId,
+      workspaceId: args.workspaceId,
+      userId: user._id,
+      nowIso,
+    });
+    return roomId;
   },
 });
 
@@ -1311,6 +1525,12 @@ export const resetMeetingRoom = mutation({
       currentPresenter: undefined,
       lastActiveCanvasItemId: freshBoardId,
       lastMessageAt: nowIso,
+    });
+    await ensureStarterThread(ctx, {
+      roomId: room._id,
+      workspaceId: room.workspaceId,
+      userId: user._id,
+      nowIso,
     });
   },
 });

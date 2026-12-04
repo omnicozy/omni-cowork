@@ -14,6 +14,10 @@ import CrmCopilotCard, {
   type CrmProposalItem,
   type CrmStepItem,
 } from "./crm-copilot-card.tsx";
+import WorkspaceProposalCards, {
+  type RoomAssistantProposal,
+  type WorkspaceNavDirectiveItem,
+} from "./workspace-proposal-cards.tsx";
 import {
   parseQuotedMessage,
   useOptionalWorkspaceEditorBridge,
@@ -133,6 +137,8 @@ export default function RoomMessage({
     crmSteps?: CrmStepItem[];
     crmFollowDirective?: CrmFollowDirectiveItem;
     crmProposals?: CrmProposalItem[];
+    proposals?: RoomAssistantProposal[];
+    workspaceNavDirective?: WorkspaceNavDirectiveItem;
   };
   const fallbackText = dp?.content?.trim() || dp?.markdown?.trim();
   const showFallback =
@@ -174,13 +180,20 @@ export default function RoomMessage({
         )}
         {showFallback && fallbackText && <DirectPushFallback content={fallbackText} />}
         {isAgent && (
-          <CrmCopilotCard
-            messageId={message._id}
-            steps={crmMeta.crmSteps}
-            followDirective={crmMeta.crmFollowDirective}
-            proposals={crmMeta.crmProposals}
-            onJumpToDirective={onJumpToCrmDirective}
-          />
+          <>
+            <WorkspaceProposalCards
+              messageId={message._id}
+              proposals={crmMeta.proposals}
+              navDirective={crmMeta.workspaceNavDirective}
+            />
+            <CrmCopilotCard
+              messageId={message._id}
+              steps={crmMeta.crmSteps}
+              followDirective={crmMeta.crmFollowDirective}
+              proposals={crmMeta.crmProposals}
+              onJumpToDirective={onJumpToCrmDirective}
+            />
+          </>
         )}
         {message.status === "error" && (
           <p className="text-sm text-destructive">{message.error ?? "Something went wrong."}</p>

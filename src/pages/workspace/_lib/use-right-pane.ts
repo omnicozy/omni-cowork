@@ -17,6 +17,9 @@ export type RightPaneValue = {
   open: boolean;
   setOpen: (open: boolean) => void;
   toggle: () => void;
+  actEnabled: boolean;
+  setActEnabled: (enabled: boolean) => void;
+  toggleAct: () => void;
   agentTab: AgentPaneTab;
   setAgentTab: (tab: AgentPaneTab) => void;
   width: number;

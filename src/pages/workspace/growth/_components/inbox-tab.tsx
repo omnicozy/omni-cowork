@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import {
   AlertTriangle,
@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Lock,
   MessageSquare,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   RotateCcw,
   Search,
@@ -34,6 +36,157 @@ import {
 import { Spinner } from "@/components/ui/spinner.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
+import { cn } from "@/lib/utils.ts";
+
+const LIST_WIDTH_KEY = "ga:crm-inbox-list-width";
+const DEFAULT_LIST_WIDTH = 220;
+const MIN_LIST_WIDTH = 160;
+const MAX_LIST_WIDTH = 360;
+
+const INSPECTOR_WIDTH_KEY = "ga:crm-inbox-inspector-width";
+const INSPECTOR_OPEN_KEY = "ga:crm-inbox-inspector-open";
+const DEFAULT_INSPECTOR_WIDTH = 240;
+const MIN_INSPECTOR_WIDTH = 180;
+const MAX_INSPECTOR_WIDTH = 420;
+
+function clampWidth(n: number, defaultWidth: number, minWidth: number, maxWidth: number): number {
+  if (!Number.isFinite(n)) return defaultWidth;
+  return Math.min(maxWidth, Math.max(minWidth, Math.round(n)));
+}
+
+function readStoredInspectorOpen(): boolean {
+  if (typeof window === "undefined") return true;
+  return window.localStorage.getItem(INSPECTOR_OPEN_KEY) !== "false";
+}
+
+function usePersistedColumnWidth({
+  storageKey,
+  defaultWidth,
+  minWidth,
+  maxWidth,
+  handleSide,
+}: {
+  storageKey: string;
+  defaultWidth: number;
+  minWidth: number;
+  maxWidth: number;
+  /** Which side of the panel hosts the drag handle ("right" for left column, "left" for right column). */
+  handleSide: "left" | "right";
+}) {
+  const [width, setWidth] = useState<number>(() => {
+    if (typeof window === "undefined") return defaultWidth;
+    const raw = window.localStorage.getItem(storageKey);
+    return raw ? clampWidth(Number(raw), defaultWidth, minWidth, maxWidth) : defaultWidth;
+  });
+  const [dragging, setDragging] = useState(false);
+  const startXRef = useRef(0);
+  const startWidthRef = useRef(defaultWidth);
+
+  const updateWidth = useCallback(
+    (next: number) => {
+      const clamped = clampWidth(next, defaultWidth, minWidth, maxWidth);
+      setWidth(clamped);
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(storageKey, String(clamped));
+      }
+    },
+    [storageKey, defaultWidth, minWidth, maxWidth],
+  );
+
+  useEffect(() => {
+    if (!dragging) return;
+    const handleMove = (e: PointerEvent) => {
+      const delta =
+        handleSide === "right"
+          ? e.clientX - startXRef.current
+          : startXRef.current - e.clientX;
+      updateWidth(startWidthRef.current + delta);
+    };
+    const handleUp = () => setDragging(false);
+
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+    return () => {
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+    };
+  }, [dragging, handleSide, updateWidth]);
+
+  const startDrag = useCallback(
+    (clientX: number) => {
+      startXRef.current = clientX;
+      startWidthRef.current = width;
+      setDragging(true);
+    },
+    [width],
+  );
+
+  return {
+    width,
+    minWidth,
+    maxWidth,
+    dragging,
+    updateWidth,
+    resetWidth: useCallback(() => updateWidth(defaultWidth), [defaultWidth, updateWidth]),
+    startDrag,
+  };
+}
+
+function ColumnResizeHandle({
+  ariaLabel,
+  handleSide,
+  column,
+}: {
+  ariaLabel: string;
+  handleSide: "left" | "right";
+  column: ReturnType<typeof usePersistedColumnWidth>;
+}) {
+  return (
+    <div
+      role="separator"
+      tabIndex={0}
+      aria-orientation="vertical"
+      aria-label={ariaLabel}
+      aria-valuemin={column.minWidth}
+      aria-valuemax={column.maxWidth}
+      aria-valuenow={column.width}
+      title="Drag to resize · Double-click to reset"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        column.startDrag(e.clientX);
+      }}
+      onDoubleClick={column.resetWidth}
+      onKeyDown={(e) => {
+        const widenKey = handleSide === "right" ? "ArrowRight" : "ArrowLeft";
+        const narrowKey = handleSide === "right" ? "ArrowLeft" : "ArrowRight";
+        if (e.key === widenKey) {
+          e.preventDefault();
+          column.updateWidth(column.width + 24);
+        } else if (e.key === narrowKey) {
+          e.preventDefault();
+          column.updateWidth(column.width - 24);
+        }
+      }}
+      className={cn(
+        "group hidden lg:block absolute inset-y-0 z-20 w-1.5 cursor-col-resize select-none focus-visible:outline-none",
+        handleSide === "right" ? "right-0 translate-x-1/2" : "left-0 -translate-x-1/2",
+      )}
+    >
+      <div
+        className={cn(
+          "mx-auto h-full w-px transition-colors group-hover:w-0.5 group-hover:bg-primary/60 group-focus-visible:w-0.5 group-focus-visible:bg-primary",
+          column.dragging && "w-0.5 bg-primary",
+        )}
+      />
+    </div>
+  );
+}
 
 const WA_GATEWAY_URL = (
   import.meta.env.VITE_WA_GATEWAY_URL ?? "http://127.0.0.1:3215"
@@ -86,6 +239,7 @@ export default function InboxTab({
   const conversations = useQuery(api.crm.listConversations, { workspaceId });
   const pipelines = useQuery(api.crm.listPipelines, { workspaceId });
   const channelsData = useQuery(api.channels.listWorkspaceChannels, { workspaceId });
+  const membersData = useQuery(api.members.list, { workspaceId });
 
   const [selectedConversationId, setSelectedConversationId] =
     useState<Id<"crmConversations"> | null>(null);
@@ -110,6 +264,29 @@ export default function InboxTab({
   const lastCopilotCmdIdRef = useRef<string | null>(null);
   const [copilotHighlightConvId, setCopilotHighlightConvId] = useState<string | null>(null);
   const [copilotDraftGlow, setCopilotDraftGlow] = useState(false);
+
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(readStoredInspectorOpen);
+  const listColumn = usePersistedColumnWidth({
+    storageKey: LIST_WIDTH_KEY,
+    defaultWidth: DEFAULT_LIST_WIDTH,
+    minWidth: MIN_LIST_WIDTH,
+    maxWidth: MAX_LIST_WIDTH,
+    handleSide: "right",
+  });
+  const inspectorColumn = usePersistedColumnWidth({
+    storageKey: INSPECTOR_WIDTH_KEY,
+    defaultWidth: DEFAULT_INSPECTOR_WIDTH,
+    minWidth: MIN_INSPECTOR_WIDTH,
+    maxWidth: MAX_INSPECTOR_WIDTH,
+    handleSide: "left",
+  });
+
+  const updateInspectorOpen = useCallback((next: boolean) => {
+    setInspectorOpen(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(INSPECTOR_OPEN_KEY, String(next));
+    }
+  }, []);
 
   const markRead = useMutation(api.crm.markConversationRead);
   const seedDemoData = useMutation(api.crm.seedDemoData);
@@ -136,6 +313,14 @@ export default function InboxTab({
     }
     return map;
   }, [channelsData]);
+
+  const memberNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of membersData?.members ?? []) {
+      map.set(m.userId, m.name || m.email || "Team member");
+    }
+    return map;
+  }, [membersData]);
 
   const initialMatchedConv = useMemo(() => {
     if (!initialContactId || !conversations) return null;
@@ -513,17 +698,26 @@ export default function InboxTab({
   ];
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[310px_1fr_320px]">
-      {/* Left Pane: Conversation List */}
-      <div className="flex min-h-0 flex-col border-b lg:border-r lg:border-b-0">
-        <div className="space-y-2.5 border-b p-3">
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+      {/* Left Pane: Conversation List (Resizable & Persisted) */}
+      <div
+        data-inbox-list
+        style={{ "--list-width": `${listColumn.width}px` } as CSSProperties}
+        className="relative flex w-full shrink-0 flex-col border-b lg:h-full lg:w-[var(--list-width)] lg:border-r lg:border-b-0"
+      >
+        <ColumnResizeHandle
+          ariaLabel="Resize conversation list column"
+          handleSide="right"
+          column={listColumn}
+        />
+        <div className="space-y-2 border-b p-2.5">
           <div className="relative">
-            <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
+            <Search className="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-muted-foreground" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search chats, contacts..."
-              className="pl-8"
+              placeholder="Search chats..."
+              className="h-8 pl-8 text-xs"
             />
           </div>
           <div className="flex flex-wrap gap-1">
@@ -534,7 +728,7 @@ export default function InboxTab({
                   key={pill.id}
                   type="button"
                   onClick={() => setFilter(pill.id)}
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                     active
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -602,6 +796,10 @@ export default function InboxTab({
             filteredConversations.map((conv) => {
               const selected = conv._id === effectiveConversationId;
               const ch = channelMap.get(conv.channelId);
+              const ownerLabel =
+                (conv.assignedTo ? memberNameMap.get(conv.assignedTo) : undefined) ??
+                conv.assignedOperatorName ??
+                conv.contact?.assignedOperatorName;
               return (
                 <button
                   key={conv._id}
@@ -672,6 +870,12 @@ export default function InboxTab({
                         {ch.label}
                       </Badge>
                     )}
+                    {ownerLabel && (
+                      <Badge variant="secondary" className="max-w-[120px] gap-1 truncate text-[10px]">
+                        <User className="size-2.5 shrink-0" />
+                        <span className="truncate">{ownerLabel}</span>
+                      </Badge>
+                    )}
                   </div>
                 </button>
               );
@@ -681,7 +885,7 @@ export default function InboxTab({
       </div>
 
       {/* Center Pane: Message Thread & Composer */}
-      <div className="flex min-h-0 flex-col bg-muted/20">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-muted/20">
         {!effectiveConversationId ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground">
             <MessageSquare className="size-8 opacity-40" />
@@ -796,6 +1000,21 @@ export default function InboxTab({
                   )}
                   <span>AI Draft</span>
                 </Button>
+
+                {!inspectorOpen && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => updateInspectorOpen(true)}
+                    title="Show contact details"
+                    aria-label="Show contact details"
+                    className="cursor-pointer gap-1.5"
+                  >
+                    <PanelRightOpen className="size-3.5" />
+                    <span className="hidden sm:inline">Contact</span>
+                  </Button>
+                )}
               </div>
             </div>
 
@@ -976,14 +1195,42 @@ export default function InboxTab({
         )}
       </div>
 
-      {/* Right Pane: Contact Info & Tasks */}
-      <div className="flex min-h-0 flex-col overflow-y-auto border-t bg-background p-4 lg:border-t-0 lg:border-l">
-        {!activeContact ? (
-          <div className="py-12 text-center text-xs text-muted-foreground">
-            Select a conversation to view contact details and follow-up tasks.
+      {/* Right Pane: Contact Info & Tasks (Resizable & Collapsible) */}
+      {inspectorOpen && (
+        <div
+          data-inbox-inspector
+          style={{ "--inspector-width": `${inspectorColumn.width}px` } as CSSProperties}
+          className="relative flex w-full shrink-0 flex-col overflow-y-auto border-t bg-background p-3.5 lg:h-full lg:w-[var(--inspector-width)] lg:border-t-0 lg:border-l"
+        >
+          <ColumnResizeHandle
+            ariaLabel="Resize contact details column"
+            handleSide="left"
+            column={inspectorColumn}
+          />
+
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+              Contact Info
+            </span>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              onClick={() => updateInspectorOpen(false)}
+              title="Collapse contact details"
+              aria-label="Collapse contact details"
+              className="size-6 cursor-pointer text-muted-foreground hover:text-foreground"
+            >
+              <PanelRightClose className="size-3.5" />
+            </Button>
           </div>
-        ) : (
-          <div className="space-y-5">
+
+          {!activeContact ? (
+            <div className="py-12 text-center text-xs text-muted-foreground">
+              Select a conversation to view contact details and follow-up tasks.
+            </div>
+          ) : (
+            <div className="space-y-5">
             {/* Contact Header */}
             <div className="space-y-1">
               <h3 className="text-sm font-semibold">{activeContact.name}</h3>
@@ -1023,6 +1270,45 @@ export default function InboxTab({
                         </span>
                       </SelectItem>
                     ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Lead Owner */}
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">Lead Owner</Label>
+              <Select
+                value={activeContact.assignedTo ?? "unassigned"}
+                onValueChange={(val) => {
+                  if (val === "unassigned") {
+                    void updateContact({
+                      contactId: activeContact._id,
+                      workspaceId,
+                      clearAssignedTo: true,
+                    });
+                  } else {
+                    void updateContact({
+                      contactId: activeContact._id,
+                      workspaceId,
+                      assignedTo: val as Id<"users">,
+                    });
+                  }
+                }}
+              >
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="Select owner" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="unassigned">
+                    {activeContact.assignedOperatorName
+                      ? `${activeContact.assignedOperatorName} (Rotator)`
+                      : "Unassigned"}
+                  </SelectItem>
+                  {(membersData?.members ?? []).map((m) => (
+                    <SelectItem key={m.userId} value={m.userId}>
+                      {m.name || m.email || "Team member"}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -1172,7 +1458,8 @@ export default function InboxTab({
             </div>
           </div>
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

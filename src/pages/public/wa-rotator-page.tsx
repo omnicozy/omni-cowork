@@ -111,8 +111,8 @@ export default function PublicRotatorRedirectPage() {
             <CardTitle className="text-xl">{rotator.name}</CardTitle>
             <CardDescription>
               {operatorName
-                ? `Connecting you with ${operatorName} on WhatsApp...`
-                : "Redirecting you to WhatsApp..."}
+                ? `Connecting you to our Company WhatsApp desk (assigned to ${operatorName})...`
+                : "Redirecting you to our Company WhatsApp desk..."}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col items-center gap-3">

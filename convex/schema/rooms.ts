@@ -1,6 +1,6 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
-import { directPushPayload } from "./assistant";
+import { assistantProposal, directPushPayload } from "./assistant";
 import { memoryKind } from "./knowledge";
 import { runTrace } from "./test_chat";
 
@@ -110,6 +110,17 @@ export const roomTables = {
     canPushToCenterPane: v.optional(v.boolean()),
     buildTargetTab: v.optional(v.string()),
     hasPresentationBoard: v.optional(v.boolean()),
+    canAct: v.optional(v.boolean()),
+    proposals: v.optional(v.array(assistantProposal)),
+    workspaceNavDirective: v.optional(
+      v.object({
+        id: v.string(),
+        page: v.string(),
+        route: v.string(),
+        label: v.string(),
+        status: v.union(v.literal("pending"), v.literal("applied")),
+      }),
+    ),
     crmSteps: v.optional(
       v.array(
         v.object({
@@ -135,6 +146,7 @@ export const roomTables = {
           v.literal("links"),
           v.literal("forms"),
           v.literal("broadcasts"),
+          v.literal("automations"),
           v.literal("settings"),
         ),
         contactId: v.optional(v.string()),

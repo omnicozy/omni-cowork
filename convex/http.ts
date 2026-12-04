@@ -80,6 +80,46 @@ http.route({
 });
 
 http.route({
+  path: "/webhooks/whatsapp/outbox",
+  method: "GET",
+  handler: httpAction(async (ctx, req) => {
+    if (!isAuthorizedGateway(req)) return json({ error: "Unauthorized" }, 401);
+    const url = new URL(req.url);
+    const rawLimit = Number(url.searchParams.get("limit") ?? "10");
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(25, Math.max(1, Math.round(rawLimit)))
+      : 10;
+    const items = await ctx.runQuery(
+      internal.crm_automations.listPendingWhatsappOutbox,
+      { limit },
+    );
+    return json({ items });
+  }),
+});
+
+http.route({
+  path: "/webhooks/whatsapp/outbox/ack",
+  method: "POST",
+  handler: httpAction(async (ctx, req) => {
+    if (!isAuthorizedGateway(req)) return json({ error: "Unauthorized" }, 401);
+    const body = (await req.json()) as {
+      id?: string;
+      ok?: boolean;
+      error?: string;
+    };
+    if (!body.id || typeof body.id !== "string") {
+      return json({ error: "Missing outbox id" }, 400);
+    }
+    await ctx.runMutation(internal.crm_automations.ackWhatsappOutbox, {
+      outboxId: body.id as Id<"crmWhatsappOutbox">,
+      ok: Boolean(body.ok),
+      ...(typeof body.error === "string" ? { error: body.error } : {}),
+    });
+    return json({ ok: true });
+  }),
+});
+
+http.route({
   path: "/oauth/google/callback",
   method: "GET",
   handler: httpAction(async (ctx, req) => {

@@ -50,6 +50,7 @@ type IntakeStatus = "active" | "paused";
 
 type EditableOperator = {
   id: string;
+  userId?: string;
   name: string;
   phone: string;
   active: boolean;
@@ -61,6 +62,8 @@ type RotatorFormState = {
   slug: string;
   mode: RotatorMode;
   status: IntakeStatus;
+  companyChannelId: string;
+  companyPhone: string;
   operators: EditableOperator[];
   messageTemplate: string;
 };
@@ -72,8 +75,8 @@ const MODE_LABELS: Record<RotatorMode, string> = {
 };
 
 const TEMPLATE_VARIABLES = [
-  { token: "[oname]", label: "Operator Name" },
-  { token: "[onumber]", label: "Operator Number" },
+  { token: "[oname]", label: "Assigned Rep Name" },
+  { token: "[company_number]", label: "Company WhatsApp Number" },
   { token: "[utm_source]", label: "UTM Source" },
   { token: "[utm_medium]", label: "UTM Medium" },
   { token: "[utm_campaign]", label: "UTM Campaign" },
@@ -99,13 +102,19 @@ function createEmptyOperator(index: number): EditableOperator {
   };
 }
 
-function createInitialState(link?: Doc<"crmRotatorLinks"> | null): RotatorFormState {
+function createInitialState(
+  link?: Doc<"crmRotatorLinks"> | null,
+  defaultChannelId?: string,
+  defaultChannelPhone?: string,
+): RotatorFormState {
   if (!link) {
     return {
       name: "",
       slug: "",
       mode: "round_robin",
       status: "active",
+      companyChannelId: defaultChannelId ?? "custom",
+      companyPhone: defaultChannelPhone ?? "",
       operators: [createEmptyOperator(1)],
       messageTemplate:
         "Hi [oname], I'd like to learn more! (Source: [utm_source])",
@@ -117,8 +126,11 @@ function createInitialState(link?: Doc<"crmRotatorLinks"> | null): RotatorFormSt
     slug: link.slug,
     mode: link.mode,
     status: link.status,
+    companyChannelId: link.companyChannelId ?? (defaultChannelId && !link.companyPhone ? defaultChannelId : "custom"),
+    companyPhone: link.companyPhone ?? "",
     operators: link.operators.map((op, idx) => ({
       id: op.id ?? `op_${idx + 1}`,
+      userId: op.userId,
       name: op.name,
       phone: op.phone,
       active: op.active ?? true,
@@ -136,8 +148,27 @@ export default function LinksTab({
   highlightLabel?: string | null;
 }) {
   const links = useQuery(api.crm_intake.listRotatorLinks, { workspaceId });
+  const channelsData = useQuery(api.channels.listWorkspaceChannels, { workspaceId });
+  const membersData = useQuery(api.members.list, { workspaceId });
   const upsertRotatorLink = useMutation(api.crm_intake.upsertRotatorLink);
   const deleteRotatorLink = useMutation(api.crm_intake.deleteRotatorLink);
+
+  const channels = useMemo(() => channelsData?.channels ?? [], [channelsData]);
+  const primaryChannel = useMemo(
+    () =>
+      channels.find((c) => c.scope === "workspace" && c.status === "connected") ??
+      channels.find((c) => c.scope === "workspace") ??
+      channels[0] ??
+      null,
+    [channels],
+  );
+  const channelPhoneMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of channels) {
+      if (c.phoneNumber) map.set(c._id, c.phoneNumber.replace(/\D/g, ""));
+    }
+    return map;
+  }, [channels]);
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingLink, setEditingLink] = useState<Doc<"crmRotatorLinks"> | null>(
@@ -152,14 +183,26 @@ export default function LinksTab({
 
   const openCreateDialog = () => {
     setEditingLink(null);
-    setFormState(createInitialState());
+    setFormState(
+      createInitialState(
+        null,
+        primaryChannel?._id,
+        primaryChannel?.phoneNumber?.replace(/\D/g, ""),
+      ),
+    );
     setSlugManuallyEdited(false);
     setDialogOpen(true);
   };
 
   const openEditDialog = (link: Doc<"crmRotatorLinks">) => {
     setEditingLink(link);
-    setFormState(createInitialState(link));
+    setFormState(
+      createInitialState(
+        link,
+        primaryChannel?._id,
+        primaryChannel?.phoneNumber?.replace(/\D/g, ""),
+      ),
+    );
     setSlugManuallyEdited(true);
     setDialogOpen(true);
   };
@@ -236,26 +279,43 @@ export default function LinksTab({
     });
   };
 
+  const destinationPhonePreview = useMemo(() => {
+    if (formState.companyChannelId && formState.companyChannelId !== "custom") {
+      const chPhone = channelPhoneMap.get(formState.companyChannelId);
+      if (chPhone) return chPhone;
+    }
+    return (
+      formState.companyPhone.replace(/\D/g, "") ||
+      primaryChannel?.phoneNumber?.replace(/\D/g, "") ||
+      ""
+    );
+  }, [formState.companyChannelId, formState.companyPhone, channelPhoneMap, primaryChannel]);
+
   const livePreview = useMemo(() => {
     const sampleOp =
       formState.operators.find((op) => op.active && op.name.trim()) ??
       formState.operators[0];
     const oname = sampleOp?.name.trim() || "Alex";
-    const onumber = sampleOp?.phone.replace(/\D/g, "") || "628123456789";
+    const companyNumber = destinationPhonePreview || "628111000888";
 
     return formState.messageTemplate
       .replace(/\[oname\]/gi, oname)
-      .replace(/\[onumber\]/gi, onumber)
+      .replace(/\[company_number\]/gi, companyNumber)
+      .replace(/\[onumber\]/gi, companyNumber)
       .replace(/\[utm_source\]/gi, "instagram")
       .replace(/\[utm_medium\]/gi, "cpc")
       .replace(/\[utm_campaign\]/gi, "spring_promo")
       .trim();
-  }, [formState.messageTemplate, formState.operators]);
+  }, [formState.messageTemplate, formState.operators, destinationPhonePreview]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
+      const selectedChannelId =
+        formState.companyChannelId && formState.companyChannelId !== "custom"
+          ? (formState.companyChannelId as Id<"whatsappChannels">)
+          : undefined;
       await upsertRotatorLink({
         workspaceId,
         rotatorId: editingLink?._id,
@@ -263,10 +323,13 @@ export default function LinksTab({
         slug: formState.slug,
         mode: formState.mode,
         status: formState.status,
+        companyChannelId: selectedChannelId,
+        companyPhone: formState.companyPhone.trim() || undefined,
         operators: formState.operators.map((op) => {
           const parsedWeight = Number(op.weight);
           return {
             id: op.id,
+            ...(op.userId ? { userId: op.userId as Id<"users"> } : {}),
             name: op.name,
             phone: op.phone,
             active: op.active,
@@ -303,7 +366,8 @@ export default function LinksTab({
           <h2 className="text-lg font-semibold">WhatsApp Rotator Links</h2>
           <p className="text-sm text-muted-foreground">
             Create short <code className="text-xs">/wa/slug</code> links that
-            distribute incoming leads across your sales operators.
+            connect leads to your main Company WhatsApp Inbox while rotating lead
+            ownership &amp; team notifications across operators.
           </p>
         </div>
         <Button onClick={openCreateDialog} className="cursor-pointer gap-1.5">
@@ -400,6 +464,13 @@ export default function LinksTab({
                       {link.clicks} clicks
                     </span>
                   </div>
+                  {(link.companyPhone || (link.companyChannelId && channelPhoneMap.get(link.companyChannelId))) && (
+                    <p className="truncate text-xs text-muted-foreground">
+                      Inbox Line: +
+                      {(link.companyChannelId && channelPhoneMap.get(link.companyChannelId)) ||
+                        link.companyPhone}
+                    </p>
+                  )}
 
                   <div className="flex items-center justify-between gap-2 border-t pt-3">
                     <div className="flex items-center gap-1.5">
@@ -462,8 +533,9 @@ export default function LinksTab({
               {editingLink ? "Edit Rotator Link" : "New Rotator Link"}
             </DialogTitle>
             <DialogDescription>
-              Configure operators, rotation mode, and pre-filled WhatsApp
-              message template.
+              All customers are routed to your main Company WhatsApp Inbox.
+              Operators assign lead ownership and receive WhatsApp alert
+              notifications.
             </DialogDescription>
           </DialogHeader>
 
@@ -547,9 +619,76 @@ export default function LinksTab({
               </div>
             </div>
 
+            {/* Company / Sales WhatsApp Destination */}
+            <div className="space-y-3 rounded-lg border bg-muted/30 p-3.5">
+              <div>
+                <Label className="text-xs font-medium">
+                  Company / Sales WhatsApp Destination
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Every click opens WhatsApp to this shared Company Inbox number
+                  (never the operator&apos;s personal number).
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label className="text-[11px] text-muted-foreground">
+                    Company WhatsApp Channel
+                  </Label>
+                  <Select
+                    value={formState.companyChannelId}
+                    onValueChange={(val) => {
+                      const chPhone = val !== "custom" ? channelPhoneMap.get(val) : undefined;
+                      setFormState((prev) => ({
+                        ...prev,
+                        companyChannelId: val,
+                        ...(chPhone ? { companyPhone: chPhone } : {}),
+                      }));
+                    }}
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue placeholder="Select company channel" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {channels.map((ch) => (
+                        <SelectItem key={ch._id} value={ch._id}>
+                          {ch.label}
+                          {ch.phoneNumber ? ` (${ch.phoneNumber})` : " (Not connected)"}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="custom">Custom / Fallback Number</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="rotator-company-phone" className="text-[11px] text-muted-foreground">
+                    Company WhatsApp # (Fallback)
+                  </Label>
+                  <Input
+                    id="rotator-company-phone"
+                    value={formState.companyPhone}
+                    onChange={(e) =>
+                      setFormState((prev) => ({
+                        ...prev,
+                        companyPhone: e.target.value,
+                      }))
+                    }
+                    placeholder="e.g. 628111000888"
+                  />
+                </div>
+              </div>
+            </div>
+
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <Label>Operators</Label>
+                <div>
+                  <Label>Operators (Lead Ownership &amp; Notifications)</Label>
+                  <p className="text-[11px] text-muted-foreground">
+                    Operators receive WhatsApp alerts on their number when a lead
+                    is assigned to them.
+                  </p>
+                </div>
                 <Button
                   type="button"
                   size="sm"
@@ -566,53 +705,87 @@ export default function LinksTab({
                 {formState.operators.map((op, index) => (
                   <div
                     key={op.id}
-                    className="grid grid-cols-1 gap-2 rounded-lg border p-3 sm:grid-cols-[1fr_1fr_80px_auto]"
+                    className="space-y-2 rounded-lg border p-3"
                   >
-                    <Input
-                      value={op.name}
-                      onChange={(e) =>
-                        handleOperatorChange(index, { name: e.target.value })
-                      }
-                      placeholder="Operator name"
-                      required
-                    />
-                    <Input
-                      value={op.phone}
-                      onChange={(e) =>
-                        handleOperatorChange(index, { phone: e.target.value })
-                      }
-                      placeholder="Phone (e.g. 628123456789)"
-                      required
-                    />
-                    <Input
-                      type="number"
-                      min={1}
-                      value={op.weight}
-                      onChange={(e) =>
-                        handleOperatorChange(index, { weight: e.target.value })
-                      }
-                      placeholder="Priority"
-                      title="Priority / weight"
-                    />
-                    <div className="flex items-center justify-end gap-2">
-                      <Switch
-                        checked={op.active}
-                        onCheckedChange={(checked) =>
-                          handleOperatorChange(index, { active: checked })
-                        }
-                        aria-label={`Toggle ${op.name || "operator"} active`}
-                      />
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        disabled={formState.operators.length <= 1}
-                        onClick={() => handleRemoveOperator(index)}
-                        className="cursor-pointer text-muted-foreground hover:text-destructive"
-                        aria-label="Remove operator"
+                    {(membersData?.members?.length ?? 0) > 0 && (
+                      <Select
+                        value={op.userId ?? "custom"}
+                        onValueChange={(val) => {
+                          if (val === "custom") {
+                            handleOperatorChange(index, { userId: undefined });
+                            return;
+                          }
+                          const member = membersData?.members.find((m) => m.userId === val);
+                          handleOperatorChange(index, {
+                            userId: val,
+                            ...(member?.name?.trim() ? { name: member.name.trim() } : {}),
+                            ...(member?.phoneNumber?.trim() && !op.phone.trim()
+                              ? { phone: member.phoneNumber.trim() }
+                              : {}),
+                          });
+                        }}
                       >
-                        <Trash2 className="size-4" />
-                      </Button>
+                        <SelectTrigger className="h-8 text-xs">
+                          <SelectValue placeholder="Link workspace teammate (optional)" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="custom">Custom / External Operator</SelectItem>
+                          {(membersData?.members ?? []).map((m) => (
+                            <SelectItem key={m.userId} value={m.userId}>
+                              Team: {m.name || m.email || "Member"}
+                              {m.phoneNumber ? ` (${m.phoneNumber})` : ""}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_80px_auto]">
+                      <Input
+                        value={op.name}
+                        onChange={(e) =>
+                          handleOperatorChange(index, { name: e.target.value })
+                        }
+                        placeholder="Rep / Owner name"
+                        required
+                      />
+                      <Input
+                        value={op.phone}
+                        onChange={(e) =>
+                          handleOperatorChange(index, { phone: e.target.value })
+                        }
+                        placeholder="Alert WhatsApp # (team notification)"
+                        required
+                      />
+                      <Input
+                        type="number"
+                        min={1}
+                        value={op.weight}
+                        onChange={(e) =>
+                          handleOperatorChange(index, { weight: e.target.value })
+                        }
+                        placeholder="Priority"
+                        title="Priority / weight"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <Switch
+                          checked={op.active}
+                          onCheckedChange={(checked) =>
+                            handleOperatorChange(index, { active: checked })
+                          }
+                          aria-label={`Toggle ${op.name || "operator"} active`}
+                        />
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          disabled={formState.operators.length <= 1}
+                          onClick={() => handleRemoveOperator(index)}
+                          className="cursor-pointer text-muted-foreground hover:text-destructive"
+                          aria-label="Remove operator"
+                        >
+                          <Trash2 className="size-4" />
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -652,9 +825,16 @@ export default function LinksTab({
             </div>
 
             <div className="space-y-1.5 rounded-lg border bg-emerald-500/5 p-3">
-              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                Live WhatsApp Message Preview
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  Live WhatsApp Message Preview
+                </p>
+                <span className="text-[11px] text-muted-foreground">
+                  {destinationPhonePreview
+                    ? `Opens Company WA: +${destinationPhonePreview}`
+                    : "Set a Company WhatsApp channel or number above"}
+                </span>
+              </div>
               <p className="whitespace-pre-wrap text-sm">
                 {livePreview || (
                   <span className="text-muted-foreground italic">

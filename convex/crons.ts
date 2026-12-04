@@ -9,4 +9,10 @@ crons.interval(
   internal.auto_improve.runScheduledImprovements,
 );
 
+crons.interval(
+  "run-crm-automations",
+  { minutes: 5 },
+  internal.crm_automations.tickDueAutomations,
+);
+
 export default crons;

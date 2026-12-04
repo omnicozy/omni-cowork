@@ -1,11 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReference } from "convex/server";
-import { ArchiveRestore, FolderKanban, History, Navigation, Sparkles, SquarePen, X } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import {
+  ArchiveRestore,
+  Crown,
+  FolderKanban,
+  GraduationCap,
+  HelpCircle,
+  History,
+  Navigation,
+  SquarePen,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { Button } from "@/components/ui/button.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import ProjectThreadList from "@/components/project-thread-list.tsx";
 import ParticipantBadgesBar, { type PresenterActor } from "@/components/participant-badges-bar.tsx";
@@ -14,10 +31,12 @@ import { getErrorMessage } from "@/lib/errors.ts";
 import { cn } from "@/lib/utils.ts";
 import { summarizeForMemory } from "@/sidepanel/browser-actions.ts";
 import { captureBoardSnapshot, captureWorkspaceSnapshot } from "@/pages/workspace/meeting/_lib/capture-board.ts";
+import { useRightPane } from "@/pages/workspace/_lib/use-right-pane.ts";
 import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 import RoomComposer, { type RoomComposerPayload } from "./room-composer.tsx";
 import RoomMessage from "./room-message.tsx";
 import type { CrmFollowDirectiveItem } from "./crm-copilot-card.tsx";
+import type { WorkspaceNavDirectiveItem } from "./workspace-proposal-cards.tsx";
 
 type DirectPushField = {
   id?: string;
@@ -61,8 +80,6 @@ type ProjectChatPanelProps = {
   isArchived: boolean;
   archiving: boolean;
   onToggleArchive: () => void;
-  facilitatorMode?: boolean;
-  onToggleFacilitator?: () => void;
   isMeeting?: boolean;
   isApp?: boolean;
   onPendingCrmDirective?: (
@@ -70,6 +87,18 @@ type ProjectChatPanelProps = {
     messageId: Id<"roomMessages">,
   ) => void;
   onJumpToCrmDirective?: (directive: CrmFollowDirectiveItem) => void;
+  onExternalBuildPatch?: (payload: {
+    pushId: string;
+    patchJson: string;
+    targetTab?: string;
+  }) => boolean;
+  queuedPrompt?: {
+    id: string;
+    text: string;
+    startNewChat?: boolean;
+  } | null;
+  onQueuedPromptConsumed?: () => void;
+  focusComposerSignal?: number;
   pageContext?: {
     title: string;
     url?: string;
@@ -91,15 +120,19 @@ export default function ProjectChatPanel({
   isArchived,
   archiving,
   onToggleArchive,
-  facilitatorMode,
-  onToggleFacilitator,
   isMeeting = false,
   isApp = false,
   onPendingCrmDirective,
   onJumpToCrmDirective,
+  onExternalBuildPatch,
+  queuedPrompt,
+  onQueuedPromptConsumed,
+  focusComposerSignal,
   pageContext,
 }: ProjectChatPanelProps) {
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const rightPane = useRightPane();
   const directory = useQuery(api.meeting.getWorkspaceDirectory, { workspaceId });
   const inviteParticipant = useMutation(api.rooms.inviteParticipant);
   const dismissParticipant = useMutation(api.rooms.dismissParticipant);
@@ -109,29 +142,59 @@ export default function ProjectChatPanel({
   const send = useMutation(api.rooms.send);
   const stop = useMutation(api.rooms.stop);
   const createThread = useMutation(api.projects.createThread);
+  const ensureFreshThread = useMutation(api.projects.ensureFreshThread);
   const setThreadArchived = useMutation(api.projects.setThreadArchived);
   const addMemory = useMutation(api.projects.addMemory);
   const addDoc = useMutation(api.projects.addDoc);
   const markDirectPushApplied = useMutation(markRoomDirectPushAppliedRef);
+  const markWorkspaceNavApplied = useMutation(api.rooms.markWorkspaceNavApplied);
+  const startInMeetingRoom = useMutation(api.onboarding.startInMeetingRoom);
   const bridge = useOptionalWorkspaceEditorBridge();
 
   const [showThreads, setShowThreads] = useState(false);
   const [creatingThread, setCreatingThread] = useState(false);
-  const [canAct, setCanAct] = useState(false);
+  const [fallbackAct, setFallbackAct] = useState(true);
+  const canAct = rightPane?.actEnabled ?? fallbackAct;
+  const toggleAct = rightPane?.toggleAct ?? (() => setFallbackAct((v) => !v));
+  const actRef = useRef(canAct);
+  useEffect(() => {
+    actRef.current = canAct;
+  }, [canAct]);
+  const panelRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const fallbackMarkedIdsRef = useRef<Set<string>>(new Set());
   const handledDirectiveIdsRef = useRef<Set<string>>(new Set());
+  const handledNavIdsRef = useRef<Set<string>>(new Set());
+  const lastConsumedQueuedIdRef = useRef<string | null>(null);
 
   const last = messages?.at(-1);
   const live = messages?.filter((m) => m.status === "pending" || m.status === "streaming") ?? [];
   const activeThread = threads?.find((t) => t._id === activeThreadId) ?? null;
   const isThreadArchived = activeThread?.status === "archived";
-  const activeThreadCount = (threads?.filter((t) => t.status === "active").length ?? 0) + 1;
+  const activeThreadCount = threads?.filter((t) => t.status === "active").length ?? 0;
   const names = participants.map((p) => p.name);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages?.length, last?.content]);
+
+  useEffect(() => {
+    if (!messages) return;
+    for (const m of messages) {
+      const nav = (
+        m as unknown as { workspaceNavDirective?: WorkspaceNavDirectiveItem }
+      ).workspaceNavDirective;
+      if (nav?.status === "pending" && !handledNavIdsRef.current.has(nav.id)) {
+        handledNavIdsRef.current.add(nav.id);
+        void markWorkspaceNavApplied({ messageId: m._id, directiveId: nav.id }).catch(() => {});
+        if (actRef.current) {
+          navigate(`/w/${workspaceId}${nav.route}`);
+        } else {
+          toast.info(`Act paused — click "Open ${nav.label}" in chat to jump.`);
+        }
+      }
+    }
+  }, [messages, markWorkspaceNavApplied, navigate, workspaceId]);
 
   useEffect(() => {
     if (!onPendingCrmDirective || !messages) return;
@@ -156,11 +219,14 @@ export default function ProjectChatPanel({
       const pushText = dp?.content?.trim() || dp?.markdown?.trim();
       if (dp?.status === "pending" && pushText) {
         if (dp.kind === "build_patch") {
-          const applied = bridge.applyBuildPatch({
+          const pushPayload = {
             pushId: dp.id ?? `room:${m._id}`,
             patchJson: pushText,
             targetTab: dp.targetTab,
-          });
+          };
+          const applied =
+            bridge.applyBuildPatch(pushPayload) ||
+            Boolean(onExternalBuildPatch?.(pushPayload));
           if (applied) {
             void markDirectPushApplied({ messageId: m._id, status: "applied" }).catch(() => {});
           } else if (!fallbackMarkedIdsRef.current.has(m._id)) {
@@ -192,9 +258,12 @@ export default function ProjectChatPanel({
         }
       }
     }
-  }, [bridge, messages, markDirectPushApplied]);
+  }, [bridge, messages, markDirectPushApplied, onExternalBuildPatch]);
 
-  const handleSend = async (payload: RoomComposerPayload): Promise<boolean> => {
+  const handleSend = async (
+    payload: RoomComposerPayload,
+    overrideThreadId?: Id<"projectThreads">,
+  ): Promise<boolean> => {
     try {
       let messageContent = payload.text;
       if (payload.referenceFile) {
@@ -240,24 +309,16 @@ export default function ProjectChatPanel({
               text: stageText,
             }
           : undefined;
-      let finalContent = messageContent;
-      if (facilitatorMode && finalContent) {
-        const hasMention = participants.some((p) =>
-          new RegExp(`@${p.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(finalContent),
-        );
-        const leadAgent =
-          participants.find((p) => p.systemRole === "chief_of_staff") ?? participants[0];
-        if (!hasMention && leadAgent) {
-          finalContent = `@${leadAgent.name} ${finalContent}`;
-        }
-        finalContent = `${finalContent}\n\n[AI Facilitator Mode: ON — help moderate turns, surface open decisions, and summarize key agreements concisely.]`;
-      }
-      if (canAct && finalContent) {
-        finalContent = `${finalContent}\n\n[Board Action Mode: ON — you may update the active canvas item directly if helpful.]`;
+      const finalContent = messageContent;
+      const resolvedActiveThreadId = overrideThreadId ?? activeThreadId;
+      const targetThreadId =
+        resolvedActiveThreadId ?? ((await ensureFreshThread({ roomId })) ?? undefined);
+      if (targetThreadId && targetThreadId !== activeThreadId) {
+        onSelectThread(targetThreadId);
       }
       await send({
         roomId,
-        threadId: activeThreadId,
+        threadId: targetThreadId,
         content: finalContent,
         pageContext: resolvedPageContext,
         activeCanvasItemId,
@@ -266,6 +327,7 @@ export default function ProjectChatPanel({
         canPushToCenterPane: bridge?.hasCenterPaneTarget() ?? false,
         buildTargetTab: bridge?.getBuildTargetTab(),
         hasPresentationBoard: hasBoardStage,
+        canAct,
       });
       return true;
     } catch (error) {
@@ -274,19 +336,64 @@ export default function ProjectChatPanel({
     }
   };
 
-  const handleNewChat = async () => {
-    if (isArchived || creatingThread) return;
+  const handleNewChat = async (): Promise<Id<"projectThreads"> | undefined> => {
+    if (isArchived || creatingThread) return undefined;
     setCreatingThread(true);
     try {
       const nextId = await createThread({ roomId });
       onSelectThread(nextId);
       setShowThreads(false);
+      return nextId;
     } catch (error) {
       toast.error(getErrorMessage(error, "Could not create chat"));
+      return undefined;
     } finally {
       setCreatingThread(false);
     }
   };
+
+  const handleSendRef = useRef(handleSend);
+  const handleNewChatRef = useRef(handleNewChat);
+  useEffect(() => {
+    handleSendRef.current = handleSend;
+    handleNewChatRef.current = handleNewChat;
+  });
+
+  useEffect(() => {
+    if (!focusComposerSignal) return;
+    const id = window.requestAnimationFrame(() => {
+      panelRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [focusComposerSignal]);
+
+  useEffect(() => {
+    if (!queuedPrompt) return;
+    if (!roomId || participants.length === 0 || isArchived || creatingThread) return;
+    if (messages === undefined || live.length > 0) return;
+    if (lastConsumedQueuedIdRef.current === queuedPrompt.id) return;
+
+    lastConsumedQueuedIdRef.current = queuedPrompt.id;
+    onQueuedPromptConsumed?.();
+
+    const runQueued = async () => {
+      let targetThreadId: Id<"projectThreads"> | undefined;
+      if (queuedPrompt.startNewChat) {
+        targetThreadId = await handleNewChatRef.current();
+      }
+      await handleSendRef.current({ text: queuedPrompt.text }, targetThreadId);
+    };
+    void runQueued();
+  }, [
+    queuedPrompt,
+    roomId,
+    participants.length,
+    isArchived,
+    creatingThread,
+    messages,
+    live.length,
+    onQueuedPromptConsumed,
+  ]);
 
   const handlePinMemory = async (text: string) => {
     try {
@@ -301,48 +408,100 @@ export default function ProjectChatPanel({
     }
   };
 
+  const cosAgent = participants.find((p) => p.systemRole === "chief_of_staff");
+  const cosName = cosAgent?.name ?? "Chief of Staff";
+  const chatTitle = activeThread?.title ?? "New chat";
+
   return (
-    <div data-right-pane className="flex h-full min-h-0 flex-col bg-sidebar">
-      <header className="flex h-12 shrink-0 items-center gap-1 border-b px-3">
-        <h2 className="min-w-0 flex-1 truncate text-xs font-semibold">
-          {activeThread?.title ??
-            (isMeeting ? "Main meeting chat" : isApp ? `${roomName} chat` : "Main project chat")}
-        </h2>
-        {onToggleFacilitator && (
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            onClick={onToggleFacilitator}
-            title="AI Facilitator"
-            aria-label="AI Facilitator"
-            aria-pressed={Boolean(facilitatorMode)}
-            className={cn(
-              "size-7 cursor-pointer",
-              facilitatorMode
-                ? "bg-sky-500/15 text-sky-500 hover:bg-sky-500/20 hover:text-sky-400"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <Sparkles className="size-3.5" />
-          </Button>
+    <div ref={panelRef} data-right-pane className="flex h-full min-h-0 flex-col bg-sidebar">
+      <header className="flex h-12 shrink-0 items-center gap-1 border-b px-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          {rightPane && rightPane.open && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="size-7 shrink-0 cursor-pointer text-primary hover:bg-primary/10"
+              aria-label={`Collapse ${cosName} chat`}
+              title={`Collapse ${cosName} chat`}
+              onClick={() => rightPane.setOpen(false)}
+            >
+              <Crown className="size-3.5" />
+            </Button>
+          )}
+          <h2 className="min-w-0 truncate text-xs font-semibold">{chatTitle}</h2>
+        </div>
+        {!isMeeting && !isArchived && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="Help and onboarding"
+                title="Help & Meeting Room Onboarding"
+                className="size-7 cursor-pointer text-muted-foreground hover:text-foreground"
+              >
+                <HelpCircle className="size-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem
+                className="cursor-pointer gap-2 text-xs"
+                disabled={live.length > 0}
+                onSelect={() => {
+                  const targetLabel = pageContext?.title ?? roomName;
+                  void handleSend({
+                    text: `Please explain the "${targetLabel}" page I currently have open in plain English, including what I can do here and a few quick tips.`,
+                  });
+                }}
+              >
+                <HelpCircle className="size-3.5 text-primary" />
+                <span>Help with this page</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="cursor-pointer gap-2 text-xs"
+                onSelect={() => {
+                  void startInMeetingRoom({ workspaceId })
+                    .then(() => navigate(`/w/${workspaceId}/meeting`))
+                    .catch((err) =>
+                      toast.error(getErrorMessage(err, "Could not open Meeting Room onboarding")),
+                    );
+                }}
+              >
+                <GraduationCap className="size-3.5 text-primary" />
+                <span>Meeting Room Onboarding</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         <Button
           type="button"
           size="sm"
           variant={canAct ? "secondary" : "ghost"}
-          onClick={() => setCanAct((v) => !v)}
-          title={canAct ? "Act ON — AI can update canvas" : "Act OFF"}
-          className={cn("h-7 cursor-pointer gap-1 px-2 text-[11px]", canAct && "border border-primary/40 text-primary")}
+          onClick={toggleAct}
+          aria-pressed={canAct}
+          title={
+            canAct
+              ? "Act ON — Follow-Me & live Center-Pane Actions active. Click to pause."
+              : "Act OFF — Advisory chat only. Click to enable Follow-Me & Actions."
+          }
+          className={cn(
+            "h-7 cursor-pointer gap-1 px-2 text-[11px]",
+            canAct
+              ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+              : "text-muted-foreground hover:text-foreground",
+          )}
         >
+          {canAct && <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />}
           <Navigation className="size-3" />
-          <span>{canAct ? "Act ON" : "Act"}</span>
+          <span>Act</span>
         </Button>
         <Button
           type="button"
           size="sm"
           variant={showThreads ? "secondary" : "ghost"}
-          className="h-7 cursor-pointer gap-1 px-2 text-xs"
+          className="h-7 cursor-pointer gap-1 px-1.5 text-xs"
           aria-expanded={showThreads}
           aria-label="Toggle chat threads"
           onClick={() => setShowThreads((v) => !v)}
@@ -356,7 +515,7 @@ export default function ProjectChatPanel({
             size="icon"
             variant="ghost"
             className="size-7 cursor-pointer"
-            aria-label="New project chat"
+            aria-label="New chat"
             title="New chat"
             disabled={creatingThread}
             onClick={() => void handleNewChat()}
@@ -403,31 +562,6 @@ export default function ProjectChatPanel({
                     : "Your project team shares this chat, its source docs, and memory. @mention an agent below to direct it."}
               </p>
             </div>
-            {onToggleFacilitator && (
-              <button
-                type="button"
-                onClick={onToggleFacilitator}
-                className={cn(
-                  "mt-1 flex max-w-xs cursor-pointer items-start gap-2 rounded-xl border px-3 py-2 text-left text-xs transition",
-                  facilitatorMode
-                    ? "border-sky-500/40 bg-sky-500/10 text-foreground"
-                    : "border-border bg-card/60 text-muted-foreground hover:border-sky-500/40 hover:text-foreground",
-                )}
-              >
-                <Sparkles
-                  className={cn(
-                    "mt-0.5 size-3.5 shrink-0",
-                    facilitatorMode ? "text-sky-500" : "text-muted-foreground",
-                  )}
-                />
-                <span>
-                  <span className="font-medium text-foreground">
-                    {facilitatorMode ? "AI Facilitator is ON" : "Try AI Facilitator"}
-                  </span>{" "}
-                  — Let your lead agent moderate turns, track open decisions, and keep the room aligned.
-                </span>
-              </button>
-            )}
           </div>
         ) : (
           <div className="space-y-4 p-4" aria-live="polite">

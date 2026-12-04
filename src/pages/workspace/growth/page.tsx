@@ -7,11 +7,10 @@ import {
   Link2,
   Megaphone,
   MessageSquare,
-  Navigation,
-  Pause,
   Settings,
   TrendingUp,
   Users,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
@@ -27,9 +26,11 @@ import { Button } from "@/components/ui/button.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.tsx";
 import { useMediaQuery } from "@/hooks/use-mobile.ts";
-import { cn } from "@/lib/utils.ts";
 import TopBar from "../_components/top-bar.tsx";
 import ResizableRightPane from "../_components/resizable-right-pane.tsx";
+import { useFreshRoomThread } from "../_lib/use-fresh-room-thread.ts";
+import { useRightPane } from "../_lib/use-right-pane.ts";
+import { useOptionalWorkspaceEditorBridge } from "../_lib/workspace-editor-bridge-core.ts";
 import ProjectChatPanel from "../rooms/_components/project-chat-panel.tsx";
 import type { CrmFollowDirectiveItem } from "../rooms/_components/crm-copilot-card.tsx";
 import InboxTab, { type InboxCopilotCommand } from "./_components/inbox-tab.tsx";
@@ -40,6 +41,15 @@ import FormsTab from "./_components/forms-tab.tsx";
 import BroadcastsTab, {
   type BroadcastCopilotDraft,
 } from "./_components/broadcasts-tab.tsx";
+import AutomationsTab from "./_components/automations-tab.tsx";
+import {
+  applyAutomationPatchToDraft,
+  createBlankAutomationDraft,
+  crmAutomationsApi,
+  docToAutomationDraft,
+  type AutomationDraftState,
+  type CrmAutomationPatchPayload,
+} from "./_components/automation-studio-types.ts";
 import SettingsTab from "./_components/settings-tab.tsx";
 
 type GrowthTab =
@@ -49,6 +59,7 @@ type GrowthTab =
   | "links"
   | "forms"
   | "broadcasts"
+  | "automations"
   | "settings";
 
 const VALID_TABS = new Set<GrowthTab>([
@@ -58,6 +69,7 @@ const VALID_TABS = new Set<GrowthTab>([
   "links",
   "forms",
   "broadcasts",
+  "automations",
   "settings",
 ]);
 
@@ -68,6 +80,7 @@ const TAB_LABELS: Record<GrowthTab, string> = {
   links: "Links",
   forms: "Forms & Quote Studio",
   broadcasts: "Broadcasts",
+  automations: "Automations",
   settings: "Settings",
 };
 
@@ -86,7 +99,6 @@ export default function GrowthCrmPage() {
 
   const ensureDefaults = useMutation(api.crm.ensureDefaults);
   const ensureAppRoom = useMutation(api.rooms.ensureAppRoom);
-  const updateRoom = useMutation(api.rooms.update);
   const markFollowDirectiveApplied = useMutation(
     api.crm_copilot.markFollowDirectiveApplied,
   );
@@ -94,12 +106,10 @@ export default function GrowthCrmPage() {
   const ensuredWorkspaceRef = useRef<string | null>(null);
   const ensuredRoomRef = useRef<string | null>(null);
   const [appRoomId, setAppRoomId] = useState<Id<"rooms"> | null>(null);
-  const [threadState, setThreadState] = useState<{
-    picked: boolean;
-    id: Id<"projectThreads"> | undefined;
-  }>({ picked: false, id: undefined });
 
-  const [followMeEnabled, setFollowMeEnabled] = useState(true);
+  const rightPane = useRightPane();
+  const bridge = useOptionalWorkspaceEditorBridge();
+  const followMeEnabled = rightPane?.actEnabled ?? true;
   const followMeRef = useRef(followMeEnabled);
   useEffect(() => {
     followMeRef.current = followMeEnabled;
@@ -109,6 +119,9 @@ export default function GrowthCrmPage() {
   const [formStudioContext, setFormStudioContext] = useState<string | undefined>(
     undefined,
   );
+  const [automationStudioContext, setAutomationStudioContext] = useState<
+    string | undefined
+  >(undefined);
   const [inboxCommand, setInboxCommand] = useState<InboxCopilotCommand | null>(
     null,
   );
@@ -121,8 +134,50 @@ export default function GrowthCrmPage() {
   const [broadcastDraft, setBroadcastDraft] =
     useState<BroadcastCopilotDraft | null>(null);
 
+  const [automationView, setAutomationView] = useState<"overview" | "editor">(
+    "overview",
+  );
+  const [automationDraft, setAutomationDraft] =
+    useState<AutomationDraftState | null>(null);
+  const [automationDirty, setAutomationDirty] = useState(false);
+  const [automationAiNotice, setAutomationAiNotice] = useState<string | null>(null);
+  const [queuedChatPrompt, setQueuedChatPrompt] = useState<{
+    id: string;
+    text: string;
+    startNewChat?: boolean;
+  } | null>(null);
+  const [focusComposerSignal, setFocusComposerSignal] = useState(0);
+  const [mobileChatOpen, setMobileChatOpen] = useState(false);
+
+  const savedAutomations = useQuery(
+    crmAutomationsApi.list,
+    wsId ? { workspaceId: wsId } : "skip",
+  );
+  const workspaceAgents = useQuery(
+    api.agents.list,
+    wsId ? { workspaceId: wsId } : "skip",
+  );
+
   const activeTab = parseTab(searchParams.get("tab"));
   const selectedContactId = searchParams.get("contactId") as Id<"crmContacts"> | null;
+
+  const activeTabRef = useRef(activeTab);
+  const automationViewRef = useRef(automationView);
+  const automationDraftRef = useRef(automationDraft);
+  const savedAutomationsRef = useRef(savedAutomations);
+  const defaultAgentIdRef = useRef("");
+  const appliedAutoPushIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    automationViewRef.current = automationView;
+    automationDraftRef.current = automationDraft;
+    savedAutomationsRef.current = savedAutomations;
+    const cosOrFirst =
+      workspaceAgents?.find((a) => a.systemRole === "chief_of_staff") ??
+      workspaceAgents?.[0];
+    defaultAgentIdRef.current = cosOrFirst?._id ?? "";
+  });
 
   useEffect(() => {
     if (!highlightContactId && !highlightLabel) return;
@@ -156,27 +211,7 @@ export default function GrowthCrmPage() {
   }, [wsId, ensureAppRoom]);
 
   const room = useQuery(api.rooms.get, appRoomId ? { roomId: appRoomId } : "skip");
-  const threads = useQuery(
-    api.projects.listThreads,
-    appRoomId ? { roomId: appRoomId } : "skip",
-  );
-
-  const activeThreads = useMemo(
-    () => (threads ?? []).filter((t) => t.status === "active"),
-    [threads],
-  );
-  const fallbackThreadId =
-    activeThreads.find((t) => !t.pinned)?._id ??
-    activeThreads[0]?._id ??
-    undefined;
-  const threadId = threadState.picked ? threadState.id : fallbackThreadId;
-
-  const handleSelectThread = useCallback(
-    (nextId: Id<"projectThreads"> | undefined) => {
-      setThreadState({ picked: true, id: nextId });
-    },
-    [],
-  );
+  const { threadId, selectThread: handleSelectThread } = useFreshRoomThread(appRoomId);
 
   const handleTabChange = useCallback(
     (next: string) => {
@@ -272,9 +307,142 @@ export default function GrowthCrmPage() {
     [markFollowDirectiveApplied, applyCrmDirective],
   );
 
+  const applyAutomationPatchObject = useCallback(
+    (rawPatch: Record<string, unknown>) => {
+      const patch = rawPatch as CrmAutomationPatchPayload;
+      const prevView = automationViewRef.current;
+      const prevDraft = automationDraftRef.current;
+
+      let baseDraft = prevDraft;
+      if (
+        patch.automationId &&
+        (!baseDraft || baseDraft.automationId !== patch.automationId)
+      ) {
+        const matched = savedAutomationsRef.current?.find(
+          (a) => a._id === patch.automationId,
+        );
+        if (matched) {
+          baseDraft = docToAutomationDraft(matched);
+        }
+      }
+      if (!baseDraft) {
+        baseDraft = createBlankAutomationDraft(defaultAgentIdRef.current);
+      }
+
+      const nextDraft = applyAutomationPatchToDraft(baseDraft, patch);
+      const isSaved = patch.action === "save" && Boolean(nextDraft.automationId);
+      setAutomationDraft(nextDraft);
+      setAutomationView("editor");
+      setAutomationDirty(!isSaved);
+      setAutomationAiNotice(
+        patch.summary?.trim() ||
+          (isSaved
+            ? "Saved automation from Right-Pane Chat."
+            : "AI updated your automation draft."),
+      );
+
+      if (activeTabRef.current !== "automations") {
+        if (followMeRef.current) {
+          setSearchParams(
+            (prev) => {
+              const params = new URLSearchParams(prev);
+              params.set("tab", "automations");
+              params.delete("contactId");
+              return params;
+            },
+            { replace: true },
+          );
+        } else {
+          toast.info("Automation draft updated in Automations tab");
+        }
+      }
+
+      return () => {
+        setAutomationDraft(prevDraft);
+        setAutomationView(prevView);
+        setAutomationDirty(Boolean(prevDraft));
+      };
+    },
+    [setSearchParams],
+  );
+
+  // Register "crm-automations" build target whenever FormsTab isn't active
+  useEffect(() => {
+    if (!bridge || !wsId || activeTab === "forms") return;
+    return bridge.registerBuildTarget({
+      id: `crm-automations-${wsId}`,
+      tab: "crm-automations",
+      label: "CRM Automations",
+      applyPatch: applyAutomationPatchObject,
+    });
+  }, [bridge, wsId, activeTab, applyAutomationPatchObject]);
+
+  // Fallback handler when another tab (e.g. FormsTab) owns the active buildTarget
+  const handleExternalBuildPatch = useCallback(
+    (payload: { pushId: string; patchJson: string; targetTab?: string }): boolean => {
+      if (payload.targetTab !== "crm-automations") return false;
+      if (appliedAutoPushIdsRef.current.has(payload.pushId)) return false;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(payload.patchJson) as Record<string, unknown>;
+      } catch {
+        return false;
+      }
+      appliedAutoPushIdsRef.current.add(payload.pushId);
+      const undo = applyAutomationPatchObject(parsed);
+      toast.success("Updated CRM Automations (unsaved draft)", {
+        action: {
+          label: "Undo",
+          onClick: () => undo(),
+        },
+      });
+      return true;
+    },
+    [applyAutomationPatchObject],
+  );
+
+  const handleStartAutomationInChat = useCallback(
+    (opts?: {
+      prompt?: string;
+      startNewChat?: boolean;
+      openEditor?: boolean;
+    }) => {
+      if (opts?.openEditor) {
+        if (!automationDraftRef.current) {
+          setAutomationDraft(
+            createBlankAutomationDraft(defaultAgentIdRef.current),
+          );
+        }
+        setAutomationView("editor");
+      }
+      if (isMobileOrTablet) {
+        setMobileChatOpen(true);
+      } else {
+        rightPane?.setOpen(true);
+      }
+      if (opts?.prompt) {
+        setQueuedChatPrompt({
+          id: `auto-prompt-${Date.now()}`,
+          text: opts.prompt,
+          startNewChat: opts.startNewChat,
+        });
+      } else {
+        setFocusComposerSignal((n) => n + 1);
+      }
+    },
+    [isMobileOrTablet, rightPane],
+  );
+
   const crmPageContext = useMemo(() => {
     const url = typeof window !== "undefined" ? window.location.href : "";
     const title = `Omni-Growth CRM · ${TAB_LABELS[activeTab]}`;
+    if (activeTab === "automations" && automationStudioContext) {
+      return {
+        title,
+        url,
+        text: automationStudioContext,
+      };
+    }
     if (activeTab === "forms" && formStudioContext) {
       return {
         title,
@@ -294,7 +462,13 @@ export default function GrowthCrmPage() {
       url,
       text: `Currently viewing Omni-Growth CRM -> ${TAB_LABELS[activeTab]} tab. Follow-Me Mode is ${followMeEnabled ? "ON" : "PAUSED"}.`,
     };
-  }, [activeTab, formStudioContext, inboxContext, followMeEnabled]);
+  }, [
+    activeTab,
+    automationStudioContext,
+    formStudioContext,
+    inboxContext,
+    followMeEnabled,
+  ]);
 
   const chatPanel =
     appRoomId && room ? (
@@ -310,18 +484,13 @@ export default function GrowthCrmPage() {
         isArchived={room.status === "archived"}
         archiving={false}
         onToggleArchive={() => {}}
-        facilitatorMode={Boolean(room.facilitatorMode)}
-        onToggleFacilitator={() => {
-          void updateRoom({
-            roomId: appRoomId,
-            name: room.name,
-            participantAgentIds: room.participantAgentIds,
-            facilitatorMode: !room.facilitatorMode,
-          });
-        }}
         isApp
         onPendingCrmDirective={handlePendingCrmDirective}
         onJumpToCrmDirective={applyCrmDirective}
+        onExternalBuildPatch={handleExternalBuildPatch}
+        queuedPrompt={queuedChatPrompt}
+        onQueuedPromptConsumed={() => setQueuedChatPrompt(null)}
+        focusComposerSignal={focusComposerSignal}
         pageContext={crmPageContext}
       />
     ) : (
@@ -336,7 +505,7 @@ export default function GrowthCrmPage() {
     <div className="flex h-full min-h-0 overflow-hidden">
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar
-          hideGlobalToggle
+          hideGlobalToggle={isMobileOrTablet}
           title={
             <span className="flex items-center gap-2">
               <TrendingUp className="size-4 text-primary" />
@@ -344,37 +513,8 @@ export default function GrowthCrmPage() {
             </span>
           }
         >
-          <Button
-            type="button"
-            size="sm"
-            variant={followMeEnabled ? "secondary" : "outline"}
-            onClick={() => setFollowMeEnabled((v) => !v)}
-            aria-pressed={followMeEnabled}
-            title={
-              followMeEnabled
-                ? "Follow-Me Mode is ON: AI switches tabs & highlights items live. Click to pause."
-                : "Follow-Me Mode is Paused. Click to let AI guide your screen live."
-            }
-            className={cn(
-              "h-8 cursor-pointer gap-1.5 text-xs",
-              followMeEnabled && "border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-            )}
-          >
-            {followMeEnabled ? (
-              <>
-                <span className="size-2 animate-pulse rounded-full bg-emerald-500" />
-                <span className="hidden sm:inline">Following AI</span>
-                <Pause className="size-3 opacity-70" />
-              </>
-            ) : (
-              <>
-                <Navigation className="size-3" />
-                <span className="hidden sm:inline">Follow-Me Paused</span>
-              </>
-            )}
-          </Button>
           {isMobileOrTablet && (
-            <Sheet>
+            <Sheet open={mobileChatOpen} onOpenChange={setMobileChatOpen}>
               <SheetTrigger asChild>
                 <Button
                   type="button"
@@ -428,6 +568,10 @@ export default function GrowthCrmPage() {
                 <Megaphone className="size-3.5" />
                 <span>Broadcasts</span>
               </TabsTrigger>
+              <TabsTrigger value="automations" className="cursor-pointer gap-1.5">
+                <Zap className="size-3.5" />
+                <span>Automations</span>
+              </TabsTrigger>
               <TabsTrigger value="settings" className="cursor-pointer gap-1.5">
                 <Settings className="size-3.5" />
                 <span>Settings</span>
@@ -480,13 +624,29 @@ export default function GrowthCrmPage() {
             />
           </TabsContent>
 
+          <TabsContent value="automations" className="mt-0 min-h-0 flex-1 overflow-auto">
+            <AutomationsTab
+              workspaceId={wsId}
+              view={automationView}
+              onViewChange={setAutomationView}
+              draft={automationDraft}
+              onDraftChange={setAutomationDraft}
+              dirty={automationDirty}
+              onDirtyChange={setAutomationDirty}
+              aiNotice={automationAiNotice}
+              onAiNoticeChange={setAutomationAiNotice}
+              onStartInChat={handleStartAutomationInChat}
+              onStudioContextChange={setAutomationStudioContext}
+            />
+          </TabsContent>
+
           <TabsContent value="settings" className="mt-0 min-h-0 flex-1 overflow-auto">
             <SettingsTab workspaceId={wsId} />
           </TabsContent>
         </Tabs>
       </div>
 
-      {!isMobileOrTablet && (
+      {!isMobileOrTablet && rightPane?.open !== false && (
         <ResizableRightPane ariaLabel="CRM Team Chat">
           {chatPanel}
         </ResizableRightPane>

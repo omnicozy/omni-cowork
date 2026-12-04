@@ -1086,7 +1086,14 @@ export const handleInboundMessage = internalAction({
     senderName: v.optional(v.string()),
     text: v.string(),
   },
-  handler: async (ctx, args): Promise<{ reply?: string; skipped?: string }> => {
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    reply?: string;
+    skipped?: string;
+    operatorNotifications?: Array<{ phone: string; text: string }>;
+  }> => {
     const prepared = await ctx.runMutation(internal.channels.prepareInboundReply, args);
     if (!prepared) return { skipped: "Channel or agent unavailable" };
     if (!prepared.ok) {
@@ -1098,6 +1105,7 @@ export const handleInboundMessage = internalAction({
       contactId: Id<"crmContacts">;
       shouldAiReply: boolean;
       escalated: boolean;
+      operatorNotifications: Array<{ phone: string; text: string }>;
     } | null = null;
 
     if (prepared.trace.audience === "external") {
@@ -1113,6 +1121,9 @@ export const handleInboundMessage = internalAction({
           skipped: crmState.escalated
             ? "Escalated to human"
             : "Manual takeover active",
+          ...(crmState.operatorNotifications.length > 0
+            ? { operatorNotifications: crmState.operatorNotifications }
+            : {}),
         };
       }
     }
@@ -1178,7 +1189,12 @@ export const handleInboundMessage = internalAction({
         remoteJid: args.remoteJid,
         senderName: args.senderName,
       });
-      return { reply };
+      return {
+        reply,
+        ...(crmState?.operatorNotifications.length
+          ? { operatorNotifications: crmState.operatorNotifications }
+          : {}),
+      };
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Model error";
       await ctx.runMutation(internal.channels.finalizeInboundReply, {

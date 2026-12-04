@@ -1,5 +1,4 @@
 import { useCallback, useState } from "react";
-import { useParams } from "react-router-dom";
 import {
   clampRightPaneWidth,
   DEFAULT_RIGHT_PANE_WIDTH,
@@ -8,6 +7,8 @@ import {
 } from "./use-right-pane.ts";
 
 const WIDTH_STORAGE_KEY = "ga:right-pane-width";
+const OPEN_STORAGE_KEY = "ga:right-pane-open";
+const ACT_STORAGE_KEY = "ga:right-pane-act-enabled";
 
 function readStoredWidth(): number {
   try {
@@ -21,21 +22,67 @@ function readStoredWidth(): number {
   }
 }
 
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return raw === "true";
+  } catch {
+    return fallback;
+  }
+}
+
 export function RightPaneProvider({ children }: { children: React.ReactNode }) {
-  const { roomId } = useParams();
-  // Keep rooms collapsed by default unless the user explicitly toggles the assistant for rooms.
-  const [companyOpen, setCompanyOpen] = useState(true);
-  const [roomOpen, setRoomOpen] = useState(false);
+  const [open, setOpenState] = useState<boolean>(() =>
+    readStoredBool(OPEN_STORAGE_KEY, true),
+  );
+  const [actEnabled, setActEnabledState] = useState<boolean>(() =>
+    readStoredBool(ACT_STORAGE_KEY, true),
+  );
   const [agentTab, setAgentTab] = useState<AgentPaneTab>("test");
   const [width, setWidthState] = useState<number>(readStoredWidth);
 
-  const inRoom = Boolean(roomId);
-  const open = inRoom ? roomOpen : companyOpen;
-  const setOpen = (next: boolean) => {
-    if (inRoom) setRoomOpen(next);
-    else setCompanyOpen(next);
-  };
-  const toggle = () => setOpen(!open);
+  const setOpen = useCallback((next: boolean) => {
+    setOpenState(next);
+    try {
+      window.localStorage.setItem(OPEN_STORAGE_KEY, String(next));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
+
+  const toggle = useCallback(() => {
+    setOpenState((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(OPEN_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors.
+      }
+      return next;
+    });
+  }, []);
+
+  const setActEnabled = useCallback((next: boolean) => {
+    setActEnabledState(next);
+    try {
+      window.localStorage.setItem(ACT_STORAGE_KEY, String(next));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
+
+  const toggleAct = useCallback(() => {
+    setActEnabledState((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(ACT_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors.
+      }
+      return next;
+    });
+  }, []);
 
   const setWidth = useCallback((next: number) => {
     const clamped = clampRightPaneWidth(next);
@@ -53,7 +100,19 @@ export function RightPaneProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <RightPaneContext.Provider
-      value={{ open, setOpen, toggle, agentTab, setAgentTab, width, setWidth, resetWidth }}
+      value={{
+        open,
+        setOpen,
+        toggle,
+        actEnabled,
+        setActEnabled,
+        toggleAct,
+        agentTab,
+        setAgentTab,
+        width,
+        setWidth,
+        resetWidth,
+      }}
     >
       {children}
     </RightPaneContext.Provider>

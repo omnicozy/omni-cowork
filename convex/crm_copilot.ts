@@ -272,6 +272,53 @@ export const inspectCrmInternal = internalQuery({
       };
     }
 
+    if (args.scope === "automations") {
+      const [automations, runs] = await Promise.all([
+        ctx.db
+          .query("crmAutomations")
+          .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+          .order("desc")
+          .take(limit),
+        ctx.db
+          .query("crmAutomationRuns")
+          .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+          .order("desc")
+          .take(10),
+      ]);
+      return {
+        automations: automations.map((a) => ({
+          id: a._id,
+          name: a.name,
+          enabled: a.enabled,
+          triggerType: a.triggerType,
+          scheduleFrequency: a.scheduleFrequency,
+          scheduleTime: a.scheduleTime,
+          noReplyHours: a.noReplyHours,
+          targetStageId: a.targetStageId,
+          safetyMode: a.safetyMode,
+          conversationMode: a.conversationMode,
+          agentId: a.agentId,
+          lastRunAt: a.lastRunAt,
+          lastRunStatus: a.lastRunStatus,
+          nextRunAt: a.nextRunAt,
+          runCount: a.runCount,
+          instructions: a.instructions.slice(0, 300),
+        })),
+        recentRuns: runs.map((r) => ({
+          id: r._id,
+          automationId: r.automationId,
+          automationName: r.automationName,
+          triggerReason: r.triggerReason,
+          status: r.status,
+          summary: r.summary,
+          pendingApprovalsCount: (r.pendingApprovals ?? []).filter(
+            (p) => p.status === "pending",
+          ).length,
+          createdAt: r.createdAt,
+        })),
+      };
+    }
+
     // "contacts" or "overview"
     const contacts = await ctx.db
       .query("crmContacts")
@@ -892,12 +939,26 @@ export const resolveCrmProposal = mutation({
           message: "At least one operator with a valid phone number is required",
         });
       }
+      const channels = await ctx.db
+        .query("whatsappChannels")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", room.workspaceId))
+        .take(20);
+      const companyCh =
+        channels.find((c) => (c.scope === "workspace" || !c.agentId) && c.status === "connected") ??
+        channels.find((c) => c.scope === "workspace" || !c.agentId) ??
+        channels[0];
+      const fallbackPhone =
+        companyCh?.phoneNumber?.replace(/\D/g, "") ||
+        String(payload.companyPhone ?? "").replace(/\D/g, "").slice(0, 24) ||
+        undefined;
       await ctx.db.insert("crmRotatorLinks", {
         workspaceId: room.workspaceId,
         name: linkName,
         slug,
         mode,
         status: "active",
+        ...(companyCh ? { companyChannelId: companyCh._id } : {}),
+        ...(fallbackPhone && fallbackPhone.length >= 6 ? { companyPhone: fallbackPhone } : {}),
         operators,
         nextOperatorIndex: 0,
         clicks: 0,

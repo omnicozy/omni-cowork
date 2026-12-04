@@ -31,7 +31,15 @@ export type CrmStepItem = {
 
 export type CrmFollowDirectiveItem = {
   id: string;
-  tab: "inbox" | "pipeline" | "contacts" | "links" | "forms" | "broadcasts" | "settings";
+  tab:
+    | "inbox"
+    | "pipeline"
+    | "contacts"
+    | "links"
+    | "forms"
+    | "broadcasts"
+    | "automations"
+    | "settings";
   contactId?: string;
   conversationId?: string;
   search?: string;

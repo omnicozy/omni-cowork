@@ -407,8 +407,96 @@ export const deleteThread = mutation({
       )
       .take(500);
     await Promise.all(messages.map((m) => ctx.db.delete("roomMessages", m._id)));
+    if (room.briefThreadId === thread._id) {
+      await ctx.db.patch("rooms", room._id, { briefThreadId: undefined });
+    }
     await ctx.db.delete("projectThreads", thread._id);
     return null;
+  },
+});
+
+export const ensureFreshThread = mutation({
+  args: { roomId: v.id("rooms") },
+  handler: async (ctx, args): Promise<Id<"projectThreads"> | null> => {
+    const { room, user } = await requireRoomAccess(ctx, args.roomId);
+    if (room.roomKind === "lounge") return null;
+
+    const now = new Date().toISOString();
+
+    // Migrate any legacy threadless ("Main chat") messages into a normal deletable thread.
+    const legacyMsgs = await ctx.db
+      .query("roomMessages")
+      .withIndex("by_room_and_thread", (q) => q.eq("roomId", room._id).eq("threadId", undefined))
+      .order("asc")
+      .take(500);
+    if (legacyMsgs.length > 0) {
+      const firstUser = legacyMsgs.find((m) => m.sender.type === "user" && m.content.trim());
+      const snippet = firstUser
+        ? firstUser.content
+            .replace(/^\[Selected excerpt from "[^"]*":[\s\S]*?\]\s*/i, "")
+            .replace(/\[Quote from [\s\S]*?\]\s*/gi, "")
+            .replace(/@[a-z0-9_-]+/gi, "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 48)
+        : "";
+      const legacyThreadId = await ctx.db.insert("projectThreads", {
+        roomId: room._id,
+        workspaceId: room.workspaceId,
+        title: snippet || "Previous chat",
+        titleSource: "auto",
+        status: "active",
+        pinned: false,
+        createdBy: user._id,
+        lastMessageAt: now,
+      });
+      await Promise.all(
+        legacyMsgs.map((m) => ctx.db.patch("roomMessages", m._id, { threadId: legacyThreadId })),
+      );
+      const completed = legacyMsgs.filter(
+        (m) => m.status === "done" && (m.sender.type === "user" || m.sender.type === "agent"),
+      );
+      if (completed.length >= 2) {
+        await ctx.scheduler.runAfter(0, internal.room_runs.synthesizeThreadTitle, {
+          threadId: legacyThreadId,
+        });
+      }
+    }
+
+    const activeThreads = (
+      await ctx.db
+        .query("projectThreads")
+        .withIndex("by_room_and_last_message", (q) => q.eq("roomId", room._id))
+        .order("desc")
+        .take(100)
+    ).filter((t) => t.status === "active");
+
+    // Reuse an existing empty "New chat" thread rather than creating empty duplicates.
+    for (const thread of activeThreads) {
+      if (thread.pinned || thread.title !== "New chat" || thread.titleSource === "manual") continue;
+      const existingMsgs = await ctx.db
+        .query("roomMessages")
+        .withIndex("by_room_and_thread", (q) => q.eq("roomId", room._id).eq("threadId", thread._id))
+        .take(1);
+      if (existingMsgs.length === 0) {
+        return thread._id;
+      }
+    }
+
+    if (room.status === "archived") {
+      return activeThreads[0]?._id ?? null;
+    }
+
+    return await ctx.db.insert("projectThreads", {
+      roomId: room._id,
+      workspaceId: room.workspaceId,
+      title: "New chat",
+      titleSource: "default",
+      status: "active",
+      pinned: false,
+      createdBy: user._id,
+      lastMessageAt: now,
+    });
   },
 });
 

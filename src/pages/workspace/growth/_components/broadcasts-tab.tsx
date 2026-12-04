@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Megaphone,
+  Save,
   Send,
+  ShieldCheck,
+  Square,
   Users,
   XCircle,
 } from "lucide-react";
@@ -31,6 +35,7 @@ import {
   SelectValue,
 } from "@/components/ui/select.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
+import { Switch } from "@/components/ui/switch.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
 
@@ -39,6 +44,77 @@ const WA_GATEWAY_URL = (
 ).replace(/\/$/, "");
 
 type AudienceFilter = "all" | "stage" | "tag";
+
+function computeDelayBoundsMs(
+  intervalSeconds: number,
+  randomJitter: boolean,
+): { minMs: number; maxMs: number } {
+  const baseMs = Math.min(300, Math.max(1, Math.round(intervalSeconds))) * 1000;
+  if (!randomJitter) {
+    return { minMs: baseMs, maxMs: baseMs };
+  }
+  return {
+    minMs: Math.max(500, Math.round(baseMs * 0.75)),
+    maxMs: Math.round(baseMs * 1.25),
+  };
+}
+
+function pickJitteredDelayMs(
+  intervalSeconds: number,
+  randomJitter: boolean,
+): number {
+  const { minMs, maxMs } = computeDelayBoundsMs(intervalSeconds, randomJitter);
+  if (minMs >= maxMs) return minMs;
+  return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+}
+
+function formatSecondsShort(ms: number): string {
+  return (ms / 1000).toFixed(1).replace(/\.0$/, "");
+}
+
+function formatDelayRangeLabel(
+  intervalSeconds: number,
+  randomJitter: boolean,
+): string {
+  const { minMs, maxMs } = computeDelayBoundsMs(intervalSeconds, randomJitter);
+  if (minMs === maxMs) {
+    return `${formatSecondsShort(minMs)}s fixed`;
+  }
+  return `${formatSecondsShort(minMs)}s–${formatSecondsShort(maxMs)}s random`;
+}
+
+function formatEstimatedDuration(
+  recipientCount: number,
+  intervalSeconds: number,
+): string {
+  if (recipientCount <= 1) return "< 5s";
+  const totalSeconds = (recipientCount - 1) * intervalSeconds;
+  if (totalSeconds < 60) return `~${totalSeconds}s`;
+  const mins = Math.ceil(totalSeconds / 60);
+  if (mins < 60) return `~${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `~${hrs}h ${remMins}m` : `~${hrs}h`;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      resolve(false);
+    };
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function renderBroadcastMessage(
   template: string,
@@ -82,10 +158,18 @@ export default function BroadcastsTab({
   const contacts = useQuery(api.crm.listContacts, { workspaceId });
   const pipelines = useQuery(api.crm.listPipelines, { workspaceId });
   const channelsData = useQuery(api.channels.listWorkspaceChannels, { workspaceId });
+  const settings = useQuery(api.crm.getSettings, { workspaceId });
 
   const createBroadcast = useMutation(api.crm.createBroadcast);
+  const reserveBroadcastMessageSlot = useMutation(
+    api.crm.reserveBroadcastMessageSlot,
+  );
+  const recordBroadcastStepResult = useMutation(
+    api.crm.recordBroadcastStepResult,
+  );
   const completeBroadcast = useMutation(api.crm.completeBroadcast);
   const deleteBroadcast = useMutation(api.crm.deleteBroadcast);
+  const updateBroadcastSettings = useMutation(api.crm.updateBroadcastSettings);
 
   const [campaignName, setCampaignName] = useState("");
   const [selectedChannelId, setSelectedChannelId] =
@@ -96,13 +180,40 @@ export default function BroadcastsTab({
   const [messageTemplate, setMessageTemplate] = useState(
     "Hi [name], quick update from our team!",
   );
+  const [intervalSecondsText, setIntervalSecondsText] = useState("8");
+  const [randomJitter, setRandomJitter] = useState(true);
+  const [dailyLimitEnabled, setDailyLimitEnabled] = useState(true);
+  const [dailyLimitText, setDailyLimitText] = useState("50");
+  const [guardrailsSyncedKey, setGuardrailsSyncedKey] = useState("");
+  const [savingGuardrails, setSavingGuardrails] = useState(false);
+
   const [sendingProgress, setSendingProgress] = useState<{
     current: number;
     total: number;
+    waitingSeconds?: string | null;
   } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastDraftIdRef = useRef<string | null>(null);
+  const stopRequestedRef = useRef(false);
+  const sleepAbortRef = useRef<AbortController | null>(null);
+
+  if (settings) {
+    const key = [
+      settings.updatedAt,
+      settings.broadcastIntervalSeconds,
+      settings.broadcastJitterEnabled,
+      settings.broadcastDailyLimitEnabled,
+      settings.broadcastDailyLimit,
+    ].join(":");
+    if (key !== guardrailsSyncedKey) {
+      setGuardrailsSyncedKey(key);
+      setIntervalSecondsText(String(settings.broadcastIntervalSeconds));
+      setRandomJitter(settings.broadcastJitterEnabled);
+      setDailyLimitEnabled(settings.broadcastDailyLimitEnabled);
+      setDailyLimitText(String(settings.broadcastDailyLimit));
+    }
+  }
 
   useEffect(() => {
     if (!copilotDraft || lastDraftIdRef.current === copilotDraft.id) return;
@@ -177,6 +288,62 @@ export default function BroadcastsTab({
     return renderBroadcastMessage(messageTemplate, sample);
   }, [messageTemplate, recipients]);
 
+  const parsedIntervalSeconds = Math.min(
+    300,
+    Math.max(1, Math.round(Number(intervalSecondsText) || 8)),
+  );
+  const parsedDailyLimit = Math.min(
+    5000,
+    Math.max(1, Math.round(Number(dailyLimitText) || 50)),
+  );
+  const sentToday = settings?.broadcastDailySentCount ?? 0;
+  const remainingToday = dailyLimitEnabled
+    ? Math.max(0, parsedDailyLimit - sentToday)
+    : null;
+  const dailyLimitReached =
+    dailyLimitEnabled && remainingToday !== null && remainingToday <= 0;
+
+  const plannedRecipients = useMemo(() => {
+    if (!dailyLimitEnabled || remainingToday === null) return recipients;
+    return recipients.slice(0, remainingToday);
+  }, [recipients, dailyLimitEnabled, remainingToday]);
+
+  const isDailyLimitDirty = Boolean(
+    settings &&
+      (dailyLimitEnabled !== settings.broadcastDailyLimitEnabled ||
+        parsedDailyLimit !== settings.broadcastDailyLimit),
+  );
+  const isGuardrailsDirty = Boolean(
+    settings &&
+      (parsedIntervalSeconds !== settings.broadcastIntervalSeconds ||
+        randomJitter !== settings.broadcastJitterEnabled ||
+        isDailyLimitDirty),
+  );
+
+  const handleSaveGuardrails = async () => {
+    setSavingGuardrails(true);
+    try {
+      await updateBroadcastSettings({
+        workspaceId,
+        broadcastIntervalSeconds: parsedIntervalSeconds,
+        broadcastJitterEnabled: randomJitter,
+        broadcastDailyLimitEnabled: dailyLimitEnabled,
+        broadcastDailyLimit: parsedDailyLimit,
+      });
+      toast.success("Broadcast pacing and daily limit saved");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not save broadcast guardrails"));
+    } finally {
+      setSavingGuardrails(false);
+    }
+  };
+
+  const handleStopBroadcast = () => {
+    stopRequestedRef.current = true;
+    sleepAbortRef.current?.abort();
+    toast.info("Stopping broadcast...");
+  };
+
   const handleInsertVariable = (token: "[name]" | "[company]") => {
     const el = textareaRef.current;
     if (!el) {
@@ -213,14 +380,40 @@ export default function BroadcastsTab({
       toast.error("No recipients with phone numbers match this audience filter");
       return;
     }
+    if (dailyLimitReached || plannedRecipients.length === 0) {
+      toast.error(
+        `Daily WhatsApp broadcast limit reached (${sentToday}/${parsedDailyLimit} sent today). Increase the limit or try again tomorrow.`,
+      );
+      return;
+    }
 
-    setSendingProgress({ current: 0, total: recipients.length });
+    stopRequestedRef.current = false;
+    const abortController = new AbortController();
+    sleepAbortRef.current = abortController;
+
+    setSendingProgress({
+      current: 0,
+      total: plannedRecipients.length,
+      waitingSeconds: null,
+    });
     let broadcastId: Id<"crmBroadcasts"> | null = null;
     let sentCount = 0;
     let failedCount = 0;
     let gatewayOffline = false;
+    let stoppedByUser = false;
+    let stoppedByLimit = false;
 
     try {
+      if (isDailyLimitDirty) {
+        await updateBroadcastSettings({
+          workspaceId,
+          broadcastIntervalSeconds: parsedIntervalSeconds,
+          broadcastJitterEnabled: randomJitter,
+          broadcastDailyLimitEnabled: dailyLimitEnabled,
+          broadcastDailyLimit: parsedDailyLimit,
+        });
+      }
+
       broadcastId = await createBroadcast({
         workspaceId,
         name: campaignName.trim(),
@@ -232,6 +425,8 @@ export default function BroadcastsTab({
             : undefined,
         targetTag:
           audienceFilter === "tag" && effectiveTag ? effectiveTag : undefined,
+        intervalSeconds: parsedIntervalSeconds,
+        randomJitter,
       });
 
       const basePath =
@@ -239,10 +434,33 @@ export default function BroadcastsTab({
           ? `/sessions/${activeChannel.agentId}`
           : `/channels/${activeChannel._id}`;
 
-      for (let i = 0; i < recipients.length; i += 1) {
-        const recipient = recipients[i];
-        setSendingProgress({ current: i + 1, total: recipients.length });
+      for (let i = 0; i < plannedRecipients.length; i += 1) {
+        if (stopRequestedRef.current) {
+          stoppedByUser = true;
+          break;
+        }
+
+        const recipient = plannedRecipients[i];
+        setSendingProgress({
+          current: i + 1,
+          total: plannedRecipients.length,
+          waitingSeconds: null,
+        });
+
+        const slot = await reserveBroadcastMessageSlot({
+          broadcastId,
+          workspaceId,
+        });
+        if (!slot.allowed) {
+          stoppedByLimit = true;
+          toast.warning(
+            slot.reason || "Daily WhatsApp broadcast limit reached.",
+          );
+          break;
+        }
+
         const text = renderBroadcastMessage(messageTemplate.trim(), recipient);
+        let delivered = false;
 
         try {
           const res = await fetch(`${WA_GATEWAY_URL}${basePath}/send`, {
@@ -251,6 +469,7 @@ export default function BroadcastsTab({
             body: JSON.stringify({ phone: recipient.phone, text }),
           });
           if (res.ok) {
+            delivered = true;
             sentCount += 1;
           } else {
             failedCount += 1;
@@ -260,20 +479,62 @@ export default function BroadcastsTab({
           gatewayOffline = true;
         }
 
-        if (i < recipients.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
+        await recordBroadcastStepResult({
+          broadcastId,
+          workspaceId,
+          delivered,
+        });
+
+        if (stopRequestedRef.current) {
+          stoppedByUser = true;
+          break;
+        }
+
+        if (i < plannedRecipients.length - 1) {
+          const delayMs = pickJitteredDelayMs(
+            parsedIntervalSeconds,
+            randomJitter,
+          );
+          setSendingProgress({
+            current: i + 1,
+            total: plannedRecipients.length,
+            waitingSeconds: formatSecondsShort(delayMs),
+          });
+          const finishedWait = await sleepWithAbort(
+            delayMs,
+            abortController.signal,
+          );
+          if (!finishedWait || stopRequestedRef.current) {
+            stoppedByUser = true;
+            break;
+          }
         }
       }
+
+      const finalStatus =
+        stoppedByUser || stoppedByLimit
+          ? "stopped"
+          : sentCount === 0 && failedCount > 0
+            ? "failed"
+            : "completed";
 
       await completeBroadcast({
         broadcastId,
         workspaceId,
         sentCount,
         failedCount,
-        status: sentCount === 0 && failedCount > 0 ? "failed" : "completed",
+        status: finalStatus,
       });
 
-      if (gatewayOffline && sentCount === 0) {
+      if (stoppedByUser) {
+        toast.info(
+          `Broadcast stopped: ${sentCount} sent before pause${failedCount > 0 ? `, ${failedCount} failed` : ""}.`,
+        );
+      } else if (stoppedByLimit) {
+        toast.warning(
+          `Daily broadcast cap reached after ${sentCount} sent message${sentCount === 1 ? "" : "s"}.`,
+        );
+      } else if (gatewayOffline && sentCount === 0) {
         toast.error(
           "WhatsApp Gateway is offline — broadcast could not be delivered.",
         );
@@ -293,12 +554,14 @@ export default function BroadcastsTab({
           broadcastId,
           workspaceId,
           sentCount,
-          failedCount: Math.max(failedCount, recipients.length - sentCount),
+          failedCount,
           status: "failed",
         }).catch(() => {});
       }
       toast.error(getErrorMessage(error, "Could not send broadcast"));
     } finally {
+      sleepAbortRef.current = null;
+      stopRequestedRef.current = false;
       setSendingProgress(null);
     }
   };
@@ -531,30 +794,195 @@ export default function BroadcastsTab({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t pt-4">
+            {/* Anti-Ban Pacing & Daily Limit */}
+            <div className="space-y-3 rounded-lg border bg-muted/20 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="size-4 text-emerald-500" />
+                  <Label className="text-sm">
+                    Anti-Ban Pacing &amp; Daily Limit
+                  </Label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={dailyLimitReached ? "destructive" : "secondary"}
+                    className="text-[11px]"
+                  >
+                    {dailyLimitEnabled
+                      ? `${sentToday} / ${parsedDailyLimit} sent today · ${remainingToday} left`
+                      : `${sentToday} sent today · No daily cap`}
+                  </Badge>
+                  {isGuardrailsDirty && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isSending || savingGuardrails}
+                      onClick={() => void handleSaveGuardrails()}
+                      className="h-6 cursor-pointer gap-1 px-2 text-[11px]"
+                    >
+                      <Save className="size-3" />
+                      <span>
+                        {savingGuardrails ? "Saving..." : "Save Defaults"}
+                      </span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <Label
+                    htmlFor="broadcast-send-interval"
+                    className="text-xs text-muted-foreground"
+                  >
+                    Send Interval (seconds)
+                  </Label>
+                  <Input
+                    id="broadcast-send-interval"
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={intervalSecondsText}
+                    onChange={(e) => setIntervalSecondsText(e.target.value)}
+                    disabled={isSending}
+                    className="h-8 text-sm"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Spacing:{" "}
+                    <span className="font-medium text-foreground">
+                      {formatDelayRangeLabel(
+                        parsedIntervalSeconds,
+                        randomJitter,
+                      )}
+                    </span>
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 rounded-md border bg-background/60 px-3 py-2">
+                  <div className="space-y-0.5">
+                    <Label
+                      htmlFor="broadcast-random-jitter"
+                      className="text-xs font-medium"
+                    >
+                      Random Jitter (±25%)
+                    </Label>
+                    <p className="text-[11px] text-muted-foreground">
+                      Slight random delay to avoid spam detection
+                    </p>
+                  </div>
+                  <Switch
+                    id="broadcast-random-jitter"
+                    checked={randomJitter}
+                    onCheckedChange={setRandomJitter}
+                    disabled={isSending}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label
+                      htmlFor="broadcast-daily-limit"
+                      className="text-xs text-muted-foreground"
+                    >
+                      Max Messages / Day
+                    </Label>
+                    <Switch
+                      aria-label="Enable maximum messages per day"
+                      checked={dailyLimitEnabled}
+                      onCheckedChange={setDailyLimitEnabled}
+                      disabled={isSending}
+                    />
+                  </div>
+                  <Input
+                    id="broadcast-daily-limit"
+                    type="number"
+                    min={1}
+                    max={5000}
+                    value={dailyLimitText}
+                    onChange={(e) => setDailyLimitText(e.target.value)}
+                    disabled={isSending || !dailyLimitEnabled}
+                    className="h-8 text-sm"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    {dailyLimitEnabled
+                      ? `Stops safely at ${parsedDailyLimit}/day`
+                      : "Daily cap disabled"}
+                  </p>
+                </div>
+              </div>
+
+              {dailyLimitReached && recipients.length > 0 && (
+                <div className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <span>
+                    Daily WhatsApp broadcast limit reached ({sentToday}/
+                    {parsedDailyLimit} sent today). Raise the daily limit above
+                    or try again tomorrow.
+                  </span>
+                </div>
+              )}
+
+              {!dailyLimitReached &&
+                dailyLimitEnabled &&
+                remainingToday !== null &&
+                recipients.length > remainingToday && (
+                  <div className="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="size-3.5 shrink-0" />
+                    <span>
+                      {recipients.length} contacts match, but only{" "}
+                      {remainingToday} message
+                      {remainingToday === 1 ? "" : "s"} remain in today&apos;s
+                      daily quota. Only the first {plannedRecipients.length} will
+                      be sent now.
+                    </span>
+                  </div>
+                )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
               <div className="text-xs text-muted-foreground">
                 {isSending
-                  ? `Sending ${sendingProgress.current} / ${sendingProgress.total}...`
-                  : "Messages are sent sequentially with 250ms spacing."}
+                  ? sendingProgress.waitingSeconds
+                    ? `Sent ${sendingProgress.current} / ${sendingProgress.total} · Waiting ~${sendingProgress.waitingSeconds}s before next send...`
+                    : `Sending ${sendingProgress.current} / ${sendingProgress.total}...`
+                  : `Pacing: ${formatDelayRangeLabel(parsedIntervalSeconds, randomJitter)} · Est. ${formatEstimatedDuration(plannedRecipients.length, parsedIntervalSeconds)}`}
               </div>
-              <Button
-                type="submit"
-                disabled={
-                  isSending ||
-                  !activeChannel ||
-                  !campaignName.trim() ||
-                  !messageTemplate.trim() ||
-                  recipients.length === 0
-                }
-                className="cursor-pointer gap-1.5"
-              >
-                <Send className="size-3.5" />
-                <span>
-                  {isSending
-                    ? `Sending ${sendingProgress.current} / ${sendingProgress.total}...`
-                    : `Send to ${recipients.length} Contact${recipients.length === 1 ? "" : "s"}`}
-                </span>
-              </Button>
+              <div className="flex items-center gap-2">
+                {isSending && (
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    onClick={handleStopBroadcast}
+                    className="cursor-pointer gap-1.5"
+                  >
+                    <Square className="size-3.5 fill-current" />
+                    <span>Stop</span>
+                  </Button>
+                )}
+                <Button
+                  type="submit"
+                  disabled={
+                    isSending ||
+                    !activeChannel ||
+                    !campaignName.trim() ||
+                    !messageTemplate.trim() ||
+                    recipients.length === 0 ||
+                    dailyLimitReached ||
+                    plannedRecipients.length === 0
+                  }
+                  className="cursor-pointer gap-1.5"
+                >
+                  <Send className="size-3.5" />
+                  <span>
+                    {isSending
+                      ? `Sending ${sendingProgress.current} / ${sendingProgress.total}...`
+                      : plannedRecipients.length < recipients.length
+                        ? `Send to ${plannedRecipients.length} of ${recipients.length} (Daily Cap)`
+                        : `Send to ${plannedRecipients.length} Contact${plannedRecipients.length === 1 ? "" : "s"}`}
+                  </span>
+                </Button>
+              </div>
             </div>
           </form>
         </CardContent>
@@ -612,11 +1040,19 @@ export default function BroadcastsTab({
                           <CheckCircle2 className="size-3 text-emerald-600 dark:text-emerald-400" />
                         ) : b.status === "failed" ? (
                           <XCircle className="size-3" />
+                        ) : b.status === "stopped" ? (
+                          <Square className="size-3 text-amber-500" />
                         ) : (
                           <Clock className="size-3" />
                         )}
                         <span>{b.status}</span>
                       </Badge>
+                      {b.intervalSeconds !== undefined && (
+                        <Badge variant="outline" className="text-[10px]">
+                          {b.intervalSeconds}s{" "}
+                          {b.randomJitter ? "±25% jitter" : "fixed"}
+                        </Badge>
+                      )}
                       {b.targetStageId && (
                         <Badge variant="outline" className="text-[10px]">
                           Stage: {b.targetStageId}

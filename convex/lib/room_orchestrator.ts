@@ -55,6 +55,7 @@ export async function dispatchRuns(
     canPushToCenterPane: canPushParam,
     buildTargetTab: buildTabParam,
     hasPresentationBoard: hasBoardParam,
+    canAct: canActParam,
   }: {
     room: Doc<"rooms">;
     parent: Doc<"roomMessages">;
@@ -68,11 +69,13 @@ export async function dispatchRuns(
     canPushToCenterPane?: boolean;
     buildTargetTab?: string;
     hasPresentationBoard?: boolean;
+    canAct?: boolean;
   },
 ): Promise<void> {
   const canPushToCenterPane = canPushParam ?? parent.canPushToCenterPane;
   const buildTargetTab = buildTabParam ?? parent.buildTargetTab;
   const hasPresentationBoard = hasBoardParam ?? parent.hasPresentationBoard;
+  const canAct = canActParam ?? parent.canAct;
   const selfId = parent.sender.type === "agent" ? parent.sender.agentId : null;
   const targets = [...new Set(targetAgentIds)].filter(
     (id) => id !== selfId && room.participantAgentIds.includes(id),
@@ -140,7 +143,7 @@ export async function dispatchRuns(
     .map((m) => ({ text: m.text, kind: m.kind }));
   const hasNonCanvasScreen = Boolean(pageContext && !activeCanvasItemId);
   let instructionAgentId: Id<"agents"> | undefined;
-  const instrMatch = pageContext?.url?.match(/\/agents\/([^/?#]+)\/instructions(?:[?#]|$)/);
+  const instrMatch = pageContext?.url?.match(/\/agents\/([^/?#]+)(?:\/([^/?#]+))?(?:[?#]|$)/);
   if (instrMatch?.[1]) {
     const candidateId = instrMatch[1] as Id<"agents">;
     const targetAgent = await ctx.db.get("agents", candidateId).catch(() => null);
@@ -262,6 +265,12 @@ export async function dispatchRuns(
           : canPushToCenterPane === false || hasPresentationBoard === false
             ? "## Active Middle Pane Status\nThere is currently NO Presentation Board, Document, or editable text-block open in the center pane on this tab. Present any suggestions, drafts, or recommended edits cleanly right inside your chat reply in Markdown. NEVER say you placed, filled in, updated, or pushed anything on a Presentation Board or canvas."
             : "";
+    const actModeNote =
+      room.roomKind !== "lounge"
+        ? canAct === false
+          ? "## Act & Follow-Me Mode: PAUSED\nThe user toggled Act OFF for advisory-only chat. Do NOT claim you switched their screen, edited controls, or updated boards. You may still read/inspect CRM data or stage optional navigation/approval cards."
+          : "## Act & Follow-Me Mode: ON\nFollow-Me and live Center-Pane Actions are enabled. Use `navigate_workspace` to guide the user between main workspace pages when helpful, `propose_agent` / `propose_sop` / `propose_rule` / `propose_agent_skill` / `propose_agent_update` for 1-click creation cards, and `remember_user_preference` to save personal style notes."
+        : "";
     const systemPrompt = [
       buildSystemPrompt({
         agentName: agent.name,
@@ -282,6 +291,7 @@ export async function dispatchRuns(
       ...(appSkillsBlock ? [appSkillsBlock] : []),
       ...(pageBlock ? [pageBlock] : []),
       ...(noBlockFallbackNote ? [noBlockFallbackNote] : []),
+      ...(actModeNote ? [actModeNote] : []),
     ].join("\n\n");
     const messageId = await ctx.db.insert("roomMessages", {
       roomId: room._id,
@@ -294,6 +304,7 @@ export async function dispatchRuns(
       ...(canPushToCenterPane !== undefined ? { canPushToCenterPane } : {}),
       ...(buildTargetTab ? { buildTargetTab } : {}),
       ...(hasPresentationBoard !== undefined ? { hasPresentationBoard } : {}),
+      ...(canAct !== undefined ? { canAct } : {}),
       trace: {
         model: MODEL_IDS[effective.model],
         systemPrompt,

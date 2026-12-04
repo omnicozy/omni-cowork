@@ -28,6 +28,7 @@ export const crmIntakeStatus = v.union(
 
 export const crmRotatorOperatorValidator = v.object({
   id: v.optional(v.string()),
+  userId: v.optional(v.id("users")),
   name: v.string(),
   phone: v.string(),
   active: v.optional(v.boolean()),
@@ -133,6 +134,47 @@ export const crmBroadcastStatus = v.union(
   v.literal("draft"),
   v.literal("sending"),
   v.literal("completed"),
+  v.literal("stopped"),
+  v.literal("failed"),
+);
+
+export const crmAutomationTriggerType = v.union(
+  v.literal("schedule"),
+  v.literal("new_lead"),
+  v.literal("inbound_message"),
+  v.literal("no_reply_hours"),
+  v.literal("stage_changed"),
+);
+
+export const crmAutomationFrequency = v.union(
+  v.literal("hourly"),
+  v.literal("daily"),
+  v.literal("weekly"),
+  v.literal("custom_hours"),
+);
+
+export const crmAutomationConversationMode = v.union(
+  v.literal("new"),
+  v.literal("same"),
+);
+
+export const crmAutomationSafetyMode = v.union(
+  v.literal("approval"),
+  v.literal("auto"),
+);
+
+export const crmAutomationRunStatus = v.union(
+  v.literal("running"),
+  v.literal("completed"),
+  v.literal("waiting_approval"),
+  v.literal("failed"),
+);
+
+export const crmAutomationApprovalStatus = v.union(
+  v.literal("pending"),
+  v.literal("approved"),
+  v.literal("dismissed"),
+  v.literal("executed"),
   v.literal("failed"),
 );
 
@@ -159,6 +201,8 @@ export const crmTables = {
     tags: v.array(v.string()),
     notes: v.optional(v.string()),
     assignedTo: v.optional(v.id("users")),
+    assignedOperatorName: v.optional(v.string()),
+    assignedOperatorPhone: v.optional(v.string()),
     source: crmContactSource,
     isDemo: v.optional(v.boolean()),
     lastContactedAt: v.optional(v.string()),
@@ -177,6 +221,8 @@ export const crmTables = {
     mode: crmConversationMode,
     status: crmConversationStatus,
     assignedTo: v.optional(v.id("users")),
+    assignedOperatorName: v.optional(v.string()),
+    assignedOperatorPhone: v.optional(v.string()),
     unreadCount: v.number(),
     lastMessageAt: v.string(),
     lastMessagePreview: v.optional(v.string()),
@@ -230,6 +276,12 @@ export const crmTables = {
     deviceAlertWaitSeconds: v.optional(v.number()),
     deviceAlertCooldownMinutes: v.optional(v.number()),
     lastDeviceAlertAt: v.optional(v.string()),
+    broadcastIntervalSeconds: v.optional(v.number()),
+    broadcastJitterEnabled: v.optional(v.boolean()),
+    broadcastDailyLimitEnabled: v.optional(v.boolean()),
+    broadcastDailyLimit: v.optional(v.number()),
+    broadcastDailySentCount: v.optional(v.number()),
+    broadcastSentDay: v.optional(v.string()),
     updatedAt: v.string(),
   }).index("by_workspace", ["workspaceId"]),
 
@@ -262,6 +314,8 @@ export const crmTables = {
     sentCount: v.number(),
     failedCount: v.number(),
     status: crmBroadcastStatus,
+    intervalSeconds: v.optional(v.number()),
+    randomJitter: v.optional(v.boolean()),
     createdBy: v.id("users"),
     isDemo: v.optional(v.boolean()),
     createdAt: v.string(),
@@ -275,6 +329,8 @@ export const crmTables = {
     slug: v.string(),
     mode: crmRotatorMode,
     status: crmIntakeStatus,
+    companyChannelId: v.optional(v.id("whatsappChannels")),
+    companyPhone: v.optional(v.string()),
     operators: v.array(crmRotatorOperatorValidator),
     messageTemplate: v.optional(v.string()),
     nextOperatorIndex: v.number(),
@@ -286,6 +342,20 @@ export const crmTables = {
   })
     .index("by_workspace", ["workspaceId"])
     .index("by_slug", ["slug"]),
+
+  crmRotatorClicks: defineTable({
+    workspaceId: v.id("workspaces"),
+    rotatorId: v.id("crmRotatorLinks"),
+    operatorId: v.optional(v.string()),
+    operatorName: v.string(),
+    operatorPhone: v.string(),
+    operatorUserId: v.optional(v.id("users")),
+    utmSource: v.optional(v.string()),
+    utmMedium: v.optional(v.string()),
+    utmCampaign: v.optional(v.string()),
+    matchedContactId: v.optional(v.id("crmContacts")),
+    createdAt: v.string(),
+  }).index("by_workspace_and_created", ["workspaceId", "createdAt"]),
 
   crmLeadForms: defineTable({
     workspaceId: v.id("workspaces"),
@@ -313,4 +383,101 @@ export const crmTables = {
   })
     .index("by_workspace", ["workspaceId"])
     .index("by_slug", ["slug"]),
+
+  crmAutomations: defineTable({
+    workspaceId: v.id("workspaces"),
+    name: v.string(),
+    enabled: v.boolean(),
+    agentId: v.optional(v.id("agents")),
+    conversationMode: crmAutomationConversationMode,
+    safetyMode: crmAutomationSafetyMode,
+    triggerType: crmAutomationTriggerType,
+    scheduleFrequency: v.optional(crmAutomationFrequency),
+    scheduleTime: v.optional(v.string()),
+    scheduleWeekday: v.optional(v.number()),
+    scheduleEveryHours: v.optional(v.number()),
+    timezoneOffsetMinutes: v.optional(v.number()),
+    noReplyHours: v.optional(v.number()),
+    targetStageId: v.optional(v.string()),
+    instructions: v.string(),
+    postToRightChat: v.boolean(),
+    sendTeamDigest: v.boolean(),
+    teamPhones: v.optional(v.array(v.string())),
+    lastRunAt: v.optional(v.string()),
+    lastRunStatus: v.optional(crmAutomationRunStatus),
+    lastRunSummary: v.optional(v.string()),
+    nextRunAt: v.optional(v.string()),
+    runCount: v.number(),
+    createdBy: v.optional(v.id("users")),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index("by_workspace", ["workspaceId"])
+    .index("by_enabled", ["enabled"]),
+
+  crmAutomationRuns: defineTable({
+    workspaceId: v.id("workspaces"),
+    automationId: v.id("crmAutomations"),
+    automationName: v.string(),
+    agentId: v.optional(v.id("agents")),
+    agentName: v.optional(v.string()),
+    triggerReason: v.string(),
+    status: crmAutomationRunStatus,
+    summary: v.string(),
+    actionsTaken: v.array(
+      v.object({
+        kind: v.string(),
+        label: v.string(),
+        detail: v.optional(v.string()),
+        status: v.union(
+          v.literal("done"),
+          v.literal("queued_approval"),
+          v.literal("approved"),
+          v.literal("dismissed"),
+          v.literal("failed"),
+        ),
+      }),
+    ),
+    pendingApprovals: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          actionType: v.union(
+            v.literal("send_whatsapp_reply"),
+            v.literal("move_stage"),
+            v.literal("create_broadcast"),
+          ),
+          title: v.string(),
+          summary: v.string(),
+          contactId: v.optional(v.id("crmContacts")),
+          conversationId: v.optional(v.id("crmConversations")),
+          stageId: v.optional(v.string()),
+          messageText: v.optional(v.string()),
+          broadcastName: v.optional(v.string()),
+          status: crmAutomationApprovalStatus,
+          resolvedAt: v.optional(v.string()),
+          error: v.optional(v.string()),
+        }),
+      ),
+    ),
+    contextNotes: v.optional(v.string()),
+    createdAt: v.string(),
+    completedAt: v.optional(v.string()),
+  })
+    .index("by_workspace", ["workspaceId"])
+    .index("by_automation", ["automationId"]),
+
+  crmWhatsappOutbox: defineTable({
+    workspaceId: v.id("workspaces"),
+    channelId: v.optional(v.id("whatsappChannels")),
+    phone: v.string(),
+    text: v.string(),
+    kind: v.union(v.literal("team_digest"), v.literal("automation_reply")),
+    status: v.union(v.literal("pending"), v.literal("sent"), v.literal("failed")),
+    error: v.optional(v.string()),
+    createdAt: v.string(),
+    sentAt: v.optional(v.string()),
+  })
+    .index("by_status", ["status"])
+    .index("by_workspace", ["workspaceId"]),
 };

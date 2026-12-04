@@ -6,10 +6,12 @@ import {
   BellRing,
   Bot,
   Kanban,
+  Megaphone,
   Plus,
   Save,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
@@ -119,6 +121,11 @@ export default function SettingsTab({
   const [deviceAlertWaitSeconds, setDeviceAlertWaitSeconds] = useState("300");
   const [deviceAlertCooldownMinutes, setDeviceAlertCooldownMinutes] =
     useState("60");
+  const [broadcastIntervalSeconds, setBroadcastIntervalSeconds] = useState("8");
+  const [broadcastJitterEnabled, setBroadcastJitterEnabled] = useState(true);
+  const [broadcastDailyLimitEnabled, setBroadcastDailyLimitEnabled] =
+    useState(true);
+  const [broadcastDailyLimit, setBroadcastDailyLimit] = useState("50");
   const [settingsSyncedKey, setSettingsSyncedKey] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
 
@@ -136,6 +143,11 @@ export default function SettingsTab({
       settings.deviceAlertNumbers.join(","),
       settings.deviceAlertWaitSeconds,
       settings.deviceAlertCooldownMinutes,
+      settings.broadcastIntervalSeconds,
+      settings.broadcastJitterEnabled,
+      settings.broadcastDailyLimitEnabled,
+      settings.broadcastDailyLimit,
+      settings.broadcastDailySentCount,
     ].join(":");
     if (key !== settingsSyncedKey) {
       setSettingsSyncedKey(key);
@@ -148,6 +160,10 @@ export default function SettingsTab({
       setDeviceAlertCooldownMinutes(
         String(settings.deviceAlertCooldownMinutes),
       );
+      setBroadcastIntervalSeconds(String(settings.broadcastIntervalSeconds));
+      setBroadcastJitterEnabled(settings.broadcastJitterEnabled);
+      setBroadcastDailyLimitEnabled(settings.broadcastDailyLimitEnabled);
+      setBroadcastDailyLimit(String(settings.broadcastDailyLimit));
     }
   }
 
@@ -254,6 +270,14 @@ export default function SettingsTab({
         .split(",")
         .map((n) => n.trim())
         .filter(Boolean);
+      const intervalSeconds = Math.min(
+        300,
+        Math.max(1, Math.round(Number(broadcastIntervalSeconds) || 8)),
+      );
+      const dailyLimit = Math.min(
+        5000,
+        Math.max(1, Math.round(Number(broadcastDailyLimit) || 50)),
+      );
 
       await updateSettings({
         workspaceId,
@@ -264,6 +288,10 @@ export default function SettingsTab({
         deviceAlertNumbers: alertNumbers,
         deviceAlertWaitSeconds: waitSeconds,
         deviceAlertCooldownMinutes: cooldownMinutes,
+        broadcastIntervalSeconds: intervalSeconds,
+        broadcastJitterEnabled,
+        broadcastDailyLimitEnabled,
+        broadcastDailyLimit: dailyLimit,
       });
       toast.success("CRM settings saved");
     } catch (error) {
@@ -735,6 +763,131 @@ export default function SettingsTab({
             >
               <Save className="size-3.5" />
               <span>{savingSettings ? "Saving..." : "Save Alert Settings"}</span>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Broadcast Anti-Ban Guardrails */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <ShieldCheck className="size-4 text-emerald-500" />
+                <span>Broadcast Anti-Ban Guardrails</span>
+              </CardTitle>
+              <CardDescription>
+                Control default message spacing with natural random jitter and
+                enforce a daily WhatsApp broadcast cap.
+              </CardDescription>
+            </div>
+            {settings && (
+              <Badge variant="outline" className="gap-1.5 text-xs">
+                <Megaphone className="size-3" />
+                <span>
+                  {settings.broadcastDailyLimitEnabled
+                    ? `${settings.broadcastDailySentCount} / ${settings.broadcastDailyLimit} sent today`
+                    : `${settings.broadcastDailySentCount} sent today (No cap)`}
+                </span>
+              </Badge>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-broadcast-interval">
+                Default Send Interval (seconds)
+              </Label>
+              <Input
+                id="settings-broadcast-interval"
+                type="number"
+                min={1}
+                max={300}
+                value={broadcastIntervalSeconds}
+                onChange={(e) => setBroadcastIntervalSeconds(e.target.value)}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {(() => {
+                  const base = Math.min(
+                    300,
+                    Math.max(1, Math.round(Number(broadcastIntervalSeconds) || 8)),
+                  );
+                  if (!broadcastJitterEnabled) {
+                    return `Fixed ${base}s delay between each broadcast message.`;
+                  }
+                  const minSec = (Math.max(500, Math.round(base * 750)) / 1000)
+                    .toFixed(1)
+                    .replace(/\.0$/, "");
+                  const maxSec = (Math.round(base * 1250) / 1000)
+                    .toFixed(1)
+                    .replace(/\.0$/, "");
+                  return `Slightly randomized (${minSec}s–${maxSec}s) between sends.`;
+                })()}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 rounded-lg border p-3.5">
+              <div className="space-y-0.5">
+                <Label className="text-sm">Random Jitter (±25%)</Label>
+                <p className="text-xs text-muted-foreground">
+                  Vary spacing slightly so WhatsApp deliveries look human.
+                </p>
+              </div>
+              <Switch
+                checked={broadcastJitterEnabled}
+                onCheckedChange={setBroadcastJitterEnabled}
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-4 rounded-lg border p-3.5">
+              <div className="space-y-0.5">
+                <Label className="text-sm">Daily Broadcast Limit</Label>
+                <p className="text-xs text-muted-foreground">
+                  Cap total outbound WhatsApp broadcast messages per day.
+                </p>
+              </div>
+              <Switch
+                checked={broadcastDailyLimitEnabled}
+                onCheckedChange={setBroadcastDailyLimitEnabled}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-broadcast-daily-limit">
+                Maximum Messages Per Day
+              </Label>
+              <Input
+                id="settings-broadcast-daily-limit"
+                type="number"
+                min={1}
+                max={5000}
+                disabled={!broadcastDailyLimitEnabled}
+                value={broadcastDailyLimit}
+                onChange={(e) => setBroadcastDailyLimit(e.target.value)}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {broadcastDailyLimitEnabled && settings
+                  ? `Used today: ${settings.broadcastDailySentCount} · Remaining: ${Math.max(0, Math.min(5000, Math.max(1, Math.round(Number(broadcastDailyLimit) || 50))) - settings.broadcastDailySentCount)}`
+                  : "Enable the daily broadcast limit to cap volume."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex justify-end border-t pt-3">
+            <Button
+              type="button"
+              disabled={savingSettings}
+              onClick={() => void handleSaveSettings()}
+              className="cursor-pointer gap-1.5"
+            >
+              <Save className="size-3.5" />
+              <span>
+                {savingSettings ? "Saving..." : "Save Broadcast Guardrails"}
+              </span>
             </Button>
           </div>
         </CardContent>

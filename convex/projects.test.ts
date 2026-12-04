@@ -187,6 +187,7 @@ describe("project isolation, docs, memory, and lifecycle", () => {
       "fetch",
       vi.fn(async () => new Response("data: [DONE]\n\n", { status: 200 })),
     );
+    const starterThreads = await owner.query(api.projects.listThreads, { roomId: projectA });
     const thread1 = await owner.mutation(api.projects.createThread, { roomId: projectA });
     const thread2 = await owner.mutation(api.projects.createThread, {
       roomId: projectA,
@@ -231,7 +232,13 @@ describe("project isolation, docs, memory, and lifecycle", () => {
 
     await owner.mutation(api.projects.deleteThread, { threadId: thread2 });
     const threads = await owner.query(api.projects.listThreads, { roomId: projectA });
-    expect(threads.map((t) => t._id)).toEqual([thread1]);
+    expect(threads.map((t) => t._id)).toEqual([thread1, ...starterThreads.map((t) => t._id)]);
+    for (const starter of starterThreads) {
+      await owner.mutation(api.projects.deleteThread, { threadId: starter._id });
+    }
+    expect((await owner.query(api.projects.listThreads, { roomId: projectA })).map((t) => t._id)).toEqual([
+      thread1,
+    ]);
   });
 
   it("tags project memories by kind and retires outdated conflicting facts", async () => {

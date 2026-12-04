@@ -5,7 +5,7 @@ import { ensureChiefOfStaffForWorkspace } from "./agents";
 import { cleanConfig, DEFAULT_CONFIG } from "./lib/agent_config";
 import { requireAdminRole, requireMember } from "./lib/auth";
 import { assertWithinLimit } from "./lib/billing";
-import { isSystemAgent } from "./lib/chief_of_staff";
+import { isChiefOfStaff, isSystemAgent } from "./lib/chief_of_staff";
 import {
   buildAdminGreeting,
   buildMemberGreeting,
@@ -177,8 +177,29 @@ export const startInMeetingRoom = mutation({
       const greeting = isAdmin
         ? buildAdminGreeting(companyName, cosAgent?.name)
         : buildMemberGreeting(companyName, cosAgent?.name);
+      const activeThreads = await ctx.db
+        .query("projectThreads")
+        .withIndex("by_room_and_last_message", (q) => q.eq("roomId", meetingRoom._id))
+        .order("desc")
+        .take(20);
+      const existingNewChat = activeThreads.find(
+        (t) => t.status === "active" && t.title === "New chat",
+      );
+      const onboardingThreadId =
+        existingNewChat?._id ??
+        (await ctx.db.insert("projectThreads", {
+          roomId: meetingRoom._id,
+          workspaceId: args.workspaceId,
+          title: "New chat",
+          titleSource: "default",
+          status: "active",
+          pinned: false,
+          createdBy: user._id,
+          lastMessageAt: nowIso,
+        }));
       await ctx.db.insert("roomMessages", {
         roomId: meetingRoom._id,
+        threadId: onboardingThreadId,
         sender: { type: "agent", agentId: cosAgentId },
         content: greeting,
         mentionedAgentIds: [],
@@ -455,16 +476,78 @@ export const navigateForTour = internalMutation({
     const tourNavSeq = Date.now();
 
     if (args.startTour) {
+      const introText =
+        args.tourIntro?.trim() ||
+        "Welcome to **Company Brain**! Every doc and overview you save here becomes shared knowledge for all your AI teammates. Say **Next** whenever you're ready to see **Playbooks & Rules**!";
       await ctx.db.insert("assistantMessages", {
         workspaceId: args.workspaceId,
         userId: args.userId,
         role: "assistant",
         status: "done",
         pageContext: route,
-        content:
-          args.tourIntro?.trim() ||
-          "Welcome to **Company Brain**! Every doc and overview you save here becomes shared knowledge for all your AI teammates. Say **Next** whenever you're ready to see **Playbooks & Rules**!",
+        content: introText,
       });
+
+      // Mirror the tour intro into the unified Workspace Office multi-agent room so the user sees it immediately.
+      const rooms = await ctx.db
+        .query("rooms")
+        .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
+        .collect();
+      let officeRoom = rooms.find(
+        (r) => r.roomKind === "app" && r.appSlug === "workspace-office",
+      );
+      const agents = await ctx.db
+        .query("agents")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .collect();
+      const cos = agents.find((a) => isChiefOfStaff(a)) ?? agents[0];
+      const nowIso = new Date().toISOString();
+      if (!officeRoom) {
+        const officeRoomId = await ctx.db.insert("rooms", {
+          workspaceId: args.workspaceId,
+          roomKind: "app",
+          appSlug: "workspace-office",
+          name: "Workspace Office",
+          ownerType: "internal",
+          facilitatorMode: false,
+          participantAgentIds: cos ? [cos._id] : [],
+          participantUserIds: [args.userId],
+          createdBy: args.userId,
+          lastMessageAt: nowIso,
+        });
+        officeRoom = await ctx.db.get("rooms", officeRoomId) ?? undefined;
+      }
+      if (officeRoom && cos) {
+        const officeThreads = await ctx.db
+          .query("projectThreads")
+          .withIndex("by_room_and_last_message", (q) => q.eq("roomId", officeRoom._id))
+          .order("desc")
+          .take(20);
+        const existingNewChat = officeThreads.find(
+          (t) => t.status === "active" && t.title === "New chat",
+        );
+        const tourThreadId =
+          existingNewChat?._id ??
+          (await ctx.db.insert("projectThreads", {
+            roomId: officeRoom._id,
+            workspaceId: args.workspaceId,
+            title: "Guided Tour",
+            titleSource: "default",
+            status: "active",
+            pinned: false,
+            createdBy: args.userId,
+            lastMessageAt: nowIso,
+          }));
+        await ctx.db.insert("roomMessages", {
+          roomId: officeRoom._id,
+          threadId: tourThreadId,
+          sender: { type: "agent", agentId: cos._id },
+          content: introText,
+          mentionedAgentIds: [],
+          status: "done",
+          depth: 1,
+        });
+      }
     }
 
     await upsertProgress(ctx, args.workspaceId, args.userId, {

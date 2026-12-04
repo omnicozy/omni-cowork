@@ -1,5 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { requireEditorRole, requireMember } from "./lib/auth";
 import { assertNotSuspended } from "./lib/billing";
@@ -137,7 +138,7 @@ function applyRotatorTemplate(
   template: string | undefined,
   vars: {
     oname: string;
-    onumber: string;
+    companyNumber: string;
     utmSource: string;
     utmMedium: string;
     utmCampaign: string;
@@ -146,7 +147,8 @@ function applyRotatorTemplate(
   if (!template || !template.trim()) return undefined;
   return template
     .replace(/\[oname\]/gi, vars.oname)
-    .replace(/\[onumber\]/gi, vars.onumber)
+    .replace(/\[company_number\]/gi, vars.companyNumber)
+    .replace(/\[onumber\]/gi, vars.companyNumber)
     .replace(/\[utm_source\]/gi, vars.utmSource)
     .replace(/\[utm_medium\]/gi, vars.utmMedium)
     .replace(/\[utm_campaign\]/gi, vars.utmCampaign)
@@ -179,6 +181,8 @@ export const upsertRotatorLink = mutation({
     slug: v.string(),
     mode: crmRotatorMode,
     status: crmIntakeStatus,
+    companyChannelId: v.optional(v.id("whatsappChannels")),
+    companyPhone: v.optional(v.string()),
     operators: v.array(crmRotatorOperatorValidator),
     messageTemplate: v.optional(v.string()),
   },
@@ -194,6 +198,18 @@ export const upsertRotatorLink = mutation({
       1000,
     );
 
+    if (args.companyChannelId) {
+      assertSameWorkspace(
+        await ctx.db.get("whatsappChannels", args.companyChannelId),
+        args.workspaceId,
+        "WhatsApp channel",
+      );
+    }
+    const companyPhone =
+      args.companyPhone !== undefined && args.companyPhone.trim().length > 0
+        ? normalizePhone(args.companyPhone, "Company WhatsApp number")
+        : undefined;
+
     if (args.operators.length === 0) {
       throw new ConvexError({
         code: "BAD_REQUEST",
@@ -207,16 +223,38 @@ export const upsertRotatorLink = mutation({
       });
     }
 
-    const operators = args.operators.map((op, index) => ({
-      id: cleanOptionalText(op.id, "Operator ID", 60) ?? `op_${index + 1}`,
-      name: cleanText(op.name, `Operator ${index + 1} name`, {
-        min: 1,
-        max: 80,
+    const operators = await Promise.all(
+      args.operators.map(async (op, index) => {
+        if (op.userId) {
+          const membership = await ctx.db
+            .query("workspaceMembers")
+            .withIndex("by_workspace_and_user", (q) =>
+              q.eq("workspaceId", args.workspaceId).eq("userId", op.userId!),
+            )
+            .unique();
+          if (!membership) {
+            throw new ConvexError({
+              code: "FORBIDDEN",
+              message: `Operator ${index + 1} does not belong to this workspace`,
+            });
+          }
+        }
+        return {
+          id: cleanOptionalText(op.id, "Operator ID", 60) ?? `op_${index + 1}`,
+          ...(op.userId ? { userId: op.userId } : {}),
+          name: cleanText(op.name, `Operator ${index + 1} name`, {
+            min: 1,
+            max: 80,
+          }),
+          phone: normalizePhone(
+            op.phone,
+            `Operator ${index + 1} notification phone`,
+          ),
+          active: op.active ?? true,
+          weight: op.weight,
+        };
       }),
-      phone: normalizePhone(op.phone, `Operator ${index + 1} phone`),
-      active: op.active ?? true,
-      weight: op.weight,
-    }));
+    );
 
     const existingWithSlug = await ctx.db
       .query("crmRotatorLinks")
@@ -242,6 +280,8 @@ export const upsertRotatorLink = mutation({
         slug,
         mode: args.mode,
         status: args.status,
+        companyChannelId: args.companyChannelId,
+        companyPhone,
         operators,
         messageTemplate,
         updatedAt: nowIso,
@@ -255,6 +295,8 @@ export const upsertRotatorLink = mutation({
       slug,
       mode: args.mode,
       status: args.status,
+      companyChannelId: args.companyChannelId,
+      companyPhone,
       operators,
       messageTemplate,
       nextOperatorIndex: 0,
@@ -672,12 +714,65 @@ export const resolveRotatorClick = mutation({
       });
     }
 
+    // Resolve the single Company / Sales WhatsApp destination number.
+    // Operators' personal phones are reserved strictly for lead notifications.
+    let destinationPhone = rotator.companyPhone;
+    if (rotator.companyChannelId) {
+      const selectedChannel = await ctx.db.get("whatsappChannels", rotator.companyChannelId);
+      const channelDigits = selectedChannel?.phoneNumber?.replace(/\D/g, "") ?? "";
+      if (channelDigits.length >= 6) {
+        destinationPhone = channelDigits;
+      }
+    }
+    if (!destinationPhone) {
+      const channels = await ctx.db
+        .query("whatsappChannels")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", rotator.workspaceId))
+        .take(50);
+      const workspacePrimary =
+        channels.find(
+          (c) =>
+            (c.scope === "workspace" || !c.agentId) &&
+            c.status === "connected" &&
+            (c.phoneNumber?.replace(/\D/g, "").length ?? 0) >= 6,
+        ) ??
+        channels.find(
+          (c) =>
+            (c.scope === "workspace" || !c.agentId) &&
+            (c.phoneNumber?.replace(/\D/g, "").length ?? 0) >= 6,
+        ) ??
+        channels.find((c) => (c.phoneNumber?.replace(/\D/g, "").length ?? 0) >= 6);
+      const fallbackDigits = workspacePrimary?.phoneNumber?.replace(/\D/g, "") ?? "";
+      if (fallbackDigits.length >= 6) {
+        destinationPhone = fallbackDigits;
+      }
+    }
+    if (!destinationPhone || destinationPhone.replace(/\D/g, "").length < 6) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message:
+          "No Company WhatsApp number is configured for this rotator link yet.",
+      });
+    }
+
+    // Respect operator weight (1..20) in round_robin and random rotation pools.
+    const weightedPool: typeof activeOperators = [];
+    for (const op of activeOperators) {
+      const copies =
+        rotator.mode === "sequential"
+          ? 1
+          : Math.min(20, Math.max(1, Math.round(op.weight ?? 1)));
+      for (let i = 0; i < copies; i += 1) {
+        weightedPool.push(op);
+      }
+    }
+
     const selectedIndex =
       rotator.mode === "random"
-        ? Math.floor(Math.random() * activeOperators.length)
-        : rotator.nextOperatorIndex % activeOperators.length;
+        ? Math.floor(Math.random() * weightedPool.length)
+        : rotator.nextOperatorIndex % weightedPool.length;
 
-    const operator = activeOperators[selectedIndex]!;
+    const operator = weightedPool[selectedIndex]!;
     const utmSource =
       cleanOptionalText(args.utmSource, "utmSource", 120) ?? "";
     const utmMedium =
@@ -687,13 +782,25 @@ export const resolveRotatorClick = mutation({
 
     const messageText = applyRotatorTemplate(rotator.messageTemplate, {
       oname: operator.name,
-      onumber: operator.phone,
+      companyNumber: destinationPhone,
       utmSource,
       utmMedium,
       utmCampaign,
     });
 
     const nowIso = new Date().toISOString();
+    await ctx.db.insert("crmRotatorClicks", {
+      workspaceId: rotator.workspaceId,
+      rotatorId: rotator._id,
+      ...(operator.id ? { operatorId: operator.id } : {}),
+      operatorName: operator.name,
+      operatorPhone: operator.phone,
+      ...(operator.userId ? { operatorUserId: operator.userId } : {}),
+      ...(utmSource ? { utmSource } : {}),
+      ...(utmMedium ? { utmMedium } : {}),
+      ...(utmCampaign ? { utmCampaign } : {}),
+      createdAt: nowIso,
+    });
     await ctx.db.patch("crmRotatorLinks", rotator._id, {
       clicks: rotator.clicks + 1,
       nextOperatorIndex: rotator.nextOperatorIndex + 1,
@@ -701,9 +808,9 @@ export const resolveRotatorClick = mutation({
     });
 
     return {
-      waUrl: buildWaUrl(operator.phone, messageText),
+      waUrl: buildWaUrl(destinationPhone, messageText),
       operatorName: operator.name,
-      phone: operator.phone,
+      phone: destinationPhone,
     };
   },
 });
@@ -920,7 +1027,7 @@ export const submitPublicLeadForm = mutation({
         updatedAt: nowIso,
       });
     } else {
-      await ctx.db.insert("crmContacts", {
+      const newContactId = await ctx.db.insert("crmContacts", {
         workspaceId: form.workspaceId,
         name:
           mappedName || mappedEmail || mappedPhone || "Lead Form Submission",
@@ -935,6 +1042,11 @@ export const submitPublicLeadForm = mutation({
         source: "form",
         createdAt: nowIso,
         updatedAt: nowIso,
+      });
+      await ctx.scheduler.runAfter(0, internal.crm_automations.fireEventAutomations, {
+        workspaceId: form.workspaceId,
+        triggerType: "new_lead",
+        contactId: newContactId,
       });
     }
 

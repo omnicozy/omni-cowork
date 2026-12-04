@@ -81,10 +81,28 @@ export function buildMemberGreeting(companyName: string, chiefName?: string): st
 export const TOUR_PAGE_ROUTES = {
   company_brain: "/knowledge",
   playbooks_rules: "/sops?tab=rules",
+  activity_audits: "/governance",
   project_suites: "/rooms",
+  omni_growth: "/omni-growth",
   agents_roster: "",
+  team_permissions: "/members",
+  settings: "/settings",
+  billing: "/billing",
   personal_settings: "/account",
 } as const;
+
+export const TOUR_PAGE_LABELS: Record<keyof typeof TOUR_PAGE_ROUTES, string> = {
+  company_brain: "Knowledge Base",
+  playbooks_rules: "Playbooks & Rules",
+  activity_audits: "Activity & Audits",
+  project_suites: "Project Suites",
+  omni_growth: "Omni-Growth CRM",
+  agents_roster: "Agents Roster",
+  team_permissions: "Team & Permissions",
+  settings: "Connections & Defaults",
+  billing: "Billing & Plan",
+  personal_settings: "Personal Settings",
+};
 
 export type TourPageKey = keyof typeof TOUR_PAGE_ROUTES;
 
@@ -93,7 +111,7 @@ export const NAVIGATE_WORKSPACE_TOOL: ToolDefinition = {
   function: {
     name: "navigate_workspace",
     description:
-      "Jump the user's screen directly to a main workspace page and open Chief of Staff in the right-hand side panel to continue a guided app tour.",
+      "Jump the user's screen directly to a main workspace page in Follow-Me Mode (and continue a guided tour when active).",
     parameters: {
       type: "object",
       properties: {
@@ -102,8 +120,13 @@ export const NAVIGATE_WORKSPACE_TOOL: ToolDefinition = {
           enum: [
             "company_brain",
             "playbooks_rules",
+            "activity_audits",
             "project_suites",
+            "omni_growth",
             "agents_roster",
+            "team_permissions",
+            "settings",
+            "billing",
             "personal_settings",
           ],
           description: "Target main workspace page to navigate to.",

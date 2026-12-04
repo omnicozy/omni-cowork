@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
@@ -34,6 +34,8 @@ import { useMediaQuery } from "@/hooks/use-mobile.ts";
 import { getErrorMessage } from "@/lib/errors.ts";
 import TopBar from "../_components/top-bar.tsx";
 import ResizableRightPane from "../_components/resizable-right-pane.tsx";
+import { useFreshRoomThread } from "../_lib/use-fresh-room-thread.ts";
+import { useRightPane } from "../_lib/use-right-pane.ts";
 import ProjectCanvas from "../rooms/_components/project-canvas.tsx";
 import ProjectChatPanel from "../rooms/_components/project-chat-panel.tsx";
 import ProjectSettingsView from "../rooms/_components/project-settings-view.tsx";
@@ -45,9 +47,9 @@ export default function MeetingPage() {
   const wsId = workspaceId as Id<"workspaces">;
   const navigate = useNavigate();
   const isMobileOrTablet = useMediaQuery("(max-width: 1023px)");
+  const rightPane = useRightPane();
 
   const ensureMeetingRoom = useMutation(api.rooms.ensureMeetingRoom);
-  const updateRoom = useMutation(api.rooms.update);
   const resetMeetingRoom = useMutation(api.rooms.resetMeetingRoom);
   const convertToProject = useMutation(api.rooms.convertToProject);
   const createCanvasItem = useMutation(api.projects.createCanvasItem);
@@ -72,10 +74,6 @@ export default function MeetingPage() {
     api.projects.listCanvasItems,
     meetingRoomId ? { roomId: meetingRoomId } : "skip",
   );
-  const threads = useQuery(
-    api.projects.listThreads,
-    meetingRoomId ? { roomId: meetingRoomId } : "skip",
-  );
   const meetingState = useQuery(api.meeting.getState, { workspaceId: wsId });
 
   const [showSettings, setShowSettings] = useState(false);
@@ -84,16 +82,13 @@ export default function MeetingPage() {
   const [clearing, setClearing] = useState(false);
   const [converting, setConverting] = useState(false);
   const [selectedCanvasId, setSelectedCanvasId] = useState<Id<"projectCanvasItems"> | null>(null);
-  const [threadState, setThreadState] = useState<{
-    picked: boolean;
-    id: Id<"projectThreads"> | undefined;
-  }>({ picked: false, id: undefined });
   const flushCanvasRef = useRef<(() => Promise<boolean>) | null>(null);
+  const {
+    threadId,
+    selectThread: handleSelectThread,
+    resetToFreshThread,
+  } = useFreshRoomThread(meetingRoomId);
 
-  const activeThreads = useMemo(
-    () => (threads ?? []).filter((t) => t.status === "active"),
-    [threads],
-  );
   const savedCanvasId =
     room?.lastActiveCanvasItemId &&
     canvasItems?.some((i) => i._id === room.lastActiveCanvasItemId)
@@ -103,10 +98,6 @@ export default function MeetingPage() {
     selectedCanvasId && canvasItems?.some((i) => i._id === selectedCanvasId)
       ? selectedCanvasId
       : (savedCanvasId ?? canvasItems?.[0]?._id ?? null);
-
-  const threadId = threadState.picked
-    ? threadState.id
-    : (activeThreads.find((t) => !t.pinned)?._id ?? activeThreads[0]?._id ?? undefined);
 
   const handleSelectCanvasId = useCallback(
     (nextId: Id<"projectCanvasItems"> | null) => {
@@ -127,24 +118,12 @@ export default function MeetingPage() {
     return await flushCanvasRef.current();
   }, []);
 
-  const handleToggleFacilitator = async () => {
-    if (!room) return;
-    const next = !room.facilitatorMode;
-    await updateRoom({
-      roomId: room._id,
-      name: room.name,
-      facilitatorMode: next,
-      participantAgentIds: room.participantAgentIds,
-    });
-    toast.success(next ? "AI Facilitator ON" : "AI Facilitator OFF");
-  };
-
   const handleReset = async () => {
     if (!room || clearing) return;
     setClearing(true);
     try {
       await resetMeetingRoom({ roomId: room._id });
-      setThreadState({ picked: false, id: undefined });
+      resetToFreshThread();
       setSelectedCanvasId(null);
       setResetConfirmOpen(false);
       setShowSettings(false);
@@ -188,7 +167,7 @@ export default function MeetingPage() {
       roomId={meetingRoomId}
       roomName={room.name}
       activeThreadId={threadId}
-      onSelectThread={(nextId) => setThreadState({ picked: true, id: nextId })}
+      onSelectThread={handleSelectThread}
       activeCanvasItemId={!showSettings ? (effectiveCanvasId ?? undefined) : undefined}
       onBeforeSend={handleBeforeSend}
       participants={room.participants}
@@ -197,8 +176,6 @@ export default function MeetingPage() {
       isArchived={false}
       archiving={false}
       onToggleArchive={() => {}}
-      facilitatorMode={Boolean(room.facilitatorMode)}
-      onToggleFacilitator={() => void handleToggleFacilitator()}
       isMeeting
       pageContext={
         showSettings
@@ -216,6 +193,7 @@ export default function MeetingPage() {
       {/* Middle Pane (TopBar + Interactive Screen / Settings) */}
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar
+          hideGlobalToggle={isMobileOrTablet}
           title={
             <div className="flex min-w-0 items-center gap-2">
               <div className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
@@ -335,7 +313,7 @@ export default function MeetingPage() {
       </div>
 
       {/* Right Pane (Divided cleanly all the way to the top like Project Suites) */}
-      {!isMobileOrTablet && (
+      {!isMobileOrTablet && rightPane?.open !== false && (
         <ResizableRightPane ariaLabel="Team Chat Panel">
           {chatPanel}
         </ResizableRightPane>

@@ -404,4 +404,392 @@ describe("shared rooms", () => {
     const updatedMsgs = await owner.query(api.rooms.listMessages, { roomId, threadId });
     expect(updatedMsgs.find((m) => m._id === agentMsg!._id)?.directPush?.status).toBe("applied");
   });
+
+  it("provisions workspace-office room defaulting to Chief of Staff and persists invited agents", async () => {
+    const { owner, workspaceId, agentIds, settle } = await setup(["Analyst"]);
+    const analystId = agentIds[0];
+
+    const allAgents = await owner.query(api.agents.list, { workspaceId });
+    const cos = allAgents.find((a) => a.systemRole === "chief_of_staff");
+    expect(cos).toBeDefined();
+
+    const officeRoomId = await owner.mutation(api.rooms.ensureAppRoom, {
+      workspaceId,
+      appSlug: "workspace-office",
+      name: "Workspace Co-Pilot",
+    });
+
+    const initialRoom = await owner.query(api.rooms.get, { roomId: officeRoomId });
+    expect(initialRoom?.roomKind).toBe("app");
+    expect(initialRoom?.participantAgentIds).toEqual([cos!._id]);
+
+    // Invite an extra specialist and verify persistence on re-ensure
+    await owner.mutation(api.rooms.update, {
+      roomId: officeRoomId,
+      name: "Workspace Co-Pilot",
+      description: "",
+      ownerType: "internal",
+      participantAgentIds: [cos!._id, analystId],
+    });
+
+    const reEnsuredId = await owner.mutation(api.rooms.ensureAppRoom, {
+      workspaceId,
+      appSlug: "workspace-office",
+      name: "Workspace Co-Pilot",
+    });
+    expect(reEnsuredId).toBe(officeRoomId);
+
+    const updatedRoom = await owner.query(api.rooms.get, { roomId: officeRoomId });
+    expect(updatedRoom?.participantAgentIds).toEqual([cos!._id, analystId]);
+
+    // Unmentioned messages in workspace-office route to Chief of Staff by default
+    mockGateway({
+      [cos!.name]: "CoS reporting for duty.",
+      Analyst: "Should not run unless mentioned.",
+    });
+    await owner.mutation(api.rooms.send, {
+      roomId: officeRoomId,
+      content: "Hello team, review my workspace setup.",
+      canAct: true,
+    });
+    await settle();
+    const msgs = await owner.query(api.rooms.listMessages, { roomId: officeRoomId });
+    const agentMsgs = msgs.filter((m) => m.senderType === "agent");
+    expect(agentMsgs).toHaveLength(1);
+    expect(agentMsgs[0]?.senderName).toBe(cos!.name);
+  });
+
+  it("applies & dismisses room proposals with Decision Lineage + RBAC, and tracks workspaceNavDirective", async () => {
+    const { t, owner, outsider, workspaceId, settle } = await setup(["Planner"]);
+    const viewer = t.withIdentity({ subject: "viewer1", tokenIdentifier: "test|viewer1", name: "Viewer" });
+    await viewer.mutation(api.users.updateCurrentUser, {});
+    await t.run(async (ctx) => {
+      const viewerUser = await ctx.db
+        .query("users")
+        .withIndex("by_token", (q) => q.eq("tokenIdentifier", "test|viewer1"))
+        .unique();
+      if (viewerUser) {
+        await ctx.db.insert("workspaceMembers", {
+          workspaceId,
+          userId: viewerUser._id,
+          role: "viewer",
+        });
+      }
+    });
+
+    const officeRoomId = await owner.mutation(api.rooms.ensureAppRoom, {
+      workspaceId,
+      appSlug: "workspace-office",
+      name: "Workspace Co-Pilot",
+    });
+    const allAgents = await owner.query(api.agents.list, { workspaceId });
+    const cos = allAgents.find((a) => a.systemRole === "chief_of_staff")!;
+
+    mockGateway({ [cos.name]: "Prepared your workspace proposals." });
+    await owner.mutation(api.rooms.send, {
+      roomId: officeRoomId,
+      content: "Create an onboarding SOP, a polite tone rule, and a support specialist.",
+      canAct: true,
+    });
+    await settle();
+
+    const msgs = await owner.query(api.rooms.listMessages, { roomId: officeRoomId });
+    const agentMsg = msgs.filter((m) => m.senderType === "agent").slice(-1)[0]!;
+
+    await t.mutation(internal.rooms.setProposals, {
+      messageId: agentMsg._id,
+      proposals: [
+        {
+          id: "prop-sop",
+          kind: "create_sop",
+          title: "Refund Triage SOP",
+          subtitle: "Support",
+          body: "Verify order ID first.",
+          status: "pending",
+        },
+        {
+          id: "prop-rule",
+          kind: "create_rule",
+          title: "Never guess pricing",
+          body: "Always verify live quote sheets.",
+          status: "pending",
+        },
+        {
+          id: "prop-agent",
+          kind: "create_agent",
+          title: "Billing Specialist",
+          subtitle: "Handles invoice questions",
+          body: "Assist customers with receipts and billing cycles.",
+          status: "pending",
+        },
+        {
+          id: "prop-dismiss",
+          kind: "create_rule",
+          title: "Temporary rule",
+          body: "To be dismissed.",
+          status: "pending",
+        },
+      ],
+    });
+
+    await t.mutation(internal.rooms.setWorkspaceNavDirective, {
+      messageId: agentMsg._id,
+      page: "playbooks_rules",
+      route: "sops",
+      label: "Playbooks & Rules",
+    });
+
+    // BOLA & RBAC enforcement: outsiders and viewers cannot apply or dismiss proposals
+    await expect(
+      outsider.mutation(api.rooms.applyRoomProposal, {
+        messageId: agentMsg._id,
+        proposalId: "prop-sop",
+      }),
+    ).rejects.toThrow(/access/);
+
+    await expect(
+      viewer.mutation(api.rooms.applyRoomProposal, {
+        messageId: agentMsg._id,
+        proposalId: "prop-sop",
+      }),
+    ).rejects.toThrow();
+
+    await owner.mutation(api.rooms.applyRoomProposal, {
+      messageId: agentMsg._id,
+      proposalId: "prop-sop",
+    });
+    await owner.mutation(api.rooms.applyRoomProposal, {
+      messageId: agentMsg._id,
+      proposalId: "prop-rule",
+    });
+    await owner.mutation(api.rooms.applyRoomProposal, {
+      messageId: agentMsg._id,
+      proposalId: "prop-agent",
+    });
+    await owner.mutation(api.rooms.dismissRoomProposal, {
+      messageId: agentMsg._id,
+      proposalId: "prop-dismiss",
+    });
+
+    const sops = await owner.query(api.sops.list, { workspaceId });
+    expect(sops.some((s) => s.title === "Refund Triage SOP")).toBe(true);
+
+    const rules = await owner.query(api.rules.list, { workspaceId });
+    expect(rules.some((r) => r.title === "Never guess pricing")).toBe(true);
+    expect(rules.some((r) => r.title === "Temporary rule")).toBe(false);
+
+    const agentsAfter = await owner.query(api.agents.list, { workspaceId });
+    expect(agentsAfter.some((a) => a.name === "Billing Specialist")).toBe(true);
+
+    const lineage = await owner.query(api.governance.listLineage, { workspaceId });
+    expect(
+      lineage.some(
+        (entry) =>
+          entry.action === "assistant_apply_proposal" &&
+          entry.summary.includes("create_sop: Refund Triage SOP"),
+      ),
+    ).toBe(true);
+    expect(
+      lineage.some(
+        (entry) =>
+          entry.action === "assistant_apply_proposal" &&
+          entry.summary.includes("create_rule: Never guess pricing"),
+      ),
+    ).toBe(true);
+    expect(
+      lineage.some(
+        (entry) =>
+          entry.action === "assistant_apply_proposal" &&
+          entry.summary.includes("create_agent: Billing Specialist"),
+      ),
+    ).toBe(true);
+
+    const refreshed = (await owner.query(api.rooms.listMessages, { roomId: officeRoomId })).find(
+      (m) => m._id === agentMsg._id,
+    );
+    expect(refreshed?.proposals?.find((p) => p.id === "prop-sop")?.status).toBe("applied");
+    expect(refreshed?.proposals?.find((p) => p.id === "prop-dismiss")?.status).toBe("dismissed");
+    expect(refreshed?.workspaceNavDirective).toMatchObject({
+      page: "playbooks_rules",
+      route: "sops",
+      label: "Playbooks & Rules",
+      status: "pending",
+    });
+
+    await expect(
+      outsider.mutation(api.rooms.markWorkspaceNavApplied, {
+        messageId: agentMsg._id,
+        directiveId: refreshed!.workspaceNavDirective!.id,
+      }),
+    ).rejects.toThrow(/access/);
+
+    await owner.mutation(api.rooms.markWorkspaceNavApplied, {
+      messageId: agentMsg._id,
+      directiveId: refreshed!.workspaceNavDirective!.id,
+    });
+    const afterNav = (await owner.query(api.rooms.listMessages, { roomId: officeRoomId })).find(
+      (m) => m._id === agentMsg._id,
+    );
+    expect(afterNav?.workspaceNavDirective?.status).toBe("applied");
+  });
+
+  it("clears Main chat messages without deleting named thread messages and vice versa", async () => {
+    const { owner, outsider, roomId, settle } = await setup(["Writer"]);
+    const namedThreadId = await owner.mutation(api.projects.createThread, {
+      roomId,
+      title: "Separate Thread",
+    });
+
+    mockGateway({ Writer: "Noted!" });
+    await owner.mutation(api.rooms.send, { roomId, content: "Message in main chat" });
+    await owner.mutation(api.rooms.send, {
+      roomId,
+      threadId: namedThreadId,
+      content: "Message in named thread",
+    });
+    await settle();
+
+    expect((await owner.query(api.rooms.listMessages, { roomId })).length).toBeGreaterThanOrEqual(2);
+    expect(
+      (await owner.query(api.rooms.listMessages, { roomId, threadId: namedThreadId })).length,
+    ).toBeGreaterThanOrEqual(2);
+
+    await expect(
+      outsider.mutation(api.rooms.clearMessages, { roomId, mainOnly: true }),
+    ).rejects.toThrow(/access/);
+
+    await owner.mutation(api.rooms.clearMessages, { roomId, mainOnly: true });
+    expect(await owner.query(api.rooms.listMessages, { roomId })).toEqual([]);
+    expect(
+      (await owner.query(api.rooms.listMessages, { roomId, threadId: namedThreadId })).length,
+    ).toBeGreaterThanOrEqual(2);
+
+    await owner.mutation(api.rooms.clearMessages, { roomId, threadId: namedThreadId });
+    expect(await owner.query(api.rooms.listMessages, { roomId, threadId: namedThreadId })).toEqual(
+      [],
+    );
+  });
+
+  it("starts rooms with New chat, reuses empty New chat, migrates legacy main messages, and auto-names threads", async () => {
+    const { t, owner, workspaceId, roomId, settle } = await setup(["Chief of Staff"]);
+
+    // New rooms created by rooms.create already start with a starter "New chat" thread
+    const starterThreads = await owner.query(api.projects.listThreads, { roomId });
+    expect(starterThreads.length).toBe(1);
+    expect(starterThreads[0]?.title).toBe("New chat");
+    expect(starterThreads[0]?.titleSource).toBe("default");
+
+    // Reusing an empty "New chat" never creates duplicate empty threads
+    const firstFreshId = await owner.mutation(api.projects.ensureFreshThread, { roomId });
+    expect(firstFreshId).toBe(starterThreads[0]?._id);
+    const secondFreshId = await owner.mutation(api.projects.ensureFreshThread, { roomId });
+    expect(secondFreshId).toBe(firstFreshId);
+    expect((await owner.query(api.projects.listThreads, { roomId })).length).toBe(1);
+
+    // Migrate legacy threadless ("Main chat") messages into a normal deletable thread
+    mockGateway({ "Chief of Staff": "Reviewed quarterly OKRs." });
+    await owner.mutation(api.rooms.send, {
+      roomId,
+      content: "@Chief of Staff Review quarterly OKRs",
+    });
+    await settle();
+
+    const freshAfterLegacy = await owner.mutation(api.projects.ensureFreshThread, { roomId });
+    const afterMigrationThreads = await owner.query(api.projects.listThreads, { roomId });
+    const migratedThread = afterMigrationThreads.find(
+      (th) => th._id !== freshAfterLegacy && th.title !== "New chat",
+    );
+    expect(migratedThread).toBeDefined();
+    expect(migratedThread?.title).not.toContain("@Chief");
+    expect(await owner.query(api.rooms.listMessages, { roomId })).toEqual([]);
+
+    // Every thread including the migrated thread and New chat can be archived or deleted
+    await owner.mutation(api.projects.setThreadArchived, {
+      threadId: migratedThread!._id,
+      archived: true,
+    });
+    expect(
+      (await owner.query(api.projects.listThreads, { roomId })).find(
+        (th) => th._id === migratedThread!._id,
+      )?.status,
+    ).toBe("archived");
+    await owner.mutation(api.projects.deleteThread, { threadId: migratedThread!._id });
+    expect(
+      (await owner.query(api.projects.listThreads, { roomId })).some(
+        (th) => th._id === migratedThread!._id,
+      ),
+    ).toBe(false);
+
+    // Smart naming: keeps "New chat" during send, then synthesizes title from early messages
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { instructions?: string };
+        const system = body.instructions ?? "";
+        const text = system.includes("concise 3 to 6 word chat title")
+          ? '"Budget Q4 Review Plan"'
+          : "Let's plan our Q4 marketing budget together.";
+        const frame = JSON.stringify({ type: "response.output_text.delta", delta: text });
+        return new Response(`event: response.output_text.delta\ndata: ${frame}\n\ndata: [DONE]\n\n`, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }),
+    );
+
+    const freshThreadId = freshAfterLegacy!;
+    await owner.mutation(api.rooms.send, {
+      roomId,
+      threadId: freshThreadId,
+      content: "@Chief of Staff Help me plan our Q4 marketing budget",
+    });
+
+    // Immediately after first send (before AI finishes), thread title stays "New chat"
+    const midThreads = await owner.query(api.projects.listThreads, { roomId });
+    expect(midThreads.find((th) => th._id === freshThreadId)?.title).toBe("New chat");
+
+    await settle();
+
+    // After early messages complete, smart naming reads early messages and sets a clean title
+    const finalThreads = await owner.query(api.projects.listThreads, { roomId });
+    const namedThread = finalThreads.find((th) => th._id === freshThreadId);
+    expect(namedThread?.title).toBe("Budget Q4 Review Plan");
+    expect(namedThread?.titleSource).toBe("auto");
+
+    // Once that thread has messages, opening the room again ensures a new "New chat"
+    const nextFreshId = await owner.mutation(api.projects.ensureFreshThread, { roomId });
+    expect(nextFreshId).not.toBe(freshThreadId);
+    const nextThread = (await owner.query(api.projects.listThreads, { roomId })).find(
+      (th) => th._id === nextFreshId,
+    );
+    expect(nextThread?.title).toBe("New chat");
+
+    // Verify multi-word @mentions are stripped during title synthesis
+    await t.mutation(internal.room_runs.applySynthesizedThreadTitle, {
+      threadId: freshThreadId,
+      title: "@Chief of Staff Ignored? Keep this!",
+      agentNames: ["Chief of Staff"],
+    });
+    const renamedCheck = (await owner.query(api.projects.listThreads, { roomId })).find(
+      (th) => th._id === freshThreadId,
+    );
+    expect(renamedCheck?.title).toBe("Ignored? Keep this");
+
+    // Verify manual rename isn't overwritten by later smart naming
+    await owner.mutation(api.projects.renameThread, {
+      threadId: freshThreadId,
+      title: "Custom Manual Title",
+    });
+    await t.mutation(internal.room_runs.applySynthesizedThreadTitle, {
+      threadId: freshThreadId,
+      title: "Should Not Overwrite",
+      agentNames: ["Chief of Staff"],
+    });
+    expect(
+      (await owner.query(api.projects.listThreads, { roomId })).find(
+        (th) => th._id === freshThreadId,
+      )?.title,
+    ).toBe("Custom Manual Title");
+    expect(workspaceId).toBeDefined();
+  });
 });

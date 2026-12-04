@@ -10,13 +10,25 @@ import { NO_REPLY, parseMentions } from "./lib/room_prompt";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { knowledgeTools } from "./lib/knowledge_runner";
 import { buildIntegrationToolset } from "./lib/integration_tools";
+import { pickConfig } from "./lib/agent_config";
+import {
+  ASSISTANT_TOOL_DEFINITIONS,
+  ASSISTANT_TOOL_NAMES,
+  parseAssistantToolCall,
+  type ActiveAgentPromptInfo,
+} from "./lib/assistant_prompt";
+import { resolveTraits } from "./lib/personality";
 import {
   buildOnboardingSystemPrompt,
+  buildTourSystemPrompt,
   NAVIGATE_WORKSPACE_TOOL,
   parseNavigateWorkspaceArgs,
   parseOnboardingDraftArgs,
+  TOUR_PAGE_LABELS,
+  TOUR_PAGE_ROUTES,
   UPDATE_ONBOARDING_DRAFT_TOOL,
 } from "./lib/onboarding_script";
+import type { AssistantProposal } from "./schema/assistant";
 import {
   browserSessionId,
   callBrowserGateway,
@@ -28,6 +40,10 @@ import {
   parseFollowTab,
   parseProposalActionType,
 } from "./lib/crm_copilot_tools";
+import {
+  DESIGN_CRM_AUTOMATION_TOOL,
+  sanitizeDesignCrmAutomationArgs,
+} from "./lib/crm_automation_tools";
 import { sanitizeDesignCrmFormArgs } from "./lib/crm_form_calc";
 
 /** True while the text so far could still turn into the silent marker, so it is not shown yet. */
@@ -110,11 +126,45 @@ export const getRunContext = internalQuery({
       canPushToCenterPane: message.canPushToCenterPane !== false,
       buildTargetTab: message.buildTargetTab,
       hasPresentationBoard: message.hasPresentationBoard,
+      canAct: message.canAct !== false,
       activeBrowserUrl,
     };
+    const instructionAgentDoc = boardContext.instructionAgentId
+      ? await ctx.db.get("agents", boardContext.instructionAgentId)
+      : null;
+    const activeAgent:
+      | { id: Doc<"agents">["_id"]; name: string; config: ActiveAgentPromptInfo }
+      | undefined =
+      instructionAgentDoc && instructionAgentDoc.workspaceId === room?.workspaceId
+        ? (() => {
+            const cfg = pickConfig(instructionAgentDoc);
+            return {
+              id: instructionAgentDoc._id,
+              name: instructionAgentDoc.name,
+              config: {
+                activeTab: boardContext.buildTargetTab,
+                name: instructionAgentDoc.name,
+                description: cfg.description,
+                instructions: cfg.instructions,
+                skills: cfg.skills ?? [],
+                traits: resolveTraits(cfg.traits),
+                integrations: cfg.integrations ?? [],
+                guardrails: cfg.guardrails ?? [],
+                starterPrompts: cfg.starterPrompts,
+                model: cfg.model,
+                tags: cfg.tags,
+                maxRunsPerDay: cfg.maxRunsPerDay,
+                maxStepsPerRun: cfg.maxStepsPerRun,
+                useWorkspaceDefaults: cfg.useWorkspaceDefaults ?? false,
+                enabled: cfg.enabled,
+              },
+            };
+          })()
+        : undefined;
     let onboarding:
       | {
           active: boolean;
+          tourActive: boolean;
           isAdmin: boolean;
           mode: "company_admin" | "member_personal";
           userId: Doc<"users">["_id"];
@@ -122,7 +172,9 @@ export const getRunContext = internalQuery({
           promptBlock?: string;
         }
       | undefined;
-    if (actingUserId && room?.roomKind === "meeting") {
+    const isOfficeRoom =
+      room?.roomKind === "app" && room?.appSlug === "workspace-office";
+    if (actingUserId && (room?.roomKind === "meeting" || isOfficeRoom)) {
       const [onboardingProgress, membership, workspaceDoc] = await Promise.all([
         ctx.db
           .query("onboardingProgress")
@@ -138,13 +190,14 @@ export const getRunContext = internalQuery({
           .unique(),
         ctx.db.get("workspaces", room.workspaceId),
       ]);
-      if (onboardingProgress?.guidedStatus === "in_progress") {
-        const isAdmin = membership?.role === "owner" || membership?.role === "admin";
-        const mode: "company_admin" | "member_personal" = isAdmin
-          ? "company_admin"
-          : "member_personal";
+      const isAdmin = membership?.role === "owner" || membership?.role === "admin";
+      const mode: "company_admin" | "member_personal" = isAdmin
+        ? "company_admin"
+        : "member_personal";
+      if (room.roomKind === "meeting" && onboardingProgress?.guidedStatus === "in_progress") {
         onboarding = {
           active: true,
+          tourActive: false,
           isAdmin,
           mode,
           userId: actingUserId,
@@ -155,6 +208,25 @@ export const getRunContext = internalQuery({
             draft: onboardingProgress.guidedDraft as Record<string, unknown> | undefined,
           }),
         };
+      } else if (
+        isOfficeRoom &&
+        Boolean((onboardingProgress?.guidedDraft as Record<string, unknown> | undefined)?.tourActive)
+      ) {
+        const draft = onboardingProgress?.guidedDraft as Record<string, unknown> | undefined;
+        onboarding = {
+          active: false,
+          tourActive: true,
+          isAdmin,
+          mode,
+          userId: actingUserId,
+          workspaceId: room.workspaceId,
+          promptBlock: buildTourSystemPrompt({
+            companyName: workspaceDoc?.name ?? "your company",
+            isAdmin,
+            currentRoute:
+              typeof draft?.tourRoute === "string" ? draft.tourRoute : undefined,
+          }),
+        };
       }
     }
     return {
@@ -163,6 +235,7 @@ export const getRunContext = internalQuery({
       canvasImageDataUrl,
       integrationConfig,
       boardContext,
+      activeAgent,
       onboarding,
     };
   },
@@ -260,11 +333,12 @@ export const finish = internalMutation({
             .withIndex("by_room_and_thread", (q) =>
               q.eq("roomId", message.roomId).eq("threadId", message.threadId),
             )
-            .take(6);
+            .order("asc")
+            .take(10);
           const completed = threadMsgs.filter(
             (m) => m.status === "done" && (m.sender.type === "user" || m.sender.type === "agent"),
           );
-          if (completed.length >= 2 && completed.length <= 4) {
+          if (completed.length >= 2 && (thread.title === "New chat" || completed.length <= 6)) {
             await ctx.scheduler.runAfter(0, internal.room_runs.synthesizeThreadTitle, {
               threadId: thread._id,
             });
@@ -527,8 +601,16 @@ export const run = internalAction({
       messageId: args.messageId,
     });
     if (!runContext) return null;
-    const { trace, context, canvasImageDataUrl, integrationConfig, boardContext, onboarding } =
-      runContext;
+    const {
+      trace,
+      context,
+      canvasImageDataUrl,
+      integrationConfig,
+      boardContext,
+      activeAgent,
+      onboarding,
+    } = runContext;
+    const stagedProposals: AssistantProposal[] = [];
     const baseIntegrations = integrationConfig
       ? await buildIntegrationToolset(
           ctx,
@@ -539,17 +621,21 @@ export const run = internalAction({
       : undefined;
     const extraBoardTools: ToolDefinition[] = [];
     if (!boardContext.isLounge) {
-      extraBoardTools.push(BROWSER_OPEN_TOOL, BROWSER_READ_TOOL, BROWSER_ACT_TOOL);
-      if (boardContext.hasPresentationBoard !== false && !boardContext.buildTargetTab) {
+      extraBoardTools.push(BROWSER_OPEN_TOOL, BROWSER_READ_TOOL, BROWSER_ACT_TOOL, NAVIGATE_WORKSPACE_TOOL);
+      if (
+        boardContext.canAct &&
+        boardContext.hasPresentationBoard !== false &&
+        !boardContext.buildTargetTab
+      ) {
         extraBoardTools.push(PRESENT_ON_BOARD_TOOL);
       }
-      if (boardContext.canPushToCenterPane) {
+      if (boardContext.canAct && boardContext.canPushToCenterPane) {
         extraBoardTools.push(PUSH_TO_CENTER_PANE_TOOL);
       }
-      if (boardContext.buildTargetTab === "personality") {
+      if (boardContext.canAct && boardContext.buildTargetTab === "personality") {
         extraBoardTools.push(EDIT_ACTIVE_BUILD_TOOL);
       }
-      if (boardContext.buildTargetTab === "crm-forms") {
+      if (boardContext.canAct && boardContext.buildTargetTab === "crm-forms") {
         extraBoardTools.push(DESIGN_CRM_FORM_TOOL);
       }
       if (
@@ -558,9 +644,30 @@ export const run = internalAction({
         boardContext.workspaceId
       ) {
         extraBoardTools.push(...CRM_COPILOT_TOOL_DEFINITIONS);
+        if (boardContext.canAct) {
+          extraBoardTools.push(DESIGN_CRM_AUTOMATION_TOOL);
+        }
       }
+      const proposalTools = ASSISTANT_TOOL_DEFINITIONS.filter((t) => {
+        const name = t.function.name;
+        if (
+          name === ASSISTANT_TOOL_NAMES.pushToCenterPane ||
+          name === ASSISTANT_TOOL_NAMES.editActiveBuild
+        ) {
+          return false;
+        }
+        if (
+          !activeAgent &&
+          (name === ASSISTANT_TOOL_NAMES.proposeAgentSkill ||
+            name === ASSISTANT_TOOL_NAMES.proposeAgentUpdate)
+        ) {
+          return false;
+        }
+        return true;
+      });
+      extraBoardTools.push(...proposalTools);
       if (onboarding?.active) {
-        extraBoardTools.push(UPDATE_ONBOARDING_DRAFT_TOOL, NAVIGATE_WORKSPACE_TOOL);
+        extraBoardTools.push(UPDATE_ONBOARDING_DRAFT_TOOL);
       }
     }
 
@@ -585,18 +692,64 @@ export const run = internalAction({
               });
               return `Saved onboarding draft (${Object.keys(patch).join(", ")}).`;
             }
-            if (name === "navigate_workspace" && onboarding?.active) {
+            if (name === "navigate_workspace") {
               const nav = parseNavigateWorkspaceArgs(rawArguments);
               if (!nav) return "Invalid workspace page.";
-              await ctx.runMutation(internal.onboarding.navigateForTour, {
-                workspaceId: onboarding.workspaceId,
-                userId: onboarding.userId,
+              const route = TOUR_PAGE_ROUTES[nav.page];
+              const label = TOUR_PAGE_LABELS[nav.page] ?? nav.page;
+              await ctx.runMutation(internal.rooms.setWorkspaceNavDirective, {
+                messageId: args.messageId,
                 page: nav.page,
-                startTour: nav.startTour,
-                finishTour: nav.finishTour,
-                tourIntro: nav.tourIntro,
+                route,
+                label,
               });
-              return `Navigated user to ${nav.page} and opened Chief of Staff side panel to continue the tour.`;
+              if ((onboarding?.active || onboarding?.tourActive) && onboarding) {
+                await ctx.runMutation(internal.onboarding.navigateForTour, {
+                  workspaceId: onboarding.workspaceId,
+                  userId: onboarding.userId,
+                  page: nav.page,
+                  startTour: nav.startTour,
+                  finishTour: nav.finishTour,
+                  tourIntro: nav.tourIntro,
+                });
+              }
+              return boardContext.canAct
+                ? `Navigated user screen to ${label}.`
+                : `Staged clickable navigation link to ${label} (Act/Follow-Me is paused).`;
+            }
+            if (name === ASSISTANT_TOOL_NAMES.rememberUserPreference && boardContext.workspaceId) {
+              try {
+                const parsed = JSON.parse(rawArguments) as { preference?: string; replaces?: string };
+                const pref = parsed.preference?.trim() ?? "";
+                const actingId = boardContext.actingUserId;
+                if (!pref || !actingId) return "Preference could not be saved.";
+                return await ctx.runMutation(internal.knowledge.runRememberUser, {
+                  workspaceId: boardContext.workspaceId,
+                  userId: actingId,
+                  fact: pref,
+                  replaces: parsed.replaces?.trim() || undefined,
+                });
+              } catch {
+                return "Could not parse preference.";
+              }
+            }
+            if (
+              name === ASSISTANT_TOOL_NAMES.proposeSop ||
+              name === ASSISTANT_TOOL_NAMES.proposeRule ||
+              name === ASSISTANT_TOOL_NAMES.proposeAgent ||
+              name === ASSISTANT_TOOL_NAMES.proposeAgentUpdate ||
+              name === ASSISTANT_TOOL_NAMES.proposeAgentSkill
+            ) {
+              const proposal = parseAssistantToolCall(name, rawArguments, activeAgent);
+              if (!proposal) {
+                return "Could not parse proposal fields. Check required fields and try again.";
+              }
+              stagedProposals.push(proposal);
+              await ctx.runMutation(internal.rooms.setProposals, {
+                messageId: args.messageId,
+                proposals: stagedProposals,
+              });
+              return `Staged "${proposal.title}" as a 1-click card in chat for human approval.`;
             }
             if (name === "browser_open") {
               let parsed: { url?: string };
@@ -678,7 +831,7 @@ export const run = internalAction({
                 return "Invalid JSON arguments for crm_follow_screen.";
               }
               const tab = parseFollowTab(parsed.tab);
-              if (!tab) return "Invalid tab. Choose inbox, pipeline, contacts, links, forms, broadcasts, or settings.";
+              if (!tab) return "Invalid tab. Choose inbox, pipeline, contacts, links, forms, broadcasts, automations, or settings.";
               const broadcastRaw =
                 parsed.broadcastDraft && typeof parsed.broadcastDraft === "object"
                   ? (parsed.broadcastDraft as Record<string, unknown>)
@@ -799,6 +952,86 @@ export const run = internalAction({
               });
               return `Pushed live form/quote update to the Center Pane Studio (${patch.summary ?? Object.keys(patch).join(", ")}). The user can test it immediately and click Save Form or Undo.`;
             }
+            if (
+              name === "design_crm_automation" &&
+              boardContext.workspaceId &&
+              boardContext.canAct
+            ) {
+              let parsed: Record<string, unknown>;
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for design_crm_automation.";
+              }
+              const patch = sanitizeDesignCrmAutomationArgs(parsed);
+              if (!patch) {
+                return "No valid CRM automation properties were provided.";
+              }
+              let savedId: string | undefined;
+              if (patch.action === "save" && patch.name && patch.instructions) {
+                const saveRes = await ctx.runMutation(
+                  internal.crm_automations.upsertAutomationFromCopilot,
+                  {
+                    workspaceId: boardContext.workspaceId,
+                    ...(boardContext.actingUserId
+                      ? { userId: boardContext.actingUserId }
+                      : {}),
+                    ...(patch.automationId ? { automationId: patch.automationId } : {}),
+                    name: patch.name,
+                    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+                    ...(patch.agentId ? { agentId: patch.agentId } : {}),
+                    ...(patch.conversationMode
+                      ? { conversationMode: patch.conversationMode }
+                      : {}),
+                    ...(patch.safetyMode ? { safetyMode: patch.safetyMode } : {}),
+                    ...(patch.triggerType ? { triggerType: patch.triggerType } : {}),
+                    ...(patch.scheduleFrequency
+                      ? { scheduleFrequency: patch.scheduleFrequency }
+                      : {}),
+                    ...(patch.scheduleTime ? { scheduleTime: patch.scheduleTime } : {}),
+                    ...(patch.scheduleWeekday !== undefined
+                      ? { scheduleWeekday: patch.scheduleWeekday }
+                      : {}),
+                    ...(patch.scheduleEveryHours !== undefined
+                      ? { scheduleEveryHours: patch.scheduleEveryHours }
+                      : {}),
+                    ...(patch.noReplyHours !== undefined
+                      ? { noReplyHours: patch.noReplyHours }
+                      : {}),
+                    ...(patch.targetStageId
+                      ? { targetStageId: patch.targetStageId }
+                      : {}),
+                    instructions: patch.instructions,
+                    ...(patch.postToRightChat !== undefined
+                      ? { postToRightChat: patch.postToRightChat }
+                      : {}),
+                    ...(patch.sendTeamDigest !== undefined
+                      ? { sendTeamDigest: patch.sendTeamDigest }
+                      : {}),
+                    ...(patch.teamPhones ? { teamPhones: patch.teamPhones } : {}),
+                  },
+                );
+                if (!saveRes.ok) {
+                  return `Could not save CRM automation: ${saveRes.error}`;
+                }
+                savedId = saveRes.automationId;
+                patch.automationId = savedId;
+              } else if (patch.action === "save") {
+                return "Cannot save automation yet: both 'name' and 'instructions' are required. Use action='draft' while collecting details.";
+              }
+
+              await ctx.runMutation(internal.rooms.setDirectPush, {
+                messageId: args.messageId,
+                kind: "build_patch",
+                targetTab: "crm-automations",
+                title: patch.name || "CRM Automation",
+                content: JSON.stringify(patch),
+              });
+
+              return savedId
+                ? `Saved CRM automation "${patch.name}" (${savedId}) and synced the Automations Center Pane.`
+                : `Updated live CRM automation draft in the Center Pane (${patch.summary ?? patch.name ?? "draft"}). Ask any missing questions or save when ready.`;
+            }
             if (name === "edit_active_build") {
               let parsed: Record<string, unknown>;
               try {
@@ -917,9 +1150,23 @@ export const run = internalAction({
         completionTokens: state.completionTokens,
       });
     try {
-      const systemPrompt = onboarding?.promptBlock
-        ? `${trace.systemPrompt}\n\n${onboarding.promptBlock}`
-        : trace.systemPrompt;
+      const crmAutomationsGuidance =
+        boardContext.roomKind === "app" && boardContext.appSlug === "omni-growth"
+          ? [
+              "## Omni-Growth CRM Automations Builder",
+              "- Use `crm_inspect` (`scope: \"automations\"`) to review existing CRM automations and recent run history, and `crm_follow_screen` (`tab: \"automations\"`) to open the Automations tab in the Center Pane.",
+              boardContext.canAct
+                ? "- When the user asks to create, configure, or edit a CRM automation (including \"Help me set up a new CRM automation\"), ask concise follow-up questions if the trigger (schedule, new_lead, inbound_message, no_reply_hours, stage_changed) or desired action is unclear, and call `design_crm_automation` with `action: \"draft\"` to update the Center Pane builder live, or `action: \"save\"` once name, trigger, and instructions are confirmed."
+                : "- Act/Follow-Me is currently paused: advise the user on CRM automation setup in chat without claiming you updated the Center Pane.",
+            ].join("\n")
+          : "";
+      const systemPrompt = [
+        trace.systemPrompt,
+        onboarding?.promptBlock,
+        crmAutomationsGuidance,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
       const completed = await streamReply({
         state,
         model: trace.model,
@@ -946,6 +1193,20 @@ export const run = internalAction({
   },
 });
 
+function stripMentionsForTitle(text: string, agentNames: string[]): string {
+  let out = text
+    .replace(/^\[Selected excerpt from "[^"]*":[\s\S]*?\]\s*/i, "")
+    .replace(/\[Quote from [\s\S]*?\]\s*/gi, "")
+    .replace(/\[Attached reference saved to Source Docs:[^\]]*\]/gi, "");
+  const sortedNames = [...agentNames].sort((a, b) => b.length - a.length);
+  for (const name of sortedNames) {
+    if (!name.trim()) continue;
+    const escaped = name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`@${escaped}\\b`, "gi"), "");
+  }
+  return out.replace(/@[a-z0-9_-]+/gi, "").replace(/\s+/g, " ").trim();
+}
+
 export const getThreadTitleContext = internalQuery({
   args: { threadId: v.id("projectThreads") },
   handler: async (ctx, args) => {
@@ -953,39 +1214,59 @@ export const getThreadTitleContext = internalQuery({
     if (!thread || thread.titleSource === "manual" || thread.title === "Project Brief") {
       return null;
     }
+    const room = await ctx.db.get("rooms", thread.roomId);
+    const participants = room
+      ? (await Promise.all(room.participantAgentIds.map((id) => ctx.db.get("agents", id)))).filter(
+          (a): a is Doc<"agents"> => a !== null,
+        )
+      : [];
+    const agentNames = participants.map((a) => a.name);
     const msgs = await ctx.db
       .query("roomMessages")
       .withIndex("by_room_and_thread", (q) =>
         q.eq("roomId", thread.roomId).eq("threadId", thread._id),
       )
       .order("asc")
-      .take(6);
-    const interactions = msgs
-      .filter((m) => m.status === "done" && (m.sender.type === "user" || m.sender.type === "agent"))
-      .slice(0, 4)
-      .map((m) => ({
-        role: m.sender.type === "user" ? "User" : "Agent",
-        text: m.content.slice(0, 400),
-      }));
+      .take(10);
+    const doneMsgs = msgs.filter(
+      (m) => m.status === "done" && (m.sender.type === "user" || m.sender.type === "agent"),
+    );
+    const interactions = doneMsgs.slice(0, 6).map((m) => ({
+      role: m.sender.type === "user" ? "User" : "Agent",
+      text: stripMentionsForTitle(m.content, agentNames).slice(0, 400),
+    }));
     if (interactions.length < 2) return null;
-    return { interactions };
+    const firstUserText =
+      doneMsgs.find((m) => m.sender.type === "user")?.content ?? doneMsgs[0]?.content ?? "";
+    const fallbackTitle = stripMentionsForTitle(firstUserText, agentNames).slice(0, 48).trim();
+    return {
+      interactions,
+      agentNames,
+      isStillDefault: thread.title === "New chat",
+      fallbackTitle,
+    };
   },
 });
 
 export const applySynthesizedThreadTitle = internalMutation({
-  args: { threadId: v.id("projectThreads"), title: v.string() },
+  args: {
+    threadId: v.id("projectThreads"),
+    title: v.string(),
+    agentNames: v.optional(v.array(v.string())),
+  },
   handler: async (ctx, args) => {
     const thread = await ctx.db.get("projectThreads", args.threadId);
     if (!thread || thread.titleSource === "manual" || thread.title === "Project Brief") {
       return null;
     }
-    const cleaned = args.title
-      .replace(/^["'“”‘’]+|["'“”‘’]+$/g, "")
+    const cleaned = stripMentionsForTitle(args.title, args.agentNames ?? [])
+      .replace(/^title\s*:\s*/i, "")
+      .replace(/^["'“”‘’#*]+|["'“”‘’#*]+$/g, "")
       .replace(/[.!?]+$/g, "")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 60);
-    if (!cleaned) return null;
+    if (!cleaned || cleaned.toLowerCase() === "new chat") return null;
     await ctx.db.patch("projectThreads", thread._id, {
       title: cleaned,
       titleSource: "auto",
@@ -1002,27 +1283,29 @@ export const synthesizeThreadTitle = internalAction({
     });
     if (!data) return null;
     const transcript = data.interactions.map((i) => `${i.role}: ${i.text}`).join("\n");
+    let synthesized = "";
     try {
-      let synthesized = "";
       for await (const chunk of streamChat(MODEL_IDS.lite, [
         {
           role: "system",
           content:
-            "Create a concise 3 to 6 word chat title summarizing the topic of these first chat interactions. Return ONLY the title—no quotes, no @mentions, no trailing punctuation. Match the user's language.",
+            "Create a concise 3 to 6 word chat title summarizing the topic of these early conversation messages. Return ONLY the plain title—no quotes, no 'Title:' prefix, no @mentions, no trailing punctuation. Match the user's language.",
         },
         { role: "user", content: transcript },
       ])) {
         const delta = chunk.choices?.[0]?.delta?.content;
         if (delta) synthesized += delta;
       }
-      if (synthesized.trim()) {
-        await ctx.runMutation(internal.room_runs.applySynthesizedThreadTitle, {
-          threadId: args.threadId,
-          title: synthesized.trim(),
-        });
-      }
     } catch {
-      // Title synthesis is best-effort and never interrupts chat.
+      // Title synthesis is best-effort and falls back cleanly below.
+    }
+    const candidate = synthesized.trim() || (data.isStillDefault ? data.fallbackTitle : "");
+    if (candidate) {
+      await ctx.runMutation(internal.room_runs.applySynthesizedThreadTitle, {
+        threadId: args.threadId,
+        title: candidate,
+        agentNames: data.agentNames,
+      });
     }
     return null;
   },

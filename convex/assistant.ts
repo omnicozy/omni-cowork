@@ -3,12 +3,10 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { requireMember } from "./lib/auth";
-import { cleanConfig, DEFAULT_CONFIG, pickConfig } from "./lib/agent_config";
+import { pickConfig } from "./lib/agent_config";
 import { isChiefOfStaff } from "./lib/chief_of_staff";
-import {
-  applyAgentProposalToConfig,
-  parseDraftSnapshot,
-} from "./lib/assistant_agent_patch";
+import { applyWorkspaceAssistantProposal } from "./lib/proposal_apply";
+import { parseDraftSnapshot } from "./lib/assistant_agent_patch";
 import {
   ASSISTANT_TOOL_DEFINITIONS,
   ASSISTANT_TOOL_NAMES,
@@ -17,8 +15,7 @@ import {
   type ActiveAgentPromptInfo,
 } from "./lib/assistant_prompt";
 import { resolveTraits } from "./lib/personality";
-import { assertWithinLimit, consumeMessage } from "./lib/billing";
-import { RULE_LIMITS } from "./lib/company_rules";
+import { consumeMessage } from "./lib/billing";
 import { MODEL_IDS, type ChatMessage } from "./lib/gateway";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { cleanText } from "./lib/validation";
@@ -28,7 +25,6 @@ import {
   NAVIGATE_WORKSPACE_TOOL,
   parseNavigateWorkspaceArgs,
 } from "./lib/onboarding_script";
-import { loadWorkspaceSettings } from "./lib/workspace_settings";
 import {
   assistantProposal,
   directPushPayload,
@@ -367,150 +363,19 @@ export const applyProposal = mutation({
       throw new ConvexError({ code: "BAD_REQUEST", message: "This proposal was already handled" });
     }
 
-    let createdId = "";
-    if (target.kind === "create_sop") {
-      const department = cleanText(target.subtitle ?? "", "Department", { max: SOP_LIMITS.department });
-      createdId = await ctx.db.insert("sops", {
-        workspaceId: message.workspaceId,
-        title: cleanText(target.title, "Title", { min: 1, max: SOP_LIMITS.title }),
-        department: department || undefined,
-        status: "draft",
-        body: cleanText(target.body, "Procedure", { max: SOP_LIMITS.body }),
-      });
-    } else if (target.kind === "create_rule") {
-      const existing = await ctx.db
-        .query("companyRules")
-        .withIndex("by_workspace", (q) => q.eq("workspaceId", message.workspaceId))
-        .take(RULE_LIMITS.maxRules);
-      if (existing.length >= RULE_LIMITS.maxRules) {
-        throw new ConvexError({
-          code: "BAD_REQUEST",
-          message: `You can have up to ${RULE_LIMITS.maxRules} rules.`,
-        });
-      }
-      createdId = await ctx.db.insert("companyRules", {
-        workspaceId: message.workspaceId,
-        title: cleanText(target.title, "Title", { min: 1, max: RULE_LIMITS.title }),
-        text: cleanText(target.body, "Rule", { min: 1, max: RULE_LIMITS.text }),
-        enabled: true,
-      });
-    } else if (target.kind === "create_agent") {
-      const existing = await ctx.db
-        .query("agents")
-        .withIndex("by_workspace", (q) => q.eq("workspaceId", message.workspaceId))
-        .take(200);
-      const customCount = existing.filter((a) => !isChiefOfStaff(a)).length;
-      await assertWithinLimit(ctx, message.workspaceId, "agents", customCount);
-      const settings = await loadWorkspaceSettings(ctx, message.workspaceId);
-      const name = cleanText(target.title, "Agent name", { min: 1, max: 60 });
-      let blueprint: {
-        skills?: Array<{ name: string; description: string; instructions: string }>;
-        guardrails?: Array<{ name: string; rule: string }>;
-        personality?: Partial<typeof DEFAULT_CONFIG.traits>;
-        starterPrompts?: string[];
-        tags?: string[];
-      } = {};
-      if (target.payloadJson) {
-        try {
-          blueprint = JSON.parse(target.payloadJson) as typeof blueprint;
-        } catch {
-          blueprint = {};
-        }
-      }
-      const config = cleanConfig({
-        ...DEFAULT_CONFIG,
-        useWorkspaceDefaults: true,
-        model: settings.defaultModel,
-        maxRunsPerDay: settings.defaultMaxRunsPerDay,
-        maxStepsPerRun: settings.defaultMaxStepsPerRun,
-        description: target.subtitle ?? "",
-        instructions: target.body,
-        ...(blueprint.personality
-          ? {
-              traits: {
-                formality: 50,
-                assertiveness: 50,
-                empathy: 50,
-                cadenceTags: [],
-                memory: "",
-                knowledgeBoundaries: "",
-                ...DEFAULT_CONFIG.traits,
-                ...blueprint.personality,
-              },
-            }
-          : {}),
-        ...(blueprint.skills
-          ? {
-              skills: blueprint.skills.map((s) => ({
-                id: crypto.randomUUID(),
-                name: s.name,
-                description: s.description,
-                instructions: s.instructions,
-                enabled: true,
-              })),
-            }
-          : {}),
-        ...(blueprint.guardrails
-          ? {
-              guardrails: blueprint.guardrails.map((g) => ({
-                id: crypto.randomUUID(),
-                name: g.name,
-                rule: g.rule,
-                enabled: true,
-              })),
-            }
-          : {}),
-        ...(blueprint.starterPrompts ? { starterPrompts: blueprint.starterPrompts } : {}),
-        ...(blueprint.tags ? { tags: blueprint.tags } : {}),
-      });
-      const color = AGENT_COLORS[Math.floor(Math.random() * AGENT_COLORS.length)];
-      createdId = await ctx.db.insert("agents", {
-        workspaceId: message.workspaceId,
-        name,
-        color,
-        ...config,
-      });
-    } else if (target.kind === "update_agent") {
-      if (!target.agentId) {
-        throw new ConvexError({ code: "BAD_REQUEST", message: "Missing target agent" });
-      }
-      const agent = await ctx.db.get("agents", target.agentId);
-      if (!agent || agent.workspaceId !== message.workspaceId) {
-        throw new ConvexError({ code: "NOT_FOUND", message: "Agent not found in this company" });
-      }
-      if (!args.draftOnly) {
-        const current = pickConfig(agent);
-        const nextConfig = cleanConfig(applyAgentProposalToConfig(current, target));
-        await ctx.db.patch("agents", agent._id, nextConfig);
-      }
-      createdId = agent._id;
-    }
-
-    const userSettings = await ctx.db
-      .query("userSettings")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
-      .unique();
-    const actorName =
-      userSettings?.displayName?.trim() || user.name?.trim() || user.email?.trim() || "Team Member";
-
-    await ctx.db.insert("decisionLineage", {
+    const { kind, createdId } = await applyWorkspaceAssistantProposal(ctx, {
       workspaceId: message.workspaceId,
-      userId: user._id,
-      actorName,
-      ...(target.kind === "update_agent" && target.agentId ? { agentId: target.agentId } : {}),
-      agentName: target.kind === "update_agent" ? target.title : "Setup Assistant",
-      action: "assistant_apply_proposal",
-      summary: `${target.kind}: ${target.title}`.slice(0, 240),
-      outcome: "allowed",
-      resultNote: "Approved and saved by user from Setup Assistant.",
-      createdAt: new Date().toISOString(),
+      user,
+      target,
+      draftOnly: args.draftOnly,
+      sourceLabel: "Setup Assistant",
     });
 
     await ctx.db.patch("assistantMessages", message._id, {
       proposals: proposals.map((p) => (p.id === args.proposalId ? { ...p, status: "applied" } : p)),
     });
 
-    return { kind: target.kind, createdId };
+    return { kind, createdId };
   },
 });
 

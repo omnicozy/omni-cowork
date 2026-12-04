@@ -259,7 +259,7 @@ export default function ProjectThreadList({
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            Active ({activeThreads.length + 1})
+            Active ({activeThreads.length})
           </button>
           <button
             type="button"
@@ -288,26 +288,16 @@ export default function ProjectThreadList({
         )}
       </div>
 
-      {/* Pinned chats first, then regular chats newest first, with Main project chat */}
+      {/* Pinned chats first, then regular chats newest first */}
       <div className={cn("space-y-0.5 overflow-y-auto", compact ? "p-1.5" : "p-2")}>
         {pinnedThreads.map(renderThreadRow)}
 
         {regularThreads.map(renderThreadRow)}
 
-        {tab === "active" && (
-          <button
-            type="button"
-            onClick={() => onSelectThread(undefined)}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition",
-              activeThreadId === undefined
-                ? "bg-primary/15 font-medium text-foreground ring-1 ring-primary/30"
-                : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
-            )}
-          >
-            <MessageSquare className="size-3.5 shrink-0 opacity-70" />
-            <span className="truncate">Main project chat</span>
-          </button>
+        {tab === "active" && activeThreads.length === 0 && (
+          <p className="px-2 py-4 text-center text-[11px] text-muted-foreground">
+            No active chats yet.
+          </p>
         )}
 
         {tab === "archived" && archivedThreads.length === 0 && (

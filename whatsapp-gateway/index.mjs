@@ -63,6 +63,20 @@ function extractMessageText(msg) {
   ).trim();
 }
 
+async function getConvex(route) {
+  const headers = {};
+  if (GATEWAY_SECRET) headers["x-wa-gateway-secret"] = GATEWAY_SECRET;
+  const res = await fetch(`${CONVEX_SITE_URL}${route}`, {
+    method: "GET",
+    headers,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Convex ${route} failed (${res.status}): ${text}`);
+  }
+  return res.json().catch(() => ({}));
+}
+
 async function postConvex(route, payload) {
   const headers = { "Content-Type": "application/json" };
   if (GATEWAY_SECRET) headers["x-wa-gateway-secret"] = GATEWAY_SECRET;
@@ -210,6 +224,16 @@ async function startSession(entityId, kind = "agent") {
         });
         if (res?.reply) {
           await sock.sendMessage(remoteJid, { text: res.reply });
+        }
+        if (Array.isArray(res?.operatorNotifications)) {
+          for (const notif of res.operatorNotifications) {
+            const notifJid = normalizeTargetJid(notif?.phone);
+            if (notifJid && notif?.text && notifJid !== remoteJid) {
+              await sock.sendMessage(notifJid, { text: notif.text }).catch((err) => {
+                console.error("[wa-gateway] operator notification failed:", err.message);
+              });
+            }
+          }
         }
       } catch (err) {
         console.error(`[wa-gateway] inbound error for ${sessionKey}:`, err.message);
@@ -368,8 +392,92 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+let pollingOutbox = false;
+
+async function pollOutbox() {
+  if (pollingOutbox) return;
+  const connectedChannels = Array.from(sessions.values()).filter(
+    (s) => s.status === "connected" && s.kind === "channel",
+  );
+  const connectedAny =
+    connectedChannels.length > 0
+      ? connectedChannels
+      : Array.from(sessions.values()).filter((s) => s.status === "connected");
+  if (connectedAny.length === 0) return;
+
+  pollingOutbox = true;
+  try {
+    const data = await getConvex("/webhooks/whatsapp/outbox");
+    const items = Array.isArray(data?.items) ? data.items : [];
+    for (const item of items) {
+      if (!item || !item._id) continue;
+      // Strictly bind delivery to the workspace's own channel/agent session (no cross-tenant fallback).
+      let entry = null;
+      if (item.agentId) {
+        entry = sessions.get(makeSessionKey("agent", sanitizeId(item.agentId))) ?? null;
+      } else if (item.channelId) {
+        entry = sessions.get(makeSessionKey("channel", sanitizeId(item.channelId))) ?? null;
+      }
+
+      if (!item.channelId && !item.agentId) {
+        await postConvex("/webhooks/whatsapp/outbox/ack", {
+          id: item._id,
+          ok: false,
+          error: "Missing WhatsApp channelId for outbox message",
+        }).catch(() => {});
+        continue;
+      }
+
+      if (!entry || entry.status !== "connected") {
+        const createdMs = item.createdAt ? Date.parse(item.createdAt) : 0;
+        const isStale = !createdMs || Date.now() - createdMs > 10 * 60_000;
+        if (isStale) {
+          await postConvex("/webhooks/whatsapp/outbox/ack", {
+            id: item._id,
+            ok: false,
+            error: "Workspace WhatsApp channel session is not connected",
+          }).catch(() => {});
+        }
+        continue;
+      }
+
+      const jid = normalizeTargetJid(item.phone);
+      const text = typeof item.text === "string" ? item.text.trim() : "";
+      if (!jid || !text) {
+        await postConvex("/webhooks/whatsapp/outbox/ack", {
+          id: item._id,
+          ok: false,
+          error: "Invalid phone number or empty message text",
+        }).catch(() => {});
+        continue;
+      }
+
+      try {
+        await entry.sock.sendMessage(jid, { text });
+        await postConvex("/webhooks/whatsapp/outbox/ack", {
+          id: item._id,
+          ok: true,
+        });
+      } catch (err) {
+        await postConvex("/webhooks/whatsapp/outbox/ack", {
+          id: item._id,
+          ok: false,
+          error: err?.message || "Failed to send WhatsApp outbox message",
+        }).catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.error("[wa-gateway] outbox poll error:", err.message);
+  } finally {
+    pollingOutbox = false;
+  }
+}
+
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`[wa-gateway] Listening on http://127.0.0.1:${PORT} -> Convex ${CONVEX_SITE_URL}`);
+  setInterval(() => {
+    void pollOutbox();
+  }, 5000);
   try {
     const dirs = fs.readdirSync(SESSIONS_DIR, { withFileTypes: true });
     for (const d of dirs) {

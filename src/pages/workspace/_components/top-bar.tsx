@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { useLocation, useParams } from "react-router-dom";
 import { useQuery } from "convex/react";
 import { Crown } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
@@ -17,12 +17,14 @@ export default function TopBar({
   children?: React.ReactNode;
   hideGlobalToggle?: boolean;
 }) {
-  const { workspaceId, agentId, roomId } = useParams();
+  const { workspaceId } = useParams();
+  const location = useLocation();
   const rightPane = useRightPane();
-  const showGlobalToggle = !hideGlobalToggle && !agentId && !roomId && Boolean(rightPane);
+  const isLounge = location.pathname.endsWith("/lounge");
+  const showReopenToggle = !hideGlobalToggle && !isLounge && Boolean(rightPane && !rightPane.open);
   const agents = useQuery(
     api.agents.list,
-    showGlobalToggle && workspaceId ? { workspaceId: workspaceId as Id<"workspaces"> } : "skip",
+    showReopenToggle && workspaceId ? { workspaceId: workspaceId as Id<"workspaces"> } : "skip",
   );
   const cos = agents?.find((a) => a.systemRole === "chief_of_staff");
   const cosName = cos?.name ?? "Chief of Staff";
@@ -33,11 +35,11 @@ export default function TopBar({
       <Separator orientation="vertical" className="h-4!" />
       <div className="min-w-0 flex-1 truncate text-sm font-medium">{title}</div>
       {children}
-      {showGlobalToggle && rightPane && !rightPane.open && (
+      {showReopenToggle && rightPane && (
         <Button
           size="sm"
           variant="outline"
-          onClick={rightPane.toggle}
+          onClick={() => rightPane.setOpen(true)}
           aria-pressed={rightPane.open}
           aria-label={`Open ${cosName}`}
           className="cursor-pointer gap-1.5"

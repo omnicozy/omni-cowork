@@ -578,9 +578,10 @@ export default function PipelineTab({
                         const isTerminal =
                           stage.id === "won" || stage.id === "lost";
                         const showStuck = duration.isStuck && !isTerminal;
-                        const ownerName = contact.assignedTo
-                          ? memberNameMap.get(contact.assignedTo)
-                          : undefined;
+                        const ownerName =
+                          (contact.assignedTo
+                            ? memberNameMap.get(contact.assignedTo)
+                            : undefined) ?? contact.assignedOperatorName;
                         const openTaskCount =
                           taskCountByContact.get(contact._id) ?? 0;
 

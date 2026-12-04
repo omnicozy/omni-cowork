@@ -303,9 +303,10 @@ export default function ContactsTab({
                   const stage = pipeline?.stages.find(
                     (s) => s.id === contact.stageId,
                   );
-                  const ownerName = contact.assignedTo
-                    ? memberNameMap.get(contact.assignedTo)
-                    : undefined;
+                  const ownerName =
+                    (contact.assignedTo
+                      ? memberNameMap.get(contact.assignedTo)
+                      : undefined) ?? contact.assignedOperatorName;
 
                   const isHighlighted = highlightContactId === contact._id;
                   return (

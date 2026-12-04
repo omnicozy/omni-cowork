@@ -1,11 +1,11 @@
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import { modules } from "./test.setup";
 
 describe("Omni-Growth CRM Intake (Rotator Links & Lead Forms)", () => {
-  it("supports rotator link CRUD, slug uniqueness, round_robin & sequential rotation, click increment, and UTM substitution", async () => {
+  it("supports rotator link CRUD, routes all clicks to the Company WhatsApp number (not operators), substitutes templates, and assigns lead ownership + notifications", async () => {
     const t = convexTest(schema, modules);
     const owner = t.withIdentity({
       subject: "owner",
@@ -13,23 +13,63 @@ describe("Omni-Growth CRM Intake (Rotator Links & Lead Forms)", () => {
       name: "Nico",
     });
     await owner.mutation(api.users.updateCurrentUser, {});
+    const aliceIdentity = t.withIdentity({
+      subject: "alice",
+      tokenIdentifier: "test|alice",
+      name: "Alice",
+    });
+    await aliceIdentity.mutation(api.users.updateCurrentUser, {});
     const workspaceId = await owner.mutation(api.workspaces.create, {
       name: "Rotator Co",
     });
+    const ownerUser = (await owner.query(api.users.getCurrentUser, {}))!;
+    const aliceUser = await t.run(async (ctx) => {
+      const u = await ctx.db
+        .query("users")
+        .withIndex("by_token", (q) => q.eq("tokenIdentifier", "test|alice"))
+        .unique();
+      if (u) {
+        await ctx.db.insert("workspaceMembers", {
+          workspaceId,
+          userId: u._id,
+          role: "member",
+          phoneNumber: "6281111111111",
+        });
+      }
+      return u!;
+    });
 
-    // Create round_robin rotator
+    // Rotator without a configured Company WhatsApp fails cleanly rather than leaking operator phones
+    const unconfiguredId = await owner.mutation(api.crm_intake.upsertRotatorLink, {
+      workspaceId,
+      name: "No Company Number Yet",
+      slug: "no-company-yet",
+      mode: "round_robin",
+      status: "active",
+      operators: [{ name: "Alice", phone: "+62 811-1111-1111", userId: aliceUser._id }],
+    });
+    await expect(
+      t.mutation(api.crm_intake.resolveRotatorClick, { slug: "no-company-yet" }),
+    ).rejects.toThrow(/No Company WhatsApp number/);
+    await owner.mutation(api.crm_intake.deleteRotatorLink, {
+      workspaceId,
+      rotatorId: unconfiguredId,
+    });
+
+    // Create round_robin rotator pointing to single Company Sales WhatsApp (+62 800-9999-0000)
     const rotatorId = await owner.mutation(api.crm_intake.upsertRotatorLink, {
       workspaceId,
       name: "Summer Promo",
       slug: "Summer Promo!",
       mode: "round_robin",
       status: "active",
+      companyPhone: "+62 800-9999-0000",
       operators: [
-        { name: "Alice", phone: "+62 811-1111-1111" },
-        { name: "Bob", phone: "+62 822-2222-2222" },
+        { name: "Alice", phone: "+62 811-1111-1111", userId: aliceUser._id },
+        { name: "Bob", phone: "+62 822-2222-2222", userId: ownerUser._id },
       ],
       messageTemplate:
-        "Hi [oname] ([onumber]), I came from [utm_source]/[utm_medium] campaign [utm_campaign]",
+        "Hi [oname] ([company_number]), I came from [utm_source]/[utm_medium] campaign [utm_campaign]",
     });
 
     const list = await owner.query(api.crm_intake.listRotatorLinks, {
@@ -46,6 +86,7 @@ describe("Omni-Growth CRM Intake (Rotator Links & Lead Forms)", () => {
         slug: "summer-promo",
         mode: "round_robin",
         status: "active",
+        companyPhone: "+62 800-9999-0000",
         operators: [{ name: "Charlie", phone: "+62 833-3333-3333" }],
       }),
     ).rejects.toThrow();
@@ -62,7 +103,7 @@ describe("Omni-Growth CRM Intake (Rotator Links & Lead Forms)", () => {
     });
     expect(pub).not.toHaveProperty("workspaceId");
 
-    // Click 1 -> Alice
+    // Click 1 -> assigns Alice, but redirects waUrl to Company WhatsApp (6280099990000), NOT Alice's phone!
     const click1 = await t.mutation(api.crm_intake.resolveRotatorClick, {
       slug: "summer-promo",
       utmSource: "ig",
@@ -70,23 +111,69 @@ describe("Omni-Growth CRM Intake (Rotator Links & Lead Forms)", () => {
       utmCampaign: "launch",
     });
     expect(click1.operatorName).toBe("Alice");
-    expect(click1.phone).toBe("6281111111111");
-    expect(click1.waUrl).toContain("https://wa.me/6281111111111?text=");
+    expect(click1.phone).toBe("6280099990000");
+    expect(click1.waUrl).toContain("https://wa.me/6280099990000?text=");
     expect(decodeURIComponent(click1.waUrl)).toContain(
-      "Hi Alice (6281111111111), I came from ig/cpc campaign launch",
+      "Hi Alice (6280099990000), I came from ig/cpc campaign launch",
     );
+    expect(decodeURIComponent(click1.waUrl)).not.toContain("6281111111111");
 
-    // Click 2 -> Bob
+    // Click 2 -> assigns Bob, still redirects to Company WhatsApp (6280099990000)
     const click2 = await t.mutation(api.crm_intake.resolveRotatorClick, {
       slug: "summer-promo",
     });
     expect(click2.operatorName).toBe("Bob");
+    expect(click2.phone).toBe("6280099990000");
 
-    // Click 3 -> wraps back to Alice
-    const click3 = await t.mutation(api.crm_intake.resolveRotatorClick, {
-      slug: "summer-promo",
+    // Inbound WhatsApp message from lead containing "Hi Alice..." assigns contact + conv to Alice & emits notification ONLY to Alice's phone!
+    const channelId = await t.run(async (ctx) => {
+      return await ctx.db.insert("whatsappChannels", {
+        workspaceId,
+        scope: "workspace",
+        label: "Company Sales WA",
+        status: "connected",
+        phoneNumber: "+6280099990000",
+        autoReplyEnabled: true,
+        ignoreGroups: true,
+        dailyLimitEnabled: false,
+        dailyLimitCount: 100,
+        dailySentCount: 0,
+        scheduleEnabled: false,
+        activeDays: [1, 2, 3, 4, 5],
+        startHour: 9,
+        endHour: 18,
+        timezoneOffsetMinutes: 420,
+        updatedAt: new Date().toISOString(),
+      });
     });
-    expect(click3.operatorName).toBe("Alice");
+
+    const inbound = await t.mutation(internal.crm.recordInboundFromWhatsApp, {
+      workspaceId,
+      channelId,
+      externalJid: "628999000111@s.whatsapp.net",
+      senderName: "Bima Prospect",
+      content: "Hi Alice (6280099990000), I came from ig/cpc campaign launch",
+    });
+    expect(inbound.operatorNotifications).toHaveLength(1);
+    expect(inbound.operatorNotifications[0]?.phone).toBe("6281111111111");
+    expect(inbound.operatorNotifications[0]?.text).toContain("Bima Prospect");
+
+    const contactsAfter = await owner.query(api.crm.listContacts, { workspaceId });
+    const bima = contactsAfter.find((c) => c.name === "Bima Prospect");
+    expect(bima?.assignedTo).toBe(aliceUser._id);
+    expect(bima?.assignedOperatorName).toBe("Alice");
+
+    // Escalation message notifies the assigned operator's notification number
+    const escInbound = await t.mutation(internal.crm.recordInboundFromWhatsApp, {
+      workspaceId,
+      channelId,
+      externalJid: "628999000111@s.whatsapp.net",
+      senderName: "Bima Prospect",
+      content: "Can I speak to a manager for custom urgent pricing?",
+    });
+    expect(escInbound.escalated).toBe(true);
+    expect(escInbound.operatorNotifications[0]?.phone).toBe("6281111111111");
+    expect(escInbound.operatorNotifications[0]?.text).toContain("Escalation Alert");
 
     // Switch to sequential mode and verify click count & rotation
     await owner.mutation(api.crm_intake.upsertRotatorLink, {
@@ -96,21 +183,23 @@ describe("Omni-Growth CRM Intake (Rotator Links & Lead Forms)", () => {
       slug: "summer-promo",
       mode: "sequential",
       status: "active",
+      companyChannelId: channelId,
       operators: [
         { name: "Alice", phone: "+62 811-1111-1111" },
         { name: "Bob", phone: "+62 822-2222-2222" },
       ],
     });
-    const click4 = await t.mutation(api.crm_intake.resolveRotatorClick, {
+    const click3 = await t.mutation(api.crm_intake.resolveRotatorClick, {
       slug: "summer-promo",
     });
-    expect(click4.operatorName).toBe("Bob");
+    expect(click3.operatorName).toBe("Alice");
+    expect(click3.phone).toBe("6280099990000");
 
     const updatedList = await owner.query(api.crm_intake.listRotatorLinks, {
       workspaceId,
     });
-    expect(updatedList[0]?.clicks).toBe(4);
-    expect(updatedList[0]?.nextOperatorIndex).toBe(4);
+    expect(updatedList[0]?.clicks).toBe(3);
+    expect(updatedList[0]?.nextOperatorIndex).toBe(3);
 
     // Delete rotator
     await owner.mutation(api.crm_intake.deleteRotatorLink, {

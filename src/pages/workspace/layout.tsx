@@ -13,8 +13,8 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import BrandMark from "@/components/brand-mark.tsx";
 import { useMediaQuery } from "@/hooks/use-mobile.ts";
 import WorkspaceSidebar from "./_components/workspace-sidebar.tsx";
-import OnboardingAssistantPanel from "./_components/onboarding-assistant-panel.tsx";
 import ResizableRightPane from "./_components/resizable-right-pane.tsx";
+import WorkspaceOfficeChatPanel from "./_components/workspace-office-chat-panel.tsx";
 import { RightPaneProvider } from "./_lib/right-pane-context.tsx";
 import { useRightPane } from "./_lib/use-right-pane.ts";
 import { WorkspaceEditorBridgeProvider } from "./_lib/workspace-editor-bridge.tsx";
@@ -136,19 +136,19 @@ function WorkspaceShell() {
             <Outlet />
           </div>
           {!hasOwnRightPane && !isMobileOrTablet && showGlobalAssistant && (
-            <ResizableRightPane ariaLabel="Chief of Staff">
-              <OnboardingAssistantPanel onClose={() => rightPane?.setOpen(false)} />
+            <ResizableRightPane ariaLabel="Workspace Co-Pilot">
+              <WorkspaceOfficeChatPanel />
             </ResizableRightPane>
           )}
         </div>
         {!hasOwnRightPane && isMobileOrTablet && rightPane && (
           <Sheet open={rightPane.open} onOpenChange={rightPane.setOpen}>
             <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-md">
-              <SheetTitle className="sr-only">Chief of Staff</SheetTitle>
+              <SheetTitle className="sr-only">Workspace Co-Pilot</SheetTitle>
               <SheetDescription className="sr-only">
-                Get help setting up your company, SOPs, rules, and agents.
+                Collaborate with Chief of Staff and your invited agents across the workspace.
               </SheetDescription>
-              <OnboardingAssistantPanel />
+              <WorkspaceOfficeChatPanel />
             </SheetContent>
           </Sheet>
         )}

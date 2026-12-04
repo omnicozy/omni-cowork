@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "convex/react";
 import { Link, Navigate, useParams } from "react-router-dom";
-import { ArrowLeft, Construction, FlaskConical, GraduationCap, MessageSquare, Rocket } from "lucide-react";
+import { ArrowLeft, Construction, FlaskConical, MessageSquare, Rocket } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { Badge } from "@/components/ui/badge.tsx";
@@ -26,8 +26,9 @@ import {
 import AgentAvatar from "@/components/agent-avatar.tsx";
 import { DEFAULT_SECTION, findSection } from "@/lib/agent-nav.ts";
 import TopBar from "../_components/top-bar.tsx";
-import OnboardingAssistantPanel from "../_components/onboarding-assistant-panel.tsx";
 import ResizableRightPane from "../_components/resizable-right-pane.tsx";
+import WorkspaceOfficeChatPanel from "../_components/workspace-office-chat-panel.tsx";
+import { useFreshRoomThread } from "../_lib/use-fresh-room-thread.ts";
 import { useRightPane, type AgentPaneTab } from "../_lib/use-right-pane.ts";
 import { AgentDraftProvider } from "./_lib/agent-draft.tsx";
 import { SECTION_VIEWS } from "./_lib/section-registry.ts";
@@ -56,13 +57,6 @@ export default function AgentPage() {
   const rId = roomId as Id<"rooms"> | undefined;
   const agent = useQuery(api.agents.get, { agentId: agentId as Id<"agents"> });
   const projectRoom = useQuery(api.rooms.get, rId ? { roomId: rId } : "skip");
-  const projectThreads = useQuery(api.projects.listThreads, rId ? { roomId: rId } : "skip");
-  const workspaceAgents = useQuery(
-    api.agents.list,
-    workspaceId && !isProjectBuild ? { workspaceId: workspaceId as Id<"workspaces"> } : "skip",
-  );
-  const cosName =
-    workspaceAgents?.find((a) => a.systemRole === "chief_of_staff")?.name ?? "Chief of Staff";
   const section = findSection(sectionSlug);
   // Only one panel instance mounts at a time, so the chat isn't subscribed twice.
   const isMobileOrTablet = useMediaQuery("(max-width: 1023px)");
@@ -71,18 +65,14 @@ export default function AgentPage() {
     agentId: "",
     sessionId: null,
   });
-  const [threadId, setThreadId] = useState<Id<"projectThreads"> | undefined>(undefined);
   const [pushOpen, setPushOpen] = useState(false);
   const rightPane = useRightPane();
   const [localTab, setLocalTab] = useState<AgentPaneTab>("test");
   const activeTab = rightPane?.agentTab ?? localTab;
   const setActiveTab = rightPane?.setAgentTab ?? setLocalTab;
-
-  const activeThreads = (projectThreads ?? []).filter((t) => t.status === "active");
-  const effectiveThreadId =
-    threadId && activeThreads.some((t) => t._id === threadId)
-      ? threadId
-      : (activeThreads.find((t) => !t.pinned)?._id ?? activeThreads[0]?._id);
+  const { threadId: effectiveThreadId, selectThread: setThreadId } = useFreshRoomThread(rId, {
+    skip: !isProjectBuild || !projectRoom,
+  });
 
   if (!section) {
     return (
@@ -140,7 +130,7 @@ export default function AgentPage() {
             </>
           ) : (
             <>
-              <GraduationCap className="size-3.5" /> {cosName}
+              <MessageSquare className="size-3.5" /> Workspace Chat
             </>
           )}
         </button>
@@ -170,7 +160,7 @@ export default function AgentPage() {
             }}
           />
         ) : (
-          <OnboardingAssistantPanel agentId={agent._id} agentName={agent.name} compactHeader />
+          <WorkspaceOfficeChatPanel agentId={agent._id} agentName={agent.name} />
         )}
       </div>
     </div>
@@ -181,6 +171,7 @@ export default function AgentPage() {
     <AgentDraftProvider key={agent._id} agent={agent}>
       <div className="flex h-full flex-col">
         <TopBar
+          hideGlobalToggle={isMobileOrTablet}
           title={
             <span className="flex min-w-0 items-center gap-2">
               {rId && (
@@ -246,8 +237,8 @@ export default function AgentPage() {
               <View />
             </div>
           </div>
-          {!isMobileOrTablet && (
-            <ResizableRightPane ariaLabel="Test chat and Chief of Staff">
+          {!isMobileOrTablet && rightPane?.open !== false && (
+            <ResizableRightPane ariaLabel="Test chat and Workspace Co-Pilot">
               {rightPanel}
             </ResizableRightPane>
           )}

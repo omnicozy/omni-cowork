@@ -7,6 +7,7 @@ export type CrmFollowTab =
   | "links"
   | "forms"
   | "broadcasts"
+  | "automations"
   | "settings";
 
 export type CrmProposalActionType =
@@ -33,7 +34,7 @@ export const CRM_COPILOT_TOOL_DEFINITIONS: ToolDefinition[] = [
     function: {
       name: CRM_COPILOT_TOOL_NAMES.inspect,
       description:
-        "Read live Omni-Growth CRM records for this workspace (contacts, inbox conversations & messages, pipeline stages, tasks, rotator links, or broadcasts). Always call this before referencing lead IDs or statuses you don't already see in pageContext.",
+        "Read live Omni-Growth CRM records for this workspace (contacts, inbox conversations & messages, pipeline stages, tasks, rotator links, broadcasts, or automations & runs). Always call this before referencing lead IDs or statuses you don't already see in pageContext.",
       parameters: {
         type: "object",
         properties: {
@@ -48,6 +49,7 @@ export const CRM_COPILOT_TOOL_DEFINITIONS: ToolDefinition[] = [
               "tasks",
               "links",
               "broadcasts",
+              "automations",
             ],
             description: "Which slice of CRM data to read.",
           },
@@ -83,7 +85,7 @@ export const CRM_COPILOT_TOOL_DEFINITIONS: ToolDefinition[] = [
     function: {
       name: CRM_COPILOT_TOOL_NAMES.followScreen,
       description:
-        "Drive the user's CRM center pane in Follow-Me Mode: switch tabs (inbox, pipeline, contacts, links, forms, broadcasts, settings), highlight a specific contact or conversation, apply a search filter, or drop an UNSENT draft reply into the Inbox composer / pre-fill Broadcast composer.",
+        "Drive the user's CRM center pane in Follow-Me Mode: switch tabs (inbox, pipeline, contacts, links, forms, broadcasts, automations, settings), highlight a specific contact or conversation, apply a search filter, or drop an UNSENT draft reply into the Inbox composer / pre-fill Broadcast composer.",
       parameters: {
         type: "object",
         properties: {
@@ -96,6 +98,7 @@ export const CRM_COPILOT_TOOL_DEFINITIONS: ToolDefinition[] = [
               "links",
               "forms",
               "broadcasts",
+              "automations",
               "settings",
             ],
           },
@@ -243,6 +246,7 @@ const VALID_TABS = new Set<CrmFollowTab>([
   "links",
   "forms",
   "broadcasts",
+  "automations",
   "settings",
 ]);
 

@@ -7,6 +7,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
   requireAdminRole,
@@ -15,6 +16,7 @@ import {
 } from "./lib/auth";
 import { assertNotSuspended } from "./lib/billing";
 import { cleanText } from "./lib/validation";
+import { utcDayString } from "./lib/whatsapp_rules";
 import {
   crmContactSource,
   crmConversationMode,
@@ -37,6 +39,11 @@ export const DEFAULT_ESCALATION_KEYWORDS = [
 export const DEFAULT_CURRENCY = "USD";
 export const DEFAULT_DEVICE_ALERT_WAIT_SECONDS = 120;
 export const DEFAULT_DEVICE_ALERT_COOLDOWN_MINUTES = 30;
+export const DEFAULT_BROADCAST_INTERVAL_SECONDS = 8;
+export const DEFAULT_BROADCAST_JITTER_ENABLED = true;
+export const DEFAULT_BROADCAST_DAILY_LIMIT_ENABLED = true;
+export const DEFAULT_BROADCAST_DAILY_LIMIT = 50;
+const DEFAULT_BROADCAST_TIMEZONE_OFFSET_MINUTES = 420;
 
 const DEFAULT_STAGES = [
   { id: "new_lead", name: "New Lead", color: "#6366f1", order: 0 },
@@ -120,6 +127,68 @@ function clampInt(
 ): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+async function resolveBroadcastDayAndQuota(
+  ctx: QueryCtx,
+  workspaceId: Id<"workspaces">,
+  settings: Doc<"crmSettings"> | null,
+  channelId?: Id<"whatsappChannels">,
+  nowMs = Date.now(),
+) {
+  let tzOffset = DEFAULT_BROADCAST_TIMEZONE_OFFSET_MINUTES;
+  if (channelId) {
+    const channel = await ctx.db.get("whatsappChannels", channelId);
+    if (channel && channel.workspaceId === workspaceId) {
+      tzOffset = channel.timezoneOffsetMinutes;
+    }
+  } else {
+    const channels = await ctx.db
+      .query("whatsappChannels")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+      .take(5);
+    const primary =
+      channels.find((c) => (c.scope ?? "workspace") === "workspace") ??
+      channels[0];
+    if (primary) {
+      tzOffset = primary.timezoneOffsetMinutes;
+    }
+  }
+
+  const today = utcDayString(nowMs, tzOffset);
+  const broadcastIntervalSeconds = clampInt(
+    settings?.broadcastIntervalSeconds,
+    1,
+    300,
+    DEFAULT_BROADCAST_INTERVAL_SECONDS,
+  );
+  const broadcastJitterEnabled =
+    settings?.broadcastJitterEnabled ?? DEFAULT_BROADCAST_JITTER_ENABLED;
+  const broadcastDailyLimitEnabled =
+    settings?.broadcastDailyLimitEnabled ?? DEFAULT_BROADCAST_DAILY_LIMIT_ENABLED;
+  const broadcastDailyLimit = clampInt(
+    settings?.broadcastDailyLimit,
+    1,
+    5000,
+    DEFAULT_BROADCAST_DAILY_LIMIT,
+  );
+  const broadcastDailySentCount =
+    settings?.broadcastSentDay === today
+      ? Math.max(0, Math.round(settings.broadcastDailySentCount ?? 0))
+      : 0;
+  const broadcastRemainingToday = broadcastDailyLimitEnabled
+    ? Math.max(0, broadcastDailyLimit - broadcastDailySentCount)
+    : null;
+
+  return {
+    today,
+    broadcastIntervalSeconds,
+    broadcastJitterEnabled,
+    broadcastDailyLimitEnabled,
+    broadcastDailyLimit,
+    broadcastDailySentCount,
+    broadcastRemainingToday,
+  };
 }
 
 function assertSameWorkspace<T extends { workspaceId: Id<"workspaces"> }>(
@@ -476,7 +545,7 @@ export const createContact = mutation({
     }
 
     const nowIso = new Date().toISOString();
-    return await ctx.db.insert("crmContacts", {
+    const contactId = await ctx.db.insert("crmContacts", {
       workspaceId: args.workspaceId,
       name: cleanText(args.name, "Contact name", { min: 1, max: 120 }),
       phone: normalizePhone(args.phone),
@@ -496,6 +565,12 @@ export const createContact = mutation({
       createdAt: nowIso,
       updatedAt: nowIso,
     });
+    await ctx.scheduler.runAfter(0, internal.crm_automations.fireEventAutomations, {
+      workspaceId: args.workspaceId,
+      triggerType: "new_lead",
+      contactId,
+    });
+    return contactId;
   },
 });
 
@@ -514,6 +589,7 @@ export const updateContact = mutation({
     tags: v.optional(v.array(v.string())),
     notes: v.optional(v.string()),
     assignedTo: v.optional(v.id("users")),
+    clearAssignedTo: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const contact = assertSameWorkspace(
@@ -581,11 +657,60 @@ export const updateContact = mutation({
     if (args.notes !== undefined) {
       patch.notes = cleanOptionalText(args.notes, "Notes", 4000);
     }
-    if (args.assignedTo !== undefined) {
-      patch.assignedTo = args.assignedTo;
+    let ownerSynced = false;
+    let nextAssignedTo: Id<"users"> | undefined = contact.assignedTo;
+    let nextOperatorName: string | undefined = contact.assignedOperatorName;
+    let nextOperatorPhone: string | undefined = contact.assignedOperatorPhone;
+
+    if (args.clearAssignedTo) {
+      ownerSynced = true;
+      nextAssignedTo = undefined;
+      nextOperatorName = undefined;
+      nextOperatorPhone = undefined;
+      patch.assignedTo = undefined;
+      patch.assignedOperatorName = undefined;
+      patch.assignedOperatorPhone = undefined;
+    } else if (args.assignedTo !== undefined) {
+      const membership = await ctx.db
+        .query("workspaceMembers")
+        .withIndex("by_workspace_and_user", (q) =>
+          q.eq("workspaceId", contact.workspaceId).eq("userId", args.assignedTo!),
+        )
+        .unique();
+      if (!membership) {
+        throw new ConvexError({
+          code: "FORBIDDEN",
+          message: "Assigned team member does not belong to this workspace",
+        });
+      }
+      const memberUser = await ctx.db.get("users", args.assignedTo);
+      ownerSynced = true;
+      nextAssignedTo = args.assignedTo;
+      nextOperatorName = memberUser?.name?.trim() || memberUser?.email?.trim() || undefined;
+      nextOperatorPhone = normalizePhone(membership.phoneNumber);
+      patch.assignedTo = nextAssignedTo;
+      patch.assignedOperatorName = nextOperatorName;
+      patch.assignedOperatorPhone = nextOperatorPhone;
     }
 
     await ctx.db.patch("crmContacts", contact._id, patch);
+
+    if (ownerSynced) {
+      const convs = await ctx.db
+        .query("crmConversations")
+        .withIndex("by_contact", (q) => q.eq("contactId", contact._id))
+        .take(20);
+      await Promise.all(
+        convs.map((conv) =>
+          ctx.db.patch("crmConversations", conv._id, {
+            assignedTo: nextAssignedTo,
+            assignedOperatorName: nextOperatorName,
+            assignedOperatorPhone: nextOperatorPhone,
+          }),
+        ),
+      );
+    }
+
     return contact._id;
   },
 });
@@ -625,6 +750,14 @@ export const moveContactStage = mutation({
       stageId: args.stageId,
       updatedAt: new Date().toISOString(),
     });
+    if (contact.stageId !== args.stageId) {
+      await ctx.scheduler.runAfter(0, internal.crm_automations.fireEventAutomations, {
+        workspaceId: contact.workspaceId,
+        triggerType: "stage_changed",
+        contactId: contact._id,
+        stageId: args.stageId,
+      });
+    }
     return contact._id;
   },
 });
@@ -717,6 +850,8 @@ export const listConversations = query({
               company: contact.company,
               stageId: contact.stageId,
               pipelineId: contact.pipelineId,
+              assignedTo: contact.assignedTo,
+              assignedOperatorName: contact.assignedOperatorName,
               isDemo: contact.isDemo,
             }
           : null,
@@ -1054,6 +1189,12 @@ export const getSettings = query({
       .query("crmSettings")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .unique();
+    const broadcastQuota = await resolveBroadcastDayAndQuota(
+      ctx,
+      args.workspaceId,
+      existing,
+    );
+
     if (!existing) {
       return {
         workspaceId: args.workspaceId,
@@ -1065,6 +1206,13 @@ export const getSettings = query({
         deviceAlertWaitSeconds: DEFAULT_DEVICE_ALERT_WAIT_SECONDS,
         deviceAlertCooldownMinutes: DEFAULT_DEVICE_ALERT_COOLDOWN_MINUTES,
         lastDeviceAlertAt: undefined,
+        broadcastIntervalSeconds: broadcastQuota.broadcastIntervalSeconds,
+        broadcastJitterEnabled: broadcastQuota.broadcastJitterEnabled,
+        broadcastDailyLimitEnabled: broadcastQuota.broadcastDailyLimitEnabled,
+        broadcastDailyLimit: broadcastQuota.broadcastDailyLimit,
+        broadcastDailySentCount: broadcastQuota.broadcastDailySentCount,
+        broadcastSentDay: broadcastQuota.today,
+        broadcastRemainingToday: broadcastQuota.broadcastRemainingToday,
         updatedAt: "",
       };
     }
@@ -1077,6 +1225,13 @@ export const getSettings = query({
       deviceAlertCooldownMinutes:
         existing.deviceAlertCooldownMinutes ??
         DEFAULT_DEVICE_ALERT_COOLDOWN_MINUTES,
+      broadcastIntervalSeconds: broadcastQuota.broadcastIntervalSeconds,
+      broadcastJitterEnabled: broadcastQuota.broadcastJitterEnabled,
+      broadcastDailyLimitEnabled: broadcastQuota.broadcastDailyLimitEnabled,
+      broadcastDailyLimit: broadcastQuota.broadcastDailyLimit,
+      broadcastDailySentCount: broadcastQuota.broadcastDailySentCount,
+      broadcastSentDay: broadcastQuota.today,
+      broadcastRemainingToday: broadcastQuota.broadcastRemainingToday,
     };
   },
 });
@@ -1091,6 +1246,10 @@ export const updateSettings = mutation({
     deviceAlertNumbers: v.optional(v.array(v.string())),
     deviceAlertWaitSeconds: v.optional(v.number()),
     deviceAlertCooldownMinutes: v.optional(v.number()),
+    broadcastIntervalSeconds: v.optional(v.number()),
+    broadcastJitterEnabled: v.optional(v.boolean()),
+    broadcastDailyLimitEnabled: v.optional(v.boolean()),
+    broadcastDailyLimit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     await requireAdminRole(ctx, args.workspaceId);
@@ -1127,6 +1286,26 @@ export const updateSettings = mutation({
       existing?.deviceAlertCooldownMinutes ??
         DEFAULT_DEVICE_ALERT_COOLDOWN_MINUTES,
     );
+    const broadcastIntervalSeconds = clampInt(
+      args.broadcastIntervalSeconds,
+      1,
+      300,
+      existing?.broadcastIntervalSeconds ?? DEFAULT_BROADCAST_INTERVAL_SECONDS,
+    );
+    const broadcastJitterEnabled =
+      args.broadcastJitterEnabled ??
+      existing?.broadcastJitterEnabled ??
+      DEFAULT_BROADCAST_JITTER_ENABLED;
+    const broadcastDailyLimitEnabled =
+      args.broadcastDailyLimitEnabled ??
+      existing?.broadcastDailyLimitEnabled ??
+      DEFAULT_BROADCAST_DAILY_LIMIT_ENABLED;
+    const broadcastDailyLimit = clampInt(
+      args.broadcastDailyLimit,
+      1,
+      5000,
+      existing?.broadcastDailyLimit ?? DEFAULT_BROADCAST_DAILY_LIMIT,
+    );
 
     if (existing) {
       await ctx.db.patch("crmSettings", existing._id, {
@@ -1137,6 +1316,10 @@ export const updateSettings = mutation({
         deviceAlertNumbers,
         deviceAlertWaitSeconds,
         deviceAlertCooldownMinutes,
+        broadcastIntervalSeconds,
+        broadcastJitterEnabled,
+        broadcastDailyLimitEnabled,
+        broadcastDailyLimit,
         updatedAt: nowIso,
       });
       return existing._id;
@@ -1151,8 +1334,59 @@ export const updateSettings = mutation({
       deviceAlertNumbers,
       deviceAlertWaitSeconds,
       deviceAlertCooldownMinutes,
+      broadcastIntervalSeconds,
+      broadcastJitterEnabled,
+      broadcastDailyLimitEnabled,
+      broadcastDailyLimit,
       updatedAt: nowIso,
     });
+  },
+});
+
+export const updateBroadcastSettings = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    broadcastIntervalSeconds: v.optional(v.number()),
+    broadcastJitterEnabled: v.optional(v.boolean()),
+    broadcastDailyLimitEnabled: v.optional(v.boolean()),
+    broadcastDailyLimit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    await requireAdminRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    const { settings } = await ensureWorkspaceDefaults(ctx, args.workspaceId);
+    const nowIso = new Date().toISOString();
+
+    const broadcastIntervalSeconds = clampInt(
+      args.broadcastIntervalSeconds,
+      1,
+      300,
+      settings.broadcastIntervalSeconds ?? DEFAULT_BROADCAST_INTERVAL_SECONDS,
+    );
+    const broadcastJitterEnabled =
+      args.broadcastJitterEnabled ??
+      settings.broadcastJitterEnabled ??
+      DEFAULT_BROADCAST_JITTER_ENABLED;
+    const broadcastDailyLimitEnabled =
+      args.broadcastDailyLimitEnabled ??
+      settings.broadcastDailyLimitEnabled ??
+      DEFAULT_BROADCAST_DAILY_LIMIT_ENABLED;
+    const broadcastDailyLimit = clampInt(
+      args.broadcastDailyLimit,
+      1,
+      5000,
+      settings.broadcastDailyLimit ?? DEFAULT_BROADCAST_DAILY_LIMIT,
+    );
+
+    await ctx.db.patch("crmSettings", settings._id, {
+      broadcastIntervalSeconds,
+      broadcastJitterEnabled,
+      broadcastDailyLimitEnabled,
+      broadcastDailyLimit,
+      updatedAt: nowIso,
+    });
+    return settings._id;
   },
 });
 
@@ -1173,6 +1407,7 @@ export const recordInboundFromWhatsApp = internalMutation({
       args.workspaceId,
     );
 
+    let createdContact = false;
     let contact: Doc<"crmContacts"> | null = null;
     if (phone) {
       contact = await ctx.db
@@ -1184,6 +1419,7 @@ export const recordInboundFromWhatsApp = internalMutation({
     }
 
     if (!contact) {
+      createdContact = true;
       const displayName =
         args.senderName?.trim().slice(0, 120) ||
         phone ||
@@ -1221,11 +1457,119 @@ export const recordInboundFromWhatsApp = internalMutation({
       )
       .first();
 
+    // Match rotator lead ownership for new or unassigned inbound WhatsApp conversations.
+    type MatchedAttribution = {
+      clickId?: Id<"crmRotatorClicks">;
+      rotatorName: string;
+      operatorName: string;
+      operatorPhone: string;
+      operatorUserId?: Id<"users">;
+      utmSummary?: string;
+    };
+    let matchedAttribution: MatchedAttribution | null = null;
+    const isUnassigned = !conversation?.assignedTo && !conversation?.assignedOperatorName && !contact.assignedTo && !contact.assignedOperatorName;
+
+    if (isUnassigned) {
+      const fiveMinAgoIso = new Date(Date.now() - 5 * 60_000).toISOString();
+      const recentClicks = await ctx.db
+        .query("crmRotatorClicks")
+        .withIndex("by_workspace_and_created", (q) =>
+          q.eq("workspaceId", args.workspaceId).gte("createdAt", fiveMinAgoIso),
+        )
+        .order("desc")
+        .take(25);
+      const unmatchedClicks = recentClicks.filter((c) => !c.matchedContactId);
+
+      const matchesOperatorName = (opName: string): boolean => {
+        const cleaned = opName.trim();
+        if (cleaned.length < 2) return false;
+        const escaped = cleaned.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "i").test(content);
+      };
+
+      const exactClick = unmatchedClicks.find((c) => matchesOperatorName(c.operatorName));
+      const pickedClick = exactClick ?? unmatchedClicks[0];
+
+      if (pickedClick) {
+        const rotatorDoc = await ctx.db.get("crmRotatorLinks", pickedClick.rotatorId);
+        const utmParts = [
+          pickedClick.utmSource ? `source: ${pickedClick.utmSource}` : "",
+          pickedClick.utmMedium ? `medium: ${pickedClick.utmMedium}` : "",
+          pickedClick.utmCampaign ? `campaign: ${pickedClick.utmCampaign}` : "",
+        ].filter(Boolean);
+        matchedAttribution = {
+          clickId: pickedClick._id,
+          rotatorName: rotatorDoc?.name ?? "Rotator Link",
+          operatorName: pickedClick.operatorName,
+          operatorPhone: pickedClick.operatorPhone,
+          operatorUserId: pickedClick.operatorUserId,
+          ...(utmParts.length > 0 ? { utmSummary: `Rotator (${utmParts.join(", ")})` } : {}),
+        };
+      } else {
+        // Fallback: match active rotator operator name in message (e.g. "Hi Nico, ...") even after 5m.
+        const rotators = await ctx.db
+          .query("crmRotatorLinks")
+          .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+          .take(50);
+        const matchingChannelRotators = rotators
+          .filter((r) => r.status === "active")
+          .sort(
+            (a, b) =>
+              Number(b.companyChannelId === args.channelId) -
+              Number(a.companyChannelId === args.channelId),
+          );
+        for (const r of matchingChannelRotators) {
+          const op = r.operators.find(
+            (o) => o.active !== false && matchesOperatorName(o.name),
+          );
+          if (op) {
+            matchedAttribution = {
+              rotatorName: r.name,
+              operatorName: op.name,
+              operatorPhone: op.phone,
+              operatorUserId: op.userId,
+            };
+            break;
+          }
+        }
+      }
+
+      if (matchedAttribution) {
+        if (matchedAttribution.clickId) {
+          await ctx.db.patch("crmRotatorClicks", matchedAttribution.clickId, {
+            matchedContactId: contact._id,
+          });
+        }
+        const nextNotes = matchedAttribution.utmSummary
+          ? [contact.notes, matchedAttribution.utmSummary]
+              .filter((p): p is string => Boolean(p && p.trim()))
+              .join("\n")
+              .slice(0, 4000)
+          : contact.notes;
+        await ctx.db.patch("crmContacts", contact._id, {
+          ...(matchedAttribution.operatorUserId
+            ? { assignedTo: matchedAttribution.operatorUserId }
+            : {}),
+          assignedOperatorName: matchedAttribution.operatorName,
+          assignedOperatorPhone: matchedAttribution.operatorPhone,
+          ...(nextNotes !== contact.notes ? { notes: nextNotes } : {}),
+          updatedAt: nowIso,
+        });
+        contact = (await ctx.db.get("crmContacts", contact._id))!;
+      }
+    }
+
     const lowerContent = content.toLowerCase();
     const matchedKeyword = settings.escalationKeywords.find(
       (kw) => kw.length > 0 && lowerContent.includes(kw.toLowerCase()),
     );
     const escalated = Boolean(matchedKeyword);
+
+    const assignedTo = matchedAttribution?.operatorUserId ?? conversation?.assignedTo ?? contact.assignedTo;
+    const assignedOperatorName =
+      matchedAttribution?.operatorName ?? conversation?.assignedOperatorName ?? contact.assignedOperatorName;
+    const assignedOperatorPhone =
+      matchedAttribution?.operatorPhone ?? conversation?.assignedOperatorPhone ?? contact.assignedOperatorPhone;
 
     if (!conversation) {
       const mode = escalated ? ("manual" as const) : ("ai" as const);
@@ -1237,6 +1581,9 @@ export const recordInboundFromWhatsApp = internalMutation({
         externalJid: args.externalJid,
         mode,
         status,
+        ...(assignedTo ? { assignedTo } : {}),
+        ...(assignedOperatorName ? { assignedOperatorName } : {}),
+        ...(assignedOperatorPhone ? { assignedOperatorPhone } : {}),
         unreadCount: 1,
         lastMessageAt: nowIso,
         lastMessagePreview: content.slice(0, 120),
@@ -1257,6 +1604,13 @@ export const recordInboundFromWhatsApp = internalMutation({
       await ctx.db.patch("crmConversations", conversation._id, {
         mode: nextMode,
         status: nextStatus,
+        ...(matchedAttribution
+          ? {
+              ...(assignedTo ? { assignedTo } : {}),
+              ...(assignedOperatorName ? { assignedOperatorName } : {}),
+              ...(assignedOperatorPhone ? { assignedOperatorPhone } : {}),
+            }
+          : {}),
         unreadCount: conversation.unreadCount + 1,
         lastMessageAt: nowIso,
         lastMessagePreview: content.slice(0, 120),
@@ -1277,16 +1631,61 @@ export const recordInboundFromWhatsApp = internalMutation({
       createdAt: nowIso,
     });
 
+    // Build operator WhatsApp notification(s) (sent strictly to operator notification number; never shown to customers).
+    const operatorNotifications: Array<{ phone: string; text: string }> = [];
+    let notifyPhone = assignedOperatorPhone;
+    if (!notifyPhone && assignedTo) {
+      const member = await ctx.db
+        .query("workspaceMembers")
+        .withIndex("by_workspace_and_user", (q) =>
+          q.eq("workspaceId", args.workspaceId).eq("userId", assignedTo),
+        )
+        .unique();
+      notifyPhone = normalizePhone(member?.phoneNumber);
+    }
+
+    const previewSnippet = content.slice(0, 160);
+    const customerLabel = `${contact.name}${phone ? ` (+${phone})` : ""}`;
+    if (notifyPhone && notifyPhone !== phone) {
+      if (matchedAttribution) {
+        operatorNotifications.push({
+          phone: notifyPhone,
+          text: `🔔 New Lead Assigned (${matchedAttribution.rotatorName}): ${customerLabel}\n"${previewSnippet}"\nReply in your OMNI-COWORK Inbox.`,
+        });
+      } else if (escalated) {
+        operatorNotifications.push({
+          phone: notifyPhone,
+          text: `⚠️ Escalation Alert (${customerLabel}): "${previewSnippet}" (Keyword: ${matchedKeyword}). Please check your OMNI-COWORK Inbox.`,
+        });
+      }
+    }
+
     const shouldAiReply =
       conversation.mode === "ai" &&
       conversation.status !== "needs_human" &&
       conversation.status !== "closed";
+
+    await ctx.scheduler.runAfter(0, internal.crm_automations.fireEventAutomations, {
+      workspaceId: args.workspaceId,
+      triggerType: "inbound_message",
+      contactId: contact._id,
+      conversationId: conversation._id,
+    });
+    if (createdContact) {
+      await ctx.scheduler.runAfter(0, internal.crm_automations.fireEventAutomations, {
+        workspaceId: args.workspaceId,
+        triggerType: "new_lead",
+        contactId: contact._id,
+        conversationId: conversation._id,
+      });
+    }
 
     return {
       conversationId: conversation._id,
       contactId: contact._id,
       shouldAiReply,
       escalated,
+      operatorNotifications,
     };
   },
 });
@@ -1829,11 +2228,13 @@ async function seedDemoDataForWorkspace(
     slug: salesSlug,
     mode: "round_robin",
     status: "active",
+    companyChannelId: channelId,
+    companyPhone: "628111000888",
     operators: [
-      { id: "op-1", name: "Rina (Senior AE)", phone: "628123450001", active: true, weight: 1 },
+      { id: "op-1", userId: actingUserId, name: "Rina (Senior AE)", phone: "628123450001", active: true, weight: 1 },
       { id: "op-2", name: "Andi (Account Exec)", phone: "628123450002", active: true, weight: 1 },
     ],
-    messageTemplate: "Hi team, I'd like a walkthrough of [utm_campaign]!",
+    messageTemplate: "Hi [oname], I'd like a walkthrough of [utm_campaign]!",
     nextOperatorIndex: 1,
     clicks: 47,
     isDemo: true,
@@ -1847,11 +2248,13 @@ async function seedDemoDataForWorkspace(
     slug: promoSlug,
     mode: "sequential",
     status: "active",
+    companyChannelId: channelId,
+    companyPhone: "628111000888",
     operators: [
       { id: "op-3", name: "Clara (Growth Lead)", phone: "628123450003", active: true, weight: 1 },
       { id: "op-4", name: "Budi (Onboarding)", phone: "628123450004", active: true, weight: 1 },
     ],
-    messageTemplate: "Hello! Interested in the Q4 promo package.",
+    messageTemplate: "Hello [oname]! Interested in the Q4 promo package.",
     nextOperatorIndex: 0,
     clicks: 19,
     isDemo: true,
@@ -2035,12 +2438,22 @@ export const clearDemoData = mutation({
     const demoBroadcasts = broadcasts.filter((r) => r.isDemo);
     const demoChannels = channels.filter((c) => c.isDemo);
 
+    const demoLinkIds = new Set(demoLinks.map((r) => r._id));
+    const rotatorClicks = await ctx.db
+      .query("crmRotatorClicks")
+      .withIndex("by_workspace_and_created", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(500);
+    const demoClicks = rotatorClicks.filter(
+      (c) => demoLinkIds.has(c.rotatorId) || (c.matchedContactId ? demoContactIds.has(c.matchedContactId) : false),
+    );
+
     await Promise.all([
       ...demoSuggestions.map((r) => ctx.db.delete("crmStageSuggestions", r._id)),
       ...demoMsgs.map((r) => ctx.db.delete("crmMessages", r._id)),
       ...demoConvs.map((r) => ctx.db.delete("crmConversations", r._id)),
       ...demoTasks.map((r) => ctx.db.delete("crmTasks", r._id)),
       ...demoContacts.map((r) => ctx.db.delete("crmContacts", r._id)),
+      ...demoClicks.map((r) => ctx.db.delete("crmRotatorClicks", r._id)),
       ...demoLinks.map((r) => ctx.db.delete("crmRotatorLinks", r._id)),
       ...demoForms.map((r) => ctx.db.delete("crmLeadForms", r._id)),
       ...demoBroadcasts.map((r) => ctx.db.delete("crmBroadcasts", r._id)),
@@ -2395,6 +2808,8 @@ export const createBroadcast = mutation({
     messageTemplate: v.string(),
     targetStageId: v.optional(v.string()),
     targetTag: v.optional(v.string()),
+    intervalSeconds: v.optional(v.number()),
+    randomJitter: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const { user } = await requireEditorRole(ctx, args.workspaceId);
@@ -2414,6 +2829,17 @@ export const createBroadcast = mutation({
         "WhatsApp channel",
       );
     }
+
+    const existingSettings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const quota = await resolveBroadcastDayAndQuota(
+      ctx,
+      args.workspaceId,
+      existingSettings,
+      args.channelId,
+    );
 
     const contacts = await ctx.db
       .query("crmContacts")
@@ -2439,6 +2865,31 @@ export const createBroadcast = mutation({
       return true;
     });
 
+    if (
+      recipients.length > 0 &&
+      quota.broadcastDailyLimitEnabled &&
+      quota.broadcastRemainingToday !== null &&
+      quota.broadcastRemainingToday <= 0
+    ) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: `Daily WhatsApp broadcast limit reached (${quota.broadcastDailyLimit}/${quota.broadcastDailyLimit} sent today). Raise the limit in CRM Settings or try again tomorrow.`,
+      });
+    }
+
+    const effectiveRecipientCount =
+      quota.broadcastDailyLimitEnabled && quota.broadcastRemainingToday !== null
+        ? Math.min(recipients.length, quota.broadcastRemainingToday)
+        : recipients.length;
+
+    const intervalSeconds = clampInt(
+      args.intervalSeconds,
+      1,
+      300,
+      quota.broadcastIntervalSeconds,
+    );
+    const randomJitter = args.randomJitter ?? quota.broadcastJitterEnabled;
+
     const nowIso = new Date().toISOString();
     return await ctx.db.insert("crmBroadcasts", {
       workspaceId: args.workspaceId,
@@ -2447,14 +2898,149 @@ export const createBroadcast = mutation({
       messageTemplate,
       targetStageId,
       targetTag: normalizedTag,
-      recipientCount: recipients.length,
+      recipientCount: effectiveRecipientCount,
       sentCount: 0,
       failedCount: 0,
       status: "draft",
+      intervalSeconds,
+      randomJitter,
       createdBy: user._id,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
+  },
+});
+
+export const reserveBroadcastMessageSlot = mutation({
+  args: {
+    broadcastId: v.id("crmBroadcasts"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const broadcast = assertSameWorkspace(
+      await ctx.db.get("crmBroadcasts", args.broadcastId),
+      args.workspaceId,
+      "Broadcast",
+    );
+    await requireEditorRole(ctx, broadcast.workspaceId);
+    await assertNotSuspended(ctx, broadcast.workspaceId);
+
+    if (
+      broadcast.status === "completed" ||
+      broadcast.status === "failed" ||
+      broadcast.status === "stopped"
+    ) {
+      return {
+        allowed: false as const,
+        reason: `Broadcast is already ${broadcast.status}.`,
+        sentToday: 0,
+        dailyLimit: 0,
+        remainingToday: 0,
+      };
+    }
+
+    const { settings } = await ensureWorkspaceDefaults(
+      ctx,
+      broadcast.workspaceId,
+    );
+    const quota = await resolveBroadcastDayAndQuota(
+      ctx,
+      broadcast.workspaceId,
+      settings,
+      broadcast.channelId,
+    );
+    const nowIso = new Date().toISOString();
+
+    if (
+      quota.broadcastDailyLimitEnabled &&
+      quota.broadcastDailySentCount >= quota.broadcastDailyLimit
+    ) {
+      return {
+        allowed: false as const,
+        reason: `Daily limit reached (${quota.broadcastDailyLimit}/${quota.broadcastDailyLimit} sent today).`,
+        sentToday: quota.broadcastDailySentCount,
+        dailyLimit: quota.broadcastDailyLimit,
+        remainingToday: 0,
+      };
+    }
+
+    const nextSentCount = quota.broadcastDailySentCount + 1;
+    await ctx.db.patch("crmSettings", settings._id, {
+      broadcastSentDay: quota.today,
+      broadcastDailySentCount: nextSentCount,
+      updatedAt: nowIso,
+    });
+
+    if (broadcast.status === "draft") {
+      await ctx.db.patch("crmBroadcasts", broadcast._id, {
+        status: "sending",
+        updatedAt: nowIso,
+      });
+    }
+
+    return {
+      allowed: true as const,
+      sentToday: nextSentCount,
+      dailyLimit: quota.broadcastDailyLimit,
+      remainingToday: quota.broadcastDailyLimitEnabled
+        ? Math.max(0, quota.broadcastDailyLimit - nextSentCount)
+        : null,
+    };
+  },
+});
+
+export const recordBroadcastStepResult = mutation({
+  args: {
+    broadcastId: v.id("crmBroadcasts"),
+    workspaceId: v.optional(v.id("workspaces")),
+    delivered: v.boolean(),
+  },
+  handler: async (ctx, args) => {
+    const broadcast = assertSameWorkspace(
+      await ctx.db.get("crmBroadcasts", args.broadcastId),
+      args.workspaceId,
+      "Broadcast",
+    );
+    await requireEditorRole(ctx, broadcast.workspaceId);
+    await assertNotSuspended(ctx, broadcast.workspaceId);
+
+    const nowIso = new Date().toISOString();
+    if (args.delivered) {
+      await ctx.db.patch("crmBroadcasts", broadcast._id, {
+        sentCount: broadcast.sentCount + 1,
+        updatedAt: nowIso,
+      });
+      return null;
+    }
+
+    await ctx.db.patch("crmBroadcasts", broadcast._id, {
+      failedCount: broadcast.failedCount + 1,
+      updatedAt: nowIso,
+    });
+
+    // Refund the reserved daily slot when the WhatsApp gateway did not deliver.
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) =>
+        q.eq("workspaceId", broadcast.workspaceId),
+      )
+      .unique();
+    if (settings) {
+      const quota = await resolveBroadcastDayAndQuota(
+        ctx,
+        broadcast.workspaceId,
+        settings,
+        broadcast.channelId,
+      );
+      if (quota.broadcastDailySentCount > 0) {
+        await ctx.db.patch("crmSettings", settings._id, {
+          broadcastSentDay: quota.today,
+          broadcastDailySentCount: quota.broadcastDailySentCount - 1,
+          updatedAt: nowIso,
+        });
+      }
+    }
+    return null;
   },
 });
 
@@ -2464,7 +3050,13 @@ export const completeBroadcast = mutation({
     workspaceId: v.optional(v.id("workspaces")),
     sentCount: v.number(),
     failedCount: v.number(),
-    status: v.optional(v.union(v.literal("completed"), v.literal("failed"))),
+    status: v.optional(
+      v.union(
+        v.literal("completed"),
+        v.literal("stopped"),
+        v.literal("failed"),
+      ),
+    ),
   },
   handler: async (ctx, args) => {
     const broadcast = assertSameWorkspace(
