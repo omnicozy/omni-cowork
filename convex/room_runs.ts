@@ -22,6 +22,13 @@ import {
   callBrowserGateway,
   formatSnapshotForAgent,
 } from "./browser_actions";
+import {
+  CRM_COPILOT_TOOL_DEFINITIONS,
+  CRM_COPILOT_TOOL_NAMES,
+  parseFollowTab,
+  parseProposalActionType,
+} from "./lib/crm_copilot_tools";
+import { sanitizeDesignCrmFormArgs } from "./lib/crm_form_calc";
 
 /** True while the text so far could still turn into the silent marker, so it is not shown yet. */
 function couldBeSilence(content: string): boolean {
@@ -88,8 +95,13 @@ export const getRunContext = internalQuery({
     const integrationConfig = selfAgent
       ? { workspaceId: selfAgent.workspaceId, agentId: selfAgent._id, slugs: selfAgent.integrations }
       : undefined;
+    const actingUserId = message.trace.company?.userId;
     const boardContext = {
       roomId: message.roomId,
+      workspaceId: room?.workspaceId ?? message.trace.project?.workspaceId,
+      actingUserId,
+      roomKind: room?.roomKind,
+      appSlug: room?.appSlug,
       activeCanvasItemId: activeId,
       agentId: selfId,
       agentName: selfAgent?.name ?? "Agent",
@@ -100,7 +112,6 @@ export const getRunContext = internalQuery({
       hasPresentationBoard: message.hasPresentationBoard,
       activeBrowserUrl,
     };
-    const actingUserId = message.trace.company?.userId;
     let onboarding:
       | {
           active: boolean;
@@ -354,6 +365,104 @@ const EDIT_ACTIVE_BUILD_TOOL: ToolDefinition = {
   },
 };
 
+const CRM_FORM_FIELD_ITEM_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    label: { type: "string" },
+    type: {
+      type: "string",
+      enum: ["text", "phone", "email", "textarea", "select", "radio", "number", "slider"],
+    },
+    required: { type: "boolean" },
+    placeholder: { type: "string" },
+    helpText: { type: "string" },
+    options: { type: "array", items: { type: "string" } },
+    mapTo: {
+      type: "string",
+      enum: ["name", "phone", "email", "company", "notes", "none"],
+    },
+    defaultValue: {
+      type: "string",
+      description: "Optional initial value (numbers can be written as strings like '20').",
+    },
+    min: { type: "number" },
+    max: { type: "number" },
+    step: { type: "number" },
+    unitLabel: { type: "string" },
+    pricingMode: {
+      type: "string",
+      enum: ["none", "fixed_option", "per_unit", "multiplier"],
+    },
+    unitPrice: { type: "number" },
+    optionPrices: {
+      type: "object",
+      additionalProperties: { type: "number" },
+    },
+  },
+  required: ["label", "type"],
+};
+
+const DESIGN_CRM_FORM_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "design_crm_form",
+    description:
+      "Design or update the live interactive CRM Lead Form or Price/Quote Calculator Widget open in the center pane Forms Studio. Applied immediately to the live preview with 1-click Undo. Use addFields/removeFieldIds to preserve existing fields; only pass fields when creating from scratch or replacing all fields.",
+    parameters: {
+      type: "object",
+      properties: {
+        summary: { type: "string", description: "Short summary of this design change." },
+        name: { type: "string", description: "Internal form name." },
+        slug: { type: "string", description: "URL slug (lowercase letters, numbers, hyphens)." },
+        title: { type: "string", description: "Public headline shown on the widget." },
+        description: { type: "string", description: "Public subtitle/description." },
+        submitButtonText: { type: "string", description: "CTA button label." },
+        afterSubmitAction: { type: "string", enum: ["message", "redirect", "whatsapp"] },
+        successMessage: { type: "string" },
+        redirectUrl: { type: "string" },
+        whatsappNumber: { type: "string" },
+        whatsappMessageTemplate: {
+          type: "string",
+          description: "Optional pre-filled WhatsApp message; supports {{name}} and {{estimate}}.",
+        },
+        tags: { type: "array", items: { type: "string" } },
+        design: {
+          type: "object",
+          properties: {
+            mode: { type: "string", enum: ["form", "quote_calculator"] },
+            layout: { type: "string", enum: ["centered", "split_hero", "compact"] },
+            accentColor: { type: "string", description: "Hex color like #10b981 or #0f172a." },
+            surfaceTone: { type: "string", enum: ["light", "dark", "warm"] },
+            badgeText: { type: "string" },
+            heroHighlight: { type: "string" },
+            currency: { type: "string", description: "3-letter currency code e.g. IDR, USD, SGD." },
+            basePrice: { type: "number" },
+            estimateLabel: { type: "string" },
+            estimateRangePercent: { type: "number" },
+            showBreakdown: { type: "boolean" },
+          },
+        },
+        addFields: {
+          type: "array",
+          description: "Add new fields (or update existing ones matching id/label) while keeping all other existing fields intact.",
+          items: CRM_FORM_FIELD_ITEM_SCHEMA,
+        },
+        removeFieldIds: {
+          type: "array",
+          description: "IDs of existing fields to remove.",
+          items: { type: "string" },
+        },
+        fields: {
+          type: "array",
+          description: "Full replacement list of fields (use only when creating a new form or intentionally replacing all fields).",
+          items: CRM_FORM_FIELD_ITEM_SCHEMA,
+        },
+      },
+    },
+  },
+};
+
 const BROWSER_OPEN_TOOL: ToolDefinition = {
   type: "function",
   function: {
@@ -440,6 +549,16 @@ export const run = internalAction({
       if (boardContext.buildTargetTab === "personality") {
         extraBoardTools.push(EDIT_ACTIVE_BUILD_TOOL);
       }
+      if (boardContext.buildTargetTab === "crm-forms") {
+        extraBoardTools.push(DESIGN_CRM_FORM_TOOL);
+      }
+      if (
+        boardContext.roomKind === "app" &&
+        boardContext.appSlug === "omni-growth" &&
+        boardContext.workspaceId
+      ) {
+        extraBoardTools.push(...CRM_COPILOT_TOOL_DEFINITIONS);
+      }
       if (onboarding?.active) {
         extraBoardTools.push(UPDATE_ONBOARDING_DRAFT_TOOL, NAVIGATE_WORKSPACE_TOOL);
       }
@@ -512,6 +631,173 @@ export const run = internalAction({
                 ...parsed,
               });
               return formatSnapshotForAgent(snap);
+            }
+            if (
+              name === CRM_COPILOT_TOOL_NAMES.inspect &&
+              boardContext.workspaceId
+            ) {
+              let parsed: Record<string, unknown>;
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for crm_inspect.";
+              }
+              const scope = typeof parsed.scope === "string" ? parsed.scope : "overview";
+              const result = await ctx.runQuery(internal.crm_copilot.inspectCrmInternal, {
+                workspaceId: boardContext.workspaceId,
+                scope,
+                ...(typeof parsed.search === "string" ? { search: parsed.search } : {}),
+                ...(typeof parsed.stageId === "string" ? { stageId: parsed.stageId } : {}),
+                ...(typeof parsed.statusFilter === "string"
+                  ? { statusFilter: parsed.statusFilter }
+                  : {}),
+                ...(typeof parsed.contactId === "string" ? { contactId: parsed.contactId } : {}),
+                ...(typeof parsed.conversationId === "string"
+                  ? { conversationId: parsed.conversationId }
+                  : {}),
+                ...(typeof parsed.limit === "number" ? { limit: parsed.limit } : {}),
+              });
+              await ctx.runMutation(internal.crm_copilot.appendStepInternal, {
+                messageId: args.messageId,
+                label: `Inspected CRM ${scope.replace(/_/g, " ")}`,
+                ...(typeof parsed.search === "string" && parsed.search.trim()
+                  ? { detail: `Filter: "${parsed.search.trim()}"` }
+                  : {}),
+                status: "done",
+              });
+              return JSON.stringify(result);
+            }
+            if (
+              name === CRM_COPILOT_TOOL_NAMES.followScreen &&
+              boardContext.workspaceId
+            ) {
+              let parsed: Record<string, unknown>;
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for crm_follow_screen.";
+              }
+              const tab = parseFollowTab(parsed.tab);
+              if (!tab) return "Invalid tab. Choose inbox, pipeline, contacts, links, forms, broadcasts, or settings.";
+              const broadcastRaw =
+                parsed.broadcastDraft && typeof parsed.broadcastDraft === "object"
+                  ? (parsed.broadcastDraft as Record<string, unknown>)
+                  : undefined;
+              const broadcastDraft = broadcastRaw
+                ? {
+                    ...(typeof broadcastRaw.name === "string" ? { name: broadcastRaw.name.slice(0, 120) } : {}),
+                    ...(typeof broadcastRaw.targetStageId === "string"
+                      ? { targetStageId: broadcastRaw.targetStageId.slice(0, 60) }
+                      : {}),
+                    ...(typeof broadcastRaw.targetTag === "string"
+                      ? { targetTag: broadcastRaw.targetTag.slice(0, 40) }
+                      : {}),
+                    ...(typeof broadcastRaw.messageTemplate === "string"
+                      ? { messageTemplate: broadcastRaw.messageTemplate.slice(0, 2000) }
+                      : {}),
+                  }
+                : undefined;
+              const res = await ctx.runMutation(internal.crm_copilot.setFollowDirectiveInternal, {
+                messageId: args.messageId,
+                workspaceId: boardContext.workspaceId,
+                tab,
+                ...(typeof parsed.contactId === "string" ? { contactId: parsed.contactId } : {}),
+                ...(typeof parsed.conversationId === "string"
+                  ? { conversationId: parsed.conversationId }
+                  : {}),
+                ...(typeof parsed.search === "string" ? { search: parsed.search } : {}),
+                ...(typeof parsed.highlightLabel === "string"
+                  ? { highlightLabel: parsed.highlightLabel }
+                  : {}),
+                ...(typeof parsed.draftReply === "string" ? { draftReply: parsed.draftReply } : {}),
+                ...(broadcastDraft ? { broadcastDraft } : {}),
+                ...(typeof parsed.stepSummary === "string"
+                  ? { stepSummary: parsed.stepSummary }
+                  : {}),
+              });
+              return res.ok
+                ? `Synced center pane to ${tab}${typeof parsed.draftReply === "string" && parsed.draftReply.trim() ? " with unsent draft in Inbox composer" : ""}.`
+                : `Could not sync screen: ${res.error}`;
+            }
+            if (
+              name === CRM_COPILOT_TOOL_NAMES.createInternalNote &&
+              boardContext.workspaceId
+            ) {
+              let parsed: Record<string, unknown>;
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for crm_create_internal_note.";
+              }
+              const kind = parsed.kind === "whisper" ? "whisper" : "task";
+              const res = await ctx.runMutation(internal.crm_copilot.executeInternalNoteInternal, {
+                messageId: args.messageId,
+                workspaceId: boardContext.workspaceId,
+                roomId: boardContext.roomId,
+                agentId: boardContext.agentId,
+                agentName: boardContext.agentName,
+                ...(boardContext.actingUserId ? { userId: boardContext.actingUserId } : {}),
+                kind,
+                ...(typeof parsed.conversationId === "string"
+                  ? { conversationId: parsed.conversationId }
+                  : {}),
+                ...(typeof parsed.contactId === "string" ? { contactId: parsed.contactId } : {}),
+                ...(typeof parsed.title === "string" ? { title: parsed.title } : {}),
+                body: typeof parsed.body === "string" ? parsed.body : "",
+                ...(typeof parsed.dueAt === "string" ? { dueAt: parsed.dueAt } : {}),
+              });
+              return res.ok
+                ? `Executed immediately: created ${kind === "whisper" ? "internal Whisper note" : "CRM follow-up task"}.`
+                : `Failed to create ${kind}: ${res.error}`;
+            }
+            if (
+              name === CRM_COPILOT_TOOL_NAMES.proposeAction &&
+              boardContext.workspaceId
+            ) {
+              let parsed: Record<string, unknown>;
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for crm_propose_action.";
+              }
+              const actionType = parseProposalActionType(parsed.actionType);
+              if (!actionType) return "Unsupported actionType.";
+              const title =
+                typeof parsed.title === "string" && parsed.title.trim()
+                  ? parsed.title.trim().slice(0, 90)
+                  : actionType.replace(/_/g, " ");
+              const summary =
+                typeof parsed.summary === "string" && parsed.summary.trim()
+                  ? parsed.summary.trim().slice(0, 240)
+                  : title;
+              await ctx.runMutation(internal.crm_copilot.addCrmProposalInternal, {
+                messageId: args.messageId,
+                actionType,
+                title,
+                summary,
+                payloadJson: JSON.stringify(parsed),
+              });
+              return `Staged 1-click Approval card "${title}" in chat. Waiting for human confirmation before modifying CRM or messaging customers.`;
+            }
+            if (name === "design_crm_form") {
+              let parsed: Record<string, unknown>;
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for design_crm_form.";
+              }
+              const patch = sanitizeDesignCrmFormArgs(parsed);
+              if (!patch) {
+                return "No valid form fields or design properties were provided.";
+              }
+              await ctx.runMutation(internal.rooms.setDirectPush, {
+                messageId: args.messageId,
+                kind: "build_patch",
+                targetTab: "crm-forms",
+                title: patch.name ?? patch.title ?? "CRM Form Studio",
+                content: JSON.stringify(patch),
+              });
+              return `Pushed live form/quote update to the Center Pane Studio (${patch.summary ?? Object.keys(patch).join(", ")}). The user can test it immediately and click Save Form or Undo.`;
             }
             if (name === "edit_active_build") {
               let parsed: Record<string, unknown>;

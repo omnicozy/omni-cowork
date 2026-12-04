@@ -73,7 +73,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: "The Workspace",
     links: [
-      { to: "/omni-growth", label: "Omni-Growth", icon: TrendingUp, badge: "Soon" },
+      { to: "/omni-growth", label: "Omni-Growth", icon: TrendingUp },
       { to: "/omni-erp", label: "Omni-ERP", icon: Boxes, badge: "Soon" },
     ],
   },

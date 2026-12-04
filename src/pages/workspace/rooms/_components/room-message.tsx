@@ -9,6 +9,11 @@ import MarkdownContent from "@/components/markdown-content.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import SentMessageQuotes from "@/components/sent-message-quotes.tsx";
 import DirectPushFallback from "@/components/direct-push-fallback.tsx";
+import CrmCopilotCard, {
+  type CrmFollowDirectiveItem,
+  type CrmProposalItem,
+  type CrmStepItem,
+} from "./crm-copilot-card.tsx";
 import {
   parseQuotedMessage,
   useOptionalWorkspaceEditorBridge,
@@ -100,10 +105,12 @@ export default function RoomMessage({
   message,
   names,
   onPinMemory,
+  onJumpToCrmDirective,
 }: {
   message: RoomMessageView;
   names: string[];
   onPinMemory?: (text: string) => Promise<void>;
+  onJumpToCrmDirective?: (directive: CrmFollowDirectiveItem) => void;
 }) {
   const bridge = useOptionalWorkspaceEditorBridge();
   if (message.senderType === "system") {
@@ -122,6 +129,11 @@ export default function RoomMessage({
       directPush?: { kind?: "text" | "build_patch"; content?: string; markdown?: string; status?: string };
     }
   ).directPush;
+  const crmMeta = message as unknown as {
+    crmSteps?: CrmStepItem[];
+    crmFollowDirective?: CrmFollowDirectiveItem;
+    crmProposals?: CrmProposalItem[];
+  };
   const fallbackText = dp?.content?.trim() || dp?.markdown?.trim();
   const showFallback =
     isAgent &&
@@ -161,6 +173,15 @@ export default function RoomMessage({
           isLive && <TypingDots />
         )}
         {showFallback && fallbackText && <DirectPushFallback content={fallbackText} />}
+        {isAgent && (
+          <CrmCopilotCard
+            messageId={message._id}
+            steps={crmMeta.crmSteps}
+            followDirective={crmMeta.crmFollowDirective}
+            proposals={crmMeta.crmProposals}
+            onJumpToDirective={onJumpToCrmDirective}
+          />
+        )}
         {message.status === "error" && (
           <p className="text-sm text-destructive">{message.error ?? "Something went wrong."}</p>
         )}

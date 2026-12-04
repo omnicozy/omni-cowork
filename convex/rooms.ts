@@ -60,7 +60,12 @@ export const list = query({
       .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
       .order("desc")
       .take(ROOM_LIMITS.roomsListed);
-    const rooms = allRooms.filter((r) => r.roomKind !== "meeting" && r.roomKind !== "lounge");
+    const rooms = allRooms.filter(
+      (r) =>
+        r.roomKind !== "meeting" &&
+        r.roomKind !== "lounge" &&
+        r.roomKind !== "app",
+    );
     return await Promise.all(
       rooms.map(async (r) => {
         const [docs, memories] = await Promise.all([
@@ -483,6 +488,9 @@ export const listMessages = query({
           trace: m.trace,
           instructionDraft: m.instructionDraft,
           directPush: m.directPush,
+          crmSteps: m.crmSteps,
+          crmFollowDirective: m.crmFollowDirective,
+          crmProposals: m.crmProposals,
         };
       });
   },
@@ -906,6 +914,64 @@ export const ensureMeetingRoom = mutation({
     });
     await ctx.db.patch("rooms", roomId, { lastActiveCanvasItemId: boardId });
     return roomId;
+  },
+});
+
+export const ensureAppRoom = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    appSlug: v.string(),
+    name: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const { user } = await requireMember(ctx, args.workspaceId);
+    const appSlug = cleanText(args.appSlug, "App slug", { min: 1, max: 60 })
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-");
+    const appName = cleanText(args.name ?? appSlug, "App name", {
+      min: 1,
+      max: 80,
+    });
+
+    const rooms = await ctx.db
+      .query("rooms")
+      .withIndex("by_workspace_and_last_message", (q) =>
+        q.eq("workspaceId", args.workspaceId),
+      )
+      .collect();
+    const existing = rooms.find(
+      (r) => r.roomKind === "app" && r.appSlug === appSlug,
+    );
+    if (existing) {
+      const currentUsers = existing.participantUserIds ?? [];
+      if (!currentUsers.includes(user._id)) {
+        await ctx.db.patch("rooms", existing._id, {
+          participantUserIds: [...currentUsers, user._id],
+        });
+      }
+      return existing._id;
+    }
+
+    const agents = await ctx.db
+      .query("agents")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .collect();
+    const defaultAgent =
+      agents.find((a) => a.systemRole === "chief_of_staff") ?? agents[0];
+    const nowIso = new Date().toISOString();
+
+    return await ctx.db.insert("rooms", {
+      workspaceId: args.workspaceId,
+      roomKind: "app",
+      appSlug,
+      name: appName,
+      ownerType: "internal",
+      facilitatorMode: false,
+      participantAgentIds: defaultAgent ? [defaultAgent._id] : [],
+      participantUserIds: [user._id],
+      createdBy: user._id,
+      lastMessageAt: nowIso,
+    });
   },
 });
 

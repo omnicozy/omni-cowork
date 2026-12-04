@@ -43,7 +43,8 @@ function WorkspaceShell() {
   const startInMeetingRoom = useMutation(api.onboarding.startInMeetingRoom);
   const isMeetingRoom = location.pathname.endsWith("/meeting");
   const isLoungeRoom = location.pathname.endsWith("/lounge");
-  const hasOwnRightPane = Boolean(agentId || roomId || isMeetingRoom || isLoungeRoom);
+  const isGrowthApp = location.pathname.endsWith("/omni-growth");
+  const hasOwnRightPane = Boolean(agentId || roomId || isMeetingRoom || isLoungeRoom || isGrowthApp);
   const showGlobalAssistant = !hasOwnRightPane && Boolean(rightPane?.open);
 
   useEffect(() => {

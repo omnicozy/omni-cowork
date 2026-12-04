@@ -45,6 +45,7 @@ export const channelTables = {
     endHour: v.number(),
     timezoneOffsetMinutes: v.number(),
     teamPhoneNumbers: v.optional(v.array(v.string())),
+    isDemo: v.optional(v.boolean()),
     updatedAt: v.string(),
   })
     .index("by_agent", ["agentId"])

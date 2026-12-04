@@ -1093,6 +1093,30 @@ export const handleInboundMessage = internalAction({
       return { skipped: prepared.skipReason };
     }
 
+    let crmState: {
+      conversationId: Id<"crmConversations">;
+      contactId: Id<"crmContacts">;
+      shouldAiReply: boolean;
+      escalated: boolean;
+    } | null = null;
+
+    if (prepared.trace.audience === "external") {
+      crmState = await ctx.runMutation(internal.crm.recordInboundFromWhatsApp, {
+        workspaceId: prepared.workspaceId,
+        channelId: prepared.channelId,
+        externalJid: args.remoteJid,
+        senderName: args.senderName,
+        content: args.text,
+      });
+      if (!crmState.shouldAiReply) {
+        return {
+          skipped: crmState.escalated
+            ? "Escalated to human"
+            : "Manual takeover active",
+        };
+      }
+    }
+
     const state = newStreamState();
     try {
       await streamReply({
@@ -1137,6 +1161,15 @@ export const handleInboundMessage = internalAction({
         overrideId: prepared.overrideId,
         overrideHasDailyLimit: prepared.overrideHasDailyLimit,
       });
+      if (crmState) {
+        await ctx.runMutation(internal.crm.recordOutboundAiFromWhatsApp, {
+          workspaceId: prepared.workspaceId,
+          conversationId: crmState.conversationId,
+          agentId: prepared.agentId,
+          agentName: prepared.agentName,
+          content: reply,
+        });
+      }
       await ctx.scheduler.runAfter(0, internal.ontology.extractAndLearnFromChat, {
         workspaceId: prepared.workspaceId,
         agentId: prepared.agentId,

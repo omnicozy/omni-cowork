@@ -9,11 +9,13 @@ import GovernancePage from "./_components/governance/governance-page.tsx";
 import MembersPage from "./_components/members-page.tsx";
 import WorkspaceSettingsPage from "./_components/workspace-settings-page.tsx";
 import BillingPage from "./_components/billing/billing-page.tsx";
+import GrowthCrmPage from "../growth/page.tsx";
 
 export default function CompanySectionPage({ slug }: { slug: string }) {
   const { workspaceId } = useParams();
   const section = ALL_SECTIONS.find((s) => s.slug === slug);
   if (!section) return <Navigate replace to={`/w/${workspaceId}`} />;
+  if (slug === "omni-growth") return <GrowthCrmPage />;
   if (slug === "knowledge") return <KnowledgePage />;
   if (slug === "governance") return <GovernancePage />;
   if (slug === "members") return <MembersPage />;

@@ -17,6 +17,7 @@ import { captureBoardSnapshot, captureWorkspaceSnapshot } from "@/pages/workspac
 import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 import RoomComposer, { type RoomComposerPayload } from "./room-composer.tsx";
 import RoomMessage from "./room-message.tsx";
+import type { CrmFollowDirectiveItem } from "./crm-copilot-card.tsx";
 
 type DirectPushField = {
   id?: string;
@@ -63,6 +64,12 @@ type ProjectChatPanelProps = {
   facilitatorMode?: boolean;
   onToggleFacilitator?: () => void;
   isMeeting?: boolean;
+  isApp?: boolean;
+  onPendingCrmDirective?: (
+    directive: CrmFollowDirectiveItem,
+    messageId: Id<"roomMessages">,
+  ) => void;
+  onJumpToCrmDirective?: (directive: CrmFollowDirectiveItem) => void;
   pageContext?: {
     title: string;
     url?: string;
@@ -87,6 +94,9 @@ export default function ProjectChatPanel({
   facilitatorMode,
   onToggleFacilitator,
   isMeeting = false,
+  isApp = false,
+  onPendingCrmDirective,
+  onJumpToCrmDirective,
   pageContext,
 }: ProjectChatPanelProps) {
   const { user } = useAuth();
@@ -110,6 +120,7 @@ export default function ProjectChatPanel({
   const [canAct, setCanAct] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const fallbackMarkedIdsRef = useRef<Set<string>>(new Set());
+  const handledDirectiveIdsRef = useRef<Set<string>>(new Set());
 
   const last = messages?.at(-1);
   const live = messages?.filter((m) => m.status === "pending" || m.status === "streaming") ?? [];
@@ -121,6 +132,22 @@ export default function ProjectChatPanel({
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages?.length, last?.content]);
+
+  useEffect(() => {
+    if (!onPendingCrmDirective || !messages) return;
+    for (const m of messages) {
+      const directive = (
+        m as unknown as { crmFollowDirective?: CrmFollowDirectiveItem }
+      ).crmFollowDirective;
+      if (
+        directive?.status === "pending" &&
+        !handledDirectiveIdsRef.current.has(directive.id)
+      ) {
+        handledDirectiveIdsRef.current.add(directive.id);
+        onPendingCrmDirective(directive, m._id);
+      }
+    }
+  }, [messages, onPendingCrmDirective]);
 
   useEffect(() => {
     if (!bridge || !messages) return;
@@ -278,7 +305,8 @@ export default function ProjectChatPanel({
     <div data-right-pane className="flex h-full min-h-0 flex-col bg-sidebar">
       <header className="flex h-12 shrink-0 items-center gap-1 border-b px-3">
         <h2 className="min-w-0 flex-1 truncate text-xs font-semibold">
-          {activeThread?.title ?? (isMeeting ? "Main meeting chat" : "Main project chat")}
+          {activeThread?.title ??
+            (isMeeting ? "Main meeting chat" : isApp ? `${roomName} chat` : "Main project chat")}
         </h2>
         {onToggleFacilitator && (
           <Button
@@ -370,7 +398,9 @@ export default function ProjectChatPanel({
               <p className="text-xs text-muted-foreground">
                 {isMeeting
                   ? "Share this temporary meeting chat, source docs, and memory. @mention an agent below or reset when done."
-                  : "Your project team shares this chat, its source docs, and memory. @mention an agent below to direct it."}
+                  : isApp
+                    ? "Your team and AI agents share this chat alongside the live app. Upload a screenshot or @mention an agent below."
+                    : "Your project team shares this chat, its source docs, and memory. @mention an agent below to direct it."}
               </p>
             </div>
             {onToggleFacilitator && (
@@ -407,6 +437,7 @@ export default function ProjectChatPanel({
                   message={m}
                   names={names}
                   onPinMemory={isArchived ? undefined : handlePinMemory}
+                  onJumpToCrmDirective={onJumpToCrmDirective}
                 />
               </div>
             ))}

@@ -35,7 +35,15 @@ export const roomSender = v.union(
 export const roomTables = {
   rooms: defineTable({
     workspaceId: v.id("workspaces"),
-    roomKind: v.optional(v.union(v.literal("project"), v.literal("meeting"), v.literal("lounge"))),
+    roomKind: v.optional(
+      v.union(
+        v.literal("project"),
+        v.literal("meeting"),
+        v.literal("lounge"),
+        v.literal("app"),
+      ),
+    ),
+    appSlug: v.optional(v.string()),
     name: v.string(),
     description: v.optional(v.string()),
     agenda: v.optional(v.string()),
@@ -102,6 +110,74 @@ export const roomTables = {
     canPushToCenterPane: v.optional(v.boolean()),
     buildTargetTab: v.optional(v.string()),
     hasPresentationBoard: v.optional(v.boolean()),
+    crmSteps: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          label: v.string(),
+          detail: v.optional(v.string()),
+          status: v.union(
+            v.literal("done"),
+            v.literal("waiting_approval"),
+            v.literal("approved"),
+            v.literal("dismissed"),
+          ),
+        }),
+      ),
+    ),
+    crmFollowDirective: v.optional(
+      v.object({
+        id: v.string(),
+        tab: v.union(
+          v.literal("inbox"),
+          v.literal("pipeline"),
+          v.literal("contacts"),
+          v.literal("links"),
+          v.literal("forms"),
+          v.literal("broadcasts"),
+          v.literal("settings"),
+        ),
+        contactId: v.optional(v.string()),
+        conversationId: v.optional(v.string()),
+        search: v.optional(v.string()),
+        highlightLabel: v.optional(v.string()),
+        draftReply: v.optional(v.string()),
+        broadcastDraft: v.optional(
+          v.object({
+            name: v.optional(v.string()),
+            targetStageId: v.optional(v.string()),
+            targetTag: v.optional(v.string()),
+            messageTemplate: v.optional(v.string()),
+          }),
+        ),
+        status: v.union(v.literal("pending"), v.literal("applied")),
+      }),
+    ),
+    crmProposals: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          actionType: v.union(
+            v.literal("move_stage"),
+            v.literal("update_contact"),
+            v.literal("send_whatsapp_reply"),
+            v.literal("upsert_rotator_link"),
+            v.literal("create_broadcast"),
+          ),
+          title: v.string(),
+          summary: v.string(),
+          payloadJson: v.string(),
+          status: v.union(
+            v.literal("pending"),
+            v.literal("approved"),
+            v.literal("dismissed"),
+          ),
+          error: v.optional(v.string()),
+          resolvedByName: v.optional(v.string()),
+          resolvedAt: v.optional(v.string()),
+        }),
+      ),
+    ),
   })
     .index("by_room", ["roomId"])
     .index("by_room_and_thread", ["roomId", "threadId"]),
