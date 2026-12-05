@@ -5,7 +5,7 @@ Items to complete before opening OMNI-COWORK publicly to real customers.
 ## 1. Authentication & Account Security (`convex/auth.ts`)
 - [ ] **Enable Email Verification:** Turn on email verification for Password sign-ups so users must confirm ownership of their email address before gaining access.
 - [x] **Tighten or Remove Auto-Linking by Email:** Once imported accounts are claimed or verified, disable unverified auto-linking in `convex/auth.ts` (`createOrUpdateUser`) so a new sign-up can never claim an existing email account without proof.
-- [ ] **Add Password Reset Flow:** Enable password reset emails so users who forget their password can recover their account without manual admin help.
+- [x] **Add Password Reset Flow:** Enable password reset emails so users who forget their password can recover their account without manual admin help.
 - [ ] **Optional — Social Login:** Add "Continue with Google" (or other OAuth providers supported by `@convex-dev/auth`) if desired.
 
 ## 2. Billing & Plan Upgrades

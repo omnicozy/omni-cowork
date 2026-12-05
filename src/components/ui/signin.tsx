@@ -47,10 +47,13 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
     const { isAuthenticated, isLoading } = useConvexAuth();
     const { signIn, signOut } = useAuthActions();
     const [open, setOpen] = useState(false);
-    const [flow, setFlow] = useState<"signIn" | "signUp">("signIn");
+    const [flow, setFlow] = useState<
+      "signIn" | "signUp" | "reset" | "reset-verification"
+    >("signIn");
     const [name, setName] = useState("");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
+    const [resetCode, setResetCode] = useState("");
     const [submitting, setSubmitting] = useState(false);
     const [formError, setFormError] = useState<string | null>(null);
 
@@ -79,7 +82,66 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
       e.preventDefault();
       setFormError(null);
       const trimmedEmail = email.trim().toLowerCase();
-      if (!trimmedEmail || !password) {
+      if (!trimmedEmail) {
+        setFormError("Please enter your email address.");
+        return;
+      }
+
+      if (flow === "reset") {
+        try {
+          setSubmitting(true);
+          const formData = new FormData();
+          formData.set("email", trimmedEmail);
+          formData.set("flow", "reset");
+          await signIn("password", formData);
+          setFlow("reset-verification");
+          setPassword("");
+          setResetCode("");
+          toast.success("Reset code sent! Check your email.");
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : "Could not send reset email.";
+          setFormError(message);
+        } finally {
+          setSubmitting(false);
+        }
+        return;
+      }
+
+      if (flow === "reset-verification") {
+        const trimmedCode = resetCode.trim();
+        if (!trimmedCode || password.length < 8) {
+          setFormError(
+            "Enter the verification code and a new password (at least 8 characters).",
+          );
+          return;
+        }
+        try {
+          setSubmitting(true);
+          const formData = new FormData();
+          formData.set("email", trimmedEmail);
+          formData.set("code", trimmedCode);
+          formData.set("newPassword", password);
+          formData.set("flow", "reset-verification");
+          await signIn("password", formData);
+          setOpen(false);
+          setPassword("");
+          setResetCode("");
+          setFlow("signIn");
+          toast.success("Password updated! You are now signed in.");
+        } catch (err) {
+          const message =
+            err instanceof Error
+              ? err.message
+              : "Invalid or expired code. Please try again.";
+          setFormError(message);
+        } finally {
+          setSubmitting(false);
+        }
+        return;
+      }
+
+      if (!password) {
         setFormError("Please enter both your email and password.");
         return;
       }
@@ -173,12 +235,20 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
               <DialogTitle>
                 {flow === "signIn"
                   ? "Sign in to OMNI-COWORK"
-                  : "Create your account"}
+                  : flow === "signUp"
+                    ? "Create your account"
+                    : flow === "reset"
+                      ? "Reset your password"
+                      : "Enter reset code"}
               </DialogTitle>
               <DialogDescription>
                 {flow === "signIn"
                   ? "Enter your email and password to open your workspaces."
-                  : "Set a password for your email to create your account."}
+                  : flow === "signUp"
+                    ? "Set a password for your email to create your account."
+                    : flow === "reset"
+                      ? "We'll send a verification code to your email address."
+                      : `Enter the code sent to ${email.trim().toLowerCase()} and choose a new password.`}
               </DialogDescription>
             </DialogHeader>
 
@@ -212,24 +282,64 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="auth-password">Password</Label>
-                <Input
-                  id="auth-password"
-                  type="password"
-                  required
-                  minLength={flow === "signUp" ? 8 : undefined}
-                  placeholder={
-                    flow === "signUp" ? "At least 8 characters" : "••••••••"
-                  }
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  disabled={submitting}
-                  autoComplete={
-                    flow === "signIn" ? "current-password" : "new-password"
-                  }
-                />
-              </div>
+              {flow === "reset-verification" && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="auth-reset-code">Verification Code</Label>
+                  <Input
+                    id="auth-reset-code"
+                    type="text"
+                    required
+                    placeholder="Enter code from email"
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value)}
+                    disabled={submitting}
+                    autoComplete="one-time-code"
+                  />
+                </div>
+              )}
+
+              {flow !== "reset" && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="auth-password">
+                      {flow === "reset-verification" ? "New Password" : "Password"}
+                    </Label>
+                    {flow === "signIn" && (
+                      <button
+                        type="button"
+                        className="cursor-pointer text-xs text-primary underline-offset-4 hover:underline"
+                        onClick={() => {
+                          setFlow("reset");
+                          setFormError(null);
+                        }}
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
+                  <Input
+                    id="auth-password"
+                    type="password"
+                    required
+                    minLength={
+                      flow === "signUp" || flow === "reset-verification"
+                        ? 8
+                        : undefined
+                    }
+                    placeholder={
+                      flow === "signUp" || flow === "reset-verification"
+                        ? "At least 8 characters"
+                        : "••••••••"
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    disabled={submitting}
+                    autoComplete={
+                      flow === "signIn" ? "current-password" : "new-password"
+                    }
+                  />
+                </div>
+              )}
 
               {formError && (
                 <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -239,7 +349,13 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
 
               <Button type="submit" className="w-full" disabled={submitting}>
                 {submitting && <Loader2 className="mr-2 size-4 animate-spin" />}
-                {flow === "signIn" ? "Sign In" : "Create Account"}
+                {flow === "signIn"
+                  ? "Sign In"
+                  : flow === "signUp"
+                    ? "Create Account"
+                    : flow === "reset"
+                      ? "Send Reset Code"
+                      : "Update Password"}
               </Button>
 
               <div className="text-center text-xs text-muted-foreground">
@@ -259,7 +375,9 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
                   </>
                 ) : (
                   <>
-                    Already have a password?{" "}
+                    {flow === "signUp"
+                      ? "Already have a password? "
+                      : "Remembered your password? "}
                     <button
                       type="button"
                       className="cursor-pointer font-medium text-primary underline-offset-4 hover:underline"
