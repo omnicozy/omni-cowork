@@ -20,8 +20,8 @@ jobs:
             set -e
             cd /opt/omni-cowork
             git pull origin main
-            npm ci
-            npm run build
+            pnpm install --frozen-lockfile
+            pnpm run build
             source /opt/omni-cowork/.env.deploy
             npx convex deploy --url "https://omni-api.growthteam.id" --admin-key "$CONVEX_ADMIN_KEY" -y
             systemctl restart omni-wa-gateway
