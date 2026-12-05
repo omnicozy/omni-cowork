@@ -175,7 +175,7 @@ export const CRM_COPILOT_TOOL_DEFINITIONS: ToolDefinition[] = [
     function: {
       name: CRM_COPILOT_TOOL_NAMES.proposeAction,
       description:
-        "Stage a state-changing or customer-facing CRM action for 1-click human Approve in the chat bubble (moving Pipeline stage, updating contact info/tags/dealValue, sending a WhatsApp reply, creating a Rotator Link, or creating a Broadcast draft). NEVER bypasses human approval.",
+        "Stage a state-changing or customer-facing CRM action for 1-click human Approve in the chat bubble (moving Pipeline stage, updating contact info/tags/dealValue, sending a WhatsApp reply, creating or updating a Rotator Link & its widgetDesign, or creating a Broadcast draft). NEVER bypasses human approval.",
       parameters: {
         type: "object",
         properties: {
@@ -209,9 +209,40 @@ export const CRM_COPILOT_TOOL_DEFINITIONS: ToolDefinition[] = [
             type: "string",
             description: "Customer WhatsApp reply text (for send_whatsapp_reply).",
           },
+          rotatorId: {
+            type: "string",
+            description:
+              "Optional existing rotator link ID to update (omit when creating a new rotator link).",
+          },
           rotatorName: { type: "string" },
           rotatorSlug: { type: "string" },
           rotatorMode: { type: "string", enum: ["round_robin", "random", "sequential"] },
+          widgetDesign: {
+            type: "object",
+            description:
+              "Optional WhatsApp widget design configuration for Talk-to-Design.",
+            properties: {
+              embedStyle: { type: "string", enum: ["floating_bubble", "inline_card"] },
+              position: { type: "string", enum: ["bottom_right", "bottom_left"] },
+              avatarType: { type: "string", enum: ["preset", "upload"] },
+              avatarPreset: {
+                type: "string",
+                enum: ["concierge", "whatsapp", "headset", "sparkles"],
+              },
+              brandName: { type: "string" },
+              greetingTitle: { type: "string" },
+              greetingMessage: { type: "string" },
+              ctaLabel: { type: "string" },
+              accentColor: {
+                type: "string",
+                description: "6-digit hex color (e.g. #10b981)",
+              },
+              surfaceTone: { type: "string", enum: ["light", "dark", "warm"] },
+              showOnlineDot: { type: "boolean" },
+              showOperatorAvatars: { type: "boolean" },
+              designNotes: { type: "string" },
+            },
+          },
           operators: {
             type: "array",
             items: {

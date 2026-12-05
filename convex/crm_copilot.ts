@@ -1,5 +1,10 @@
 import { ConvexError, v } from "convex/values";
-import { internalMutation, internalQuery, mutation } from "./_generated/server";
+import {
+  internalMutation,
+  internalQuery,
+  mutation,
+  type MutationCtx,
+} from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { requireEditorRole, requireRoomAccess } from "./lib/auth";
 import { assertNotSuspended } from "./lib/billing";
@@ -10,9 +15,10 @@ import {
   type CrmProposalActionType,
 } from "./lib/crm_copilot_tools";
 import { cleanText } from "./lib/validation";
+import { sanitizeRotatorWidgetDesign } from "./crm_intake";
 
 async function appendCrmStep(
-  ctx: { db: any },
+  ctx: Pick<MutationCtx, "db">,
   messageId: Id<"roomMessages">,
   step: {
     id: string;
@@ -30,7 +36,7 @@ async function appendCrmStep(
 }
 
 async function insertDecisionLineage(
-  ctx: { db: any },
+  ctx: Pick<MutationCtx, "db">,
   params: {
     workspaceId: Id<"workspaces">;
     userId?: Id<"users">;
@@ -97,14 +103,16 @@ export const inspectCrmInternal = internalQuery({
     }
 
     if (args.scope === "conversation_detail" && args.conversationId) {
-      let conv = null;
+      let conv = null as Awaited<
+        ReturnType<typeof ctx.db.get<"crmConversations">>
+      >;
       try {
         conv = await ctx.db.get(
           "crmConversations",
           args.conversationId as Id<"crmConversations">,
         );
       } catch {
-        conv = null;
+        // Invalid ID format returns null
       }
       if (!conv || conv.workspaceId !== args.workspaceId) {
         return { error: "Conversation not found in this workspace." };
@@ -249,6 +257,24 @@ export const inspectCrmInternal = internalQuery({
           status: l.status,
           clicks: l.clicks,
           operators: l.operators,
+          widgetDesign: l.widgetDesign
+            ? {
+                embedStyle: l.widgetDesign.embedStyle,
+                position: l.widgetDesign.position,
+                avatarType: l.widgetDesign.avatarType,
+                avatarPreset: l.widgetDesign.avatarPreset,
+                hasUploadedAvatar: Boolean(l.widgetDesign.avatarStorageId),
+                brandName: l.widgetDesign.brandName,
+                greetingTitle: l.widgetDesign.greetingTitle,
+                greetingMessage: l.widgetDesign.greetingMessage,
+                ctaLabel: l.widgetDesign.ctaLabel,
+                accentColor: l.widgetDesign.accentColor,
+                surfaceTone: l.widgetDesign.surfaceTone,
+                showOnlineDot: l.widgetDesign.showOnlineDot,
+                showOperatorAvatars: l.widgetDesign.showOperatorAvatars,
+                designNotes: l.widgetDesign.designNotes,
+              }
+            : undefined,
         })),
       };
     }
@@ -536,14 +562,16 @@ export const executeInternalNoteInternal = internalMutation({
       if (!args.conversationId) {
         return { ok: false, error: "conversationId is required for a Whisper note." };
       }
-      let conv = null;
+      let conv = null as Awaited<
+        ReturnType<typeof ctx.db.get<"crmConversations">>
+      >;
       try {
         conv = await ctx.db.get(
           "crmConversations",
           args.conversationId as Id<"crmConversations">,
         );
       } catch {
-        conv = null;
+        // Invalid ID format returns null
       }
       if (!conv || conv.workspaceId !== args.workspaceId) {
         return { ok: false, error: "Conversation not found in this workspace." };
@@ -900,76 +928,178 @@ export const resolveCrmProposal = mutation({
         highlightLabel: contact?.name ?? "Inbox Reply",
       };
     } else if (actionType === "upsert_rotator_link") {
-      const linkName = cleanText(String(payload.rotatorName ?? target.title), "Link name", {
-        min: 1,
-        max: 120,
-      });
-      const rawSlug = String(payload.rotatorSlug ?? linkName)
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9-]+/g, "-")
-        .replace(/-{2,}/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, 80);
-      if (rawSlug.length < 2) {
-        throw new ConvexError({ code: "BAD_REQUEST", message: "Slug too short" });
-      }
-      const existingSlug = await ctx.db
-        .query("crmRotatorLinks")
-        .withIndex("by_slug", (q) => q.eq("slug", rawSlug))
-        .unique();
-      const slug = existingSlug ? `${rawSlug}-${String(Date.now()).slice(-4)}` : rawSlug;
-      const mode =
-        payload.rotatorMode === "random" || payload.rotatorMode === "sequential"
-          ? payload.rotatorMode
-          : "round_robin";
-      const operatorsRaw = Array.isArray(payload.operators) ? payload.operators : [];
-      const operators = operatorsRaw
-        .filter((o): o is { name?: string; phone?: string } => Boolean(o && typeof o === "object"))
-        .map((o, idx) => ({
-          id: `op_${Date.now()}_${idx}`,
-          name: String(o.name ?? "Operator").trim().slice(0, 80),
-          phone: String(o.phone ?? "").replace(/\D/g, "").slice(0, 24),
-          active: true,
-        }))
-        .filter((o) => o.name.length > 0 && o.phone.length >= 6);
-      if (operators.length === 0) {
-        throw new ConvexError({
-          code: "BAD_REQUEST",
-          message: "At least one operator with a valid phone number is required",
+      const sanitizedWidgetDesign = sanitizeRotatorWidgetDesign(payload.widgetDesign);
+      const rawRotatorId =
+        typeof payload.rotatorId === "string" && payload.rotatorId.trim().length > 0
+          ? (payload.rotatorId.trim() as Id<"crmRotatorLinks">)
+          : undefined;
+
+      if (rawRotatorId) {
+        const existing = await ctx.db.get("crmRotatorLinks", rawRotatorId);
+        if (!existing) {
+          throw new ConvexError({ code: "NOT_FOUND", message: "Rotator link not found" });
+        }
+        if (existing.workspaceId !== room.workspaceId) {
+          throw new ConvexError({
+            code: "FORBIDDEN",
+            message: "Rotator link does not belong to this workspace",
+          });
+        }
+
+        const linkName =
+          typeof payload.rotatorName === "string" && payload.rotatorName.trim().length > 0
+            ? cleanText(payload.rotatorName, "Link name", { min: 1, max: 120 })
+            : existing.name;
+
+        let slug = existing.slug;
+        if (typeof payload.rotatorSlug === "string" && payload.rotatorSlug.trim().length > 0) {
+          const rawSlug = payload.rotatorSlug
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, "-")
+            .replace(/-{2,}/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 80);
+          if (rawSlug.length < 2) {
+            throw new ConvexError({ code: "BAD_REQUEST", message: "Slug too short" });
+          }
+          const existingSlug = await ctx.db
+            .query("crmRotatorLinks")
+            .withIndex("by_slug", (q) => q.eq("slug", rawSlug))
+            .unique();
+          if (existingSlug && existingSlug._id !== existing._id) {
+            throw new ConvexError({
+              code: "CONFLICT",
+              message: "This rotator slug is already in use",
+            });
+          }
+          slug = rawSlug;
+        }
+
+        const mode =
+          payload.rotatorMode === "round_robin" ||
+          payload.rotatorMode === "random" ||
+          payload.rotatorMode === "sequential"
+            ? payload.rotatorMode
+            : existing.mode;
+
+        let operators = existing.operators;
+        if (Array.isArray(payload.operators) && payload.operators.length > 0) {
+          const parsedOperators = payload.operators
+            .filter((o): o is { name?: string; phone?: string } => Boolean(o && typeof o === "object"))
+            .map((o, idx) => ({
+              id: `op_${Date.now()}_${idx}`,
+              name: String(o.name ?? "Operator").trim().slice(0, 80),
+              phone: String(o.phone ?? "").replace(/\D/g, "").slice(0, 24),
+              active: true,
+            }))
+            .filter((o) => o.name.length > 0 && o.phone.length >= 6);
+          if (parsedOperators.length === 0) {
+            throw new ConvexError({
+              code: "BAD_REQUEST",
+              message: "At least one operator with a valid phone number is required",
+            });
+          }
+          operators = parsedOperators;
+        }
+
+        const mergedWidgetDesign = sanitizedWidgetDesign
+          ? {
+              ...(existing.widgetDesign ?? {}),
+              ...sanitizedWidgetDesign,
+              ...(sanitizedWidgetDesign.avatarStorageId !== undefined
+                ? { avatarStorageId: sanitizedWidgetDesign.avatarStorageId }
+                : existing.widgetDesign?.avatarStorageId !== undefined
+                  ? { avatarStorageId: existing.widgetDesign.avatarStorageId }
+                  : {}),
+            }
+          : existing.widgetDesign;
+
+        await ctx.db.patch("crmRotatorLinks", existing._id, {
+          name: linkName,
+          slug,
+          mode,
+          operators,
+          ...(mergedWidgetDesign ? { widgetDesign: mergedWidgetDesign } : {}),
+          updatedAt: nowIso,
         });
+        followDirective = {
+          tab: "links",
+          highlightLabel: linkName,
+        };
+      } else {
+        const linkName = cleanText(String(payload.rotatorName ?? target.title), "Link name", {
+          min: 1,
+          max: 120,
+        });
+        const rawSlug = String(payload.rotatorSlug ?? linkName)
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, "-")
+          .replace(/-{2,}/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 80);
+        if (rawSlug.length < 2) {
+          throw new ConvexError({ code: "BAD_REQUEST", message: "Slug too short" });
+        }
+        const existingSlug = await ctx.db
+          .query("crmRotatorLinks")
+          .withIndex("by_slug", (q) => q.eq("slug", rawSlug))
+          .unique();
+        const slug = existingSlug ? `${rawSlug}-${String(Date.now()).slice(-4)}` : rawSlug;
+        const mode =
+          payload.rotatorMode === "random" || payload.rotatorMode === "sequential"
+            ? payload.rotatorMode
+            : "round_robin";
+        const operatorsRaw = Array.isArray(payload.operators) ? payload.operators : [];
+        const operators = operatorsRaw
+          .filter((o): o is { name?: string; phone?: string } => Boolean(o && typeof o === "object"))
+          .map((o, idx) => ({
+            id: `op_${Date.now()}_${idx}`,
+            name: String(o.name ?? "Operator").trim().slice(0, 80),
+            phone: String(o.phone ?? "").replace(/\D/g, "").slice(0, 24),
+            active: true,
+          }))
+          .filter((o) => o.name.length > 0 && o.phone.length >= 6);
+        if (operators.length === 0) {
+          throw new ConvexError({
+            code: "BAD_REQUEST",
+            message: "At least one operator with a valid phone number is required",
+          });
+        }
+        const channels = await ctx.db
+          .query("whatsappChannels")
+          .withIndex("by_workspace", (q) => q.eq("workspaceId", room.workspaceId))
+          .take(20);
+        const companyCh =
+          channels.find((c) => (c.scope === "workspace" || !c.agentId) && c.status === "connected") ??
+          channels.find((c) => c.scope === "workspace" || !c.agentId) ??
+          channels[0];
+        const fallbackPhone =
+          companyCh?.phoneNumber?.replace(/\D/g, "") ||
+          String(payload.companyPhone ?? "").replace(/\D/g, "").slice(0, 24) ||
+          undefined;
+        await ctx.db.insert("crmRotatorLinks", {
+          workspaceId: room.workspaceId,
+          name: linkName,
+          slug,
+          mode,
+          status: "active",
+          ...(companyCh ? { companyChannelId: companyCh._id } : {}),
+          ...(fallbackPhone && fallbackPhone.length >= 6 ? { companyPhone: fallbackPhone } : {}),
+          operators,
+          ...(sanitizedWidgetDesign ? { widgetDesign: sanitizedWidgetDesign } : {}),
+          nextOperatorIndex: 0,
+          clicks: 0,
+          createdBy: user._id,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        followDirective = {
+          tab: "links",
+          highlightLabel: linkName,
+        };
       }
-      const channels = await ctx.db
-        .query("whatsappChannels")
-        .withIndex("by_workspace", (q) => q.eq("workspaceId", room.workspaceId))
-        .take(20);
-      const companyCh =
-        channels.find((c) => (c.scope === "workspace" || !c.agentId) && c.status === "connected") ??
-        channels.find((c) => c.scope === "workspace" || !c.agentId) ??
-        channels[0];
-      const fallbackPhone =
-        companyCh?.phoneNumber?.replace(/\D/g, "") ||
-        String(payload.companyPhone ?? "").replace(/\D/g, "").slice(0, 24) ||
-        undefined;
-      await ctx.db.insert("crmRotatorLinks", {
-        workspaceId: room.workspaceId,
-        name: linkName,
-        slug,
-        mode,
-        status: "active",
-        ...(companyCh ? { companyChannelId: companyCh._id } : {}),
-        ...(fallbackPhone && fallbackPhone.length >= 6 ? { companyPhone: fallbackPhone } : {}),
-        operators,
-        nextOperatorIndex: 0,
-        clicks: 0,
-        createdBy: user._id,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      });
-      followDirective = {
-        tab: "links",
-        highlightLabel: linkName,
-      };
     } else if (actionType === "create_broadcast") {
       const broadcastName = cleanText(
         String(payload.broadcastName ?? target.title),

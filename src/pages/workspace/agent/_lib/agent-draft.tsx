@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@/convex/_generated/api.js";
 import { sameConfig } from "@/convex/lib/agent_config.ts";
+import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
 import {
   AgentDraftContext,
   toConfig,
@@ -37,6 +38,23 @@ export function AgentDraftProvider({
   const save = useCallback(async () => {
     await saveDraft({ agentId: agent._id, config: draft });
   }, [saveDraft, agent._id, draft]);
+
+  const bridge = useOptionalWorkspaceEditorBridge();
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.registerUndoProvider({
+      id: `agent-draft-${agent._id}`,
+      captureUndo: () => {
+        const snapshot = structuredClone(draftRef.current);
+        return () => setDraft(snapshot);
+      },
+    });
+  }, [bridge, agent._id]);
 
   const value = useMemo(
     () => ({ agent, draft, isDirty, setField, replaceDraft: setDraft, save }),

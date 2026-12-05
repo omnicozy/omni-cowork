@@ -18,6 +18,7 @@ import WorkspaceProposalCards, {
   type RoomAssistantProposal,
   type WorkspaceNavDirectiveItem,
 } from "./workspace-proposal-cards.tsx";
+import UiActionPlanCard from "./ui-action-plan-card.tsx";
 import {
   parseQuotedMessage,
   useOptionalWorkspaceEditorBridge,
@@ -38,6 +39,29 @@ function TypingDots() {
       ))}
     </span>
   );
+}
+
+function LiveProgressStatus({ text }: { text: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="inline-flex max-w-full items-center gap-2 rounded-full border border-border/60 bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground"
+    >
+      <span className="relative flex size-2 shrink-0">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary/60 opacity-75" />
+        <span className="relative inline-flex size-2 rounded-full bg-primary" />
+      </span>
+      <span className="truncate font-medium animate-pulse">{text}</span>
+    </div>
+  );
+}
+
+function isTransientToolProgress(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 120 || trimmed.includes("\n")) return false;
+  if (/[*`[\]#]/.test(trimmed)) return false;
+  return /(?:\.\.\.|…)$/.test(trimmed);
 }
 
 function MessageQuickActions({
@@ -110,11 +134,13 @@ export default function RoomMessage({
   names,
   onPinMemory,
   onJumpToCrmDirective,
+  getPageContext,
 }: {
   message: RoomMessageView;
   names: string[];
   onPinMemory?: (text: string) => Promise<void>;
   onJumpToCrmDirective?: (directive: CrmFollowDirectiveItem) => void;
+  getPageContext?: () => string;
 }) {
   const bridge = useOptionalWorkspaceEditorBridge();
   if (message.senderType === "system") {
@@ -134,12 +160,20 @@ export default function RoomMessage({
     }
   ).directPush;
   const crmMeta = message as unknown as {
+    progress?: string;
     crmSteps?: CrmStepItem[];
     crmFollowDirective?: CrmFollowDirectiveItem;
     crmProposals?: CrmProposalItem[];
     proposals?: RoomAssistantProposal[];
     workspaceNavDirective?: WorkspaceNavDirectiveItem;
   };
+  const explicitProgress = crmMeta.progress?.trim();
+  const showContentAsProgress =
+    isAgent &&
+    isLive &&
+    !explicitProgress &&
+    Boolean(renderedContent) &&
+    isTransientToolProgress(renderedContent);
   const fallbackText = dp?.content?.trim() || dp?.markdown?.trim();
   const showFallback =
     isAgent &&
@@ -168,7 +202,12 @@ export default function RoomMessage({
           )}
         </p>
         {parsedHuman && <SentMessageQuotes quotes={parsedHuman.quotes} variant="flat" />}
-        {renderedContent ? (
+        {isAgent && isLive && explicitProgress && (
+          <LiveProgressStatus text={explicitProgress} />
+        )}
+        {showContentAsProgress ? (
+          <LiveProgressStatus text={renderedContent.trim()} />
+        ) : renderedContent ? (
           <MarkdownContent
             text={renderedContent}
             highlightNames={names}
@@ -176,7 +215,7 @@ export default function RoomMessage({
             className={message.status === "error" ? "text-destructive" : undefined}
           />
         ) : (
-          isLive && <TypingDots />
+          isLive && !explicitProgress && <TypingDots />
         )}
         {showFallback && fallbackText && <DirectPushFallback content={fallbackText} />}
         {isAgent && (
@@ -193,6 +232,13 @@ export default function RoomMessage({
               proposals={crmMeta.crmProposals}
               onJumpToDirective={onJumpToCrmDirective}
             />
+            {message.uiActionPlan && (
+              <UiActionPlanCard
+                messageId={message._id}
+                plan={message.uiActionPlan}
+                getPageContext={getPageContext}
+              />
+            )}
           </>
         )}
         {message.status === "error" && (

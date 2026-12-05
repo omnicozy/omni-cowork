@@ -3,9 +3,16 @@ import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { requireAgentAccess, requireEditorRole, requireMember, requireRoomAccess } from "./lib/auth";
+import {
+  assertSameWorkspace,
+  requireAgentAccess,
+  requireEditorRole,
+  requireMember,
+  requireRoomAccess,
+} from "./lib/auth";
 import { dispatchRuns } from "./lib/room_orchestrator";
-import { cleanPageContext } from "./lib/page_context";
+import { cleanPageContext, type CleanedPageContext } from "./lib/page_context";
+import { cleanUiSnapshot } from "./lib/ui_snapshot";
 import { PROJECT_LIMITS } from "./lib/project_context";
 import { ROOM_LIMITS } from "./lib/room_limits";
 import { parseLoungeAddressed, parseMentions } from "./lib/room_prompt";
@@ -13,7 +20,7 @@ import { cleanText } from "./lib/validation";
 import { applyWorkspaceAssistantProposal } from "./lib/proposal_apply";
 import { assistantProposal } from "./schema/assistant";
 import { pageContext } from "./schema/page_context";
-import { projectOwnerType, projectStage } from "./schema/rooms";
+import { projectOwnerType, projectStage, uiActionPlan } from "./schema/rooms";
 
 async function cleanLinkedSops(
   ctx: QueryCtx,
@@ -567,6 +574,7 @@ export const listMessages = query({
           crmProposals: m.crmProposals,
           proposals: m.proposals,
           workspaceNavDirective: m.workspaceNavDirective,
+          uiActionPlan: m.uiActionPlan,
         };
       });
   },
@@ -808,6 +816,225 @@ export const resolveInstructionDraft = mutation({
   },
 });
 
+const VALID_UI_ACTION_PLAN_TRANSITIONS: Record<string, readonly string[]> = {
+  proposed: ["approved", "cancelled"],
+  approved: ["completed", "stopped"],
+};
+
+export const setUiActionPlan = internalMutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    plan: uiActionPlan,
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message) return null;
+    await ctx.db.patch("roomMessages", args.messageId, {
+      uiActionPlan: args.plan,
+    });
+    return null;
+  },
+});
+
+export const resolveUiActionPlan = mutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    workspaceId: v.optional(v.id("workspaces")),
+    planId: v.optional(v.string()),
+    status: v.union(
+      v.literal("approved"),
+      v.literal("cancelled"),
+      v.literal("completed"),
+      v.literal("stopped"),
+    ),
+    completedSteps: v.optional(v.number()),
+    error: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message?.uiActionPlan) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "UI action plan not found" });
+    }
+    if (args.planId !== undefined && message.uiActionPlan.id !== args.planId) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "UI action plan not found" });
+    }
+    const { room, user } = await requireRoomAccess(ctx, message.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    if (args.workspaceId !== undefined) {
+      assertSameWorkspace(args.workspaceId, room.workspaceId, "Room");
+    }
+    if (message.trace?.project?.workspaceId !== undefined) {
+      assertSameWorkspace(room.workspaceId, message.trace.project.workspaceId, "Message");
+    }
+    if (message.uiActionPlan.agentId !== undefined) {
+      const planAgent = await ctx.db.get("agents", message.uiActionPlan.agentId);
+      assertSameWorkspace(room.workspaceId, planAgent?.workspaceId, "Agent");
+    }
+    const currentStatus = message.uiActionPlan.status;
+    const allowedNext = VALID_UI_ACTION_PLAN_TRANSITIONS[currentStatus] ?? [];
+    if (!allowedNext.includes(args.status)) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: `Cannot transition UI action plan from "${currentStatus}" to "${args.status}"`,
+      });
+    }
+    const actorName = user.name ?? user.email ?? "Teammate";
+    const completedSteps =
+      args.completedSteps !== undefined
+        ? Math.max(0, Math.min(message.uiActionPlan.steps.length, Math.round(args.completedSteps)))
+        : args.status === "completed"
+          ? message.uiActionPlan.steps.length
+          : message.uiActionPlan.completedSteps;
+    const errorText =
+      args.error !== undefined ? args.error.trim().slice(0, 400) || undefined : message.uiActionPlan.error;
+    await ctx.db.patch("roomMessages", message._id, {
+      uiActionPlan: {
+        ...message.uiActionPlan,
+        status: args.status,
+        ...(completedSteps !== undefined ? { completedSteps } : {}),
+        ...(errorText !== undefined ? { error: errorText } : {}),
+        ...(args.status === "completed" ? { executedAt: new Date().toISOString() } : {}),
+        resolvedAt: new Date().toISOString(),
+        resolvedByName: actorName,
+      },
+    });
+    return { status: args.status };
+  },
+});
+
+const MAX_INSPECT_CHAIN_DEPTH = 4;
+
+export const submitUiInspectionResult = mutation({
+  args: {
+    messageId: v.id("roomMessages"),
+    workspaceId: v.optional(v.id("workspaces")),
+    planId: v.string(),
+    uiSnapshot: v.optional(v.string()),
+    pageContext: v.optional(v.union(v.string(), pageContext)),
+    error: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const message = await ctx.db.get("roomMessages", args.messageId);
+    if (!message?.uiActionPlan || message.uiActionPlan.id !== args.planId) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "UI action plan not found" });
+    }
+    const { room, user } = await requireRoomAccess(ctx, message.roomId);
+    await requireEditorRole(ctx, room.workspaceId);
+    if (args.workspaceId !== undefined) {
+      assertSameWorkspace(args.workspaceId, room.workspaceId, "Room");
+    }
+    if (message.trace?.project?.workspaceId !== undefined) {
+      assertSameWorkspace(room.workspaceId, message.trace.project.workspaceId, "Message");
+    }
+    if (message.uiActionPlan.agentId !== undefined) {
+      const planAgent = await ctx.db.get("agents", message.uiActionPlan.agentId);
+      assertSameWorkspace(room.workspaceId, planAgent?.workspaceId, "Agent");
+    }
+    if (message.uiActionPlan.status !== "approved") {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: `Cannot complete inspection for UI action plan in status "${message.uiActionPlan.status}"`,
+      });
+    }
+
+    const currentInspectDepth = message.trace?.inspectChainDepth ?? 0;
+    const nextInspectDepth = currentInspectDepth + 1;
+    if (nextInspectDepth > MAX_INSPECT_CHAIN_DEPTH) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: `Inspection chain depth limit (${MAX_INSPECT_CHAIN_DEPTH}) exceeded.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const actorName = user.name ?? user.email ?? "Teammate";
+    const errorText =
+      args.error !== undefined ? args.error.trim().slice(0, 400) || undefined : undefined;
+    await ctx.db.patch("roomMessages", message._id, {
+      uiActionPlan: {
+        ...message.uiActionPlan,
+        status: "completed",
+        completedSteps: errorText
+          ? (message.uiActionPlan.completedSteps ?? 0)
+          : message.uiActionPlan.steps.length,
+        ...(errorText !== undefined ? { error: errorText } : {}),
+        executedAt: now,
+        resolvedAt: now,
+        resolvedByName: actorName,
+      },
+    });
+
+    if (room.status === "archived") {
+      return { status: "completed" as const, continued: false };
+    }
+
+    const targetAgentId =
+      message.uiActionPlan.agentId ??
+      (message.sender.type === "agent" ? message.sender.agentId : undefined);
+    if (!targetAgentId) {
+      return { status: "completed" as const, continued: false };
+    }
+
+    let cleanedPageCtx: CleanedPageContext | undefined;
+    if (typeof args.pageContext === "string") {
+      const trimmed = args.pageContext.trim();
+      if (trimmed) {
+        let parsedObj: unknown;
+        if (trimmed.startsWith("{")) {
+          try {
+            parsedObj = JSON.parse(trimmed);
+          } catch {
+            parsedObj = undefined;
+          }
+        }
+        if (parsedObj && typeof parsedObj === "object" && !Array.isArray(parsedObj)) {
+          const rec = parsedObj as Record<string, unknown>;
+          cleanedPageCtx = cleanPageContext({
+            url: typeof rec.url === "string" ? rec.url : "",
+            title: typeof rec.title === "string" ? rec.title : trimmed.slice(0, 300),
+            selection: typeof rec.selection === "string" ? rec.selection : undefined,
+            text: typeof rec.text === "string" ? rec.text : undefined,
+            screenshotDataUrl:
+              typeof rec.screenshotDataUrl === "string" ? rec.screenshotDataUrl : undefined,
+            canAct: typeof rec.canAct === "boolean" ? rec.canAct : undefined,
+          });
+        } else {
+          cleanedPageCtx = cleanPageContext({
+            url: trimmed.startsWith("/") ? trimmed : "",
+            title: trimmed.slice(0, 300),
+            text: trimmed,
+          });
+        }
+      }
+    } else if (args.pageContext) {
+      cleanedPageCtx = cleanPageContext(args.pageContext);
+    }
+
+    const cleanedSnapshot = cleanUiSnapshot(args.uiSnapshot);
+    const continuationPrompt = errorText
+      ? `[Inspector step finished with error: ${errorText}. Inspect the current screen snapshot and decide next step.]`
+      : "[Inspector completed the visual navigation/click steps. Here is the fresh snapshot of the screen now open. Continue the user's task.]";
+
+    await dispatchRuns(ctx, {
+      room,
+      parent: message,
+      targetAgentIds: [targetAgentId],
+      pageContext: cleanedPageCtx,
+      uiSnapshot: cleanedSnapshot,
+      inspectContinuation: {
+        prompt: continuationPrompt,
+        depth: nextInspectDepth,
+      },
+    });
+
+    return {
+      status: "completed" as const,
+      continued: true,
+      inspectChainDepth: nextInspectDepth,
+    };
+  },
+});
+
 /** A person posts a message. @mentioned agents run; with no mention, every agent hears it and may stay silent. */
 export const send = mutation({
   args: {
@@ -815,6 +1042,7 @@ export const send = mutation({
     threadId: v.optional(v.id("projectThreads")),
     content: v.string(),
     pageContext: v.optional(pageContext),
+    uiSnapshot: v.optional(v.string()),
     activeCanvasItemId: v.optional(v.id("projectCanvasItems")),
     userEditedCanvas: v.optional(v.boolean()),
     imageDataUrl: v.optional(v.string()),
@@ -846,6 +1074,7 @@ export const send = mutation({
     }
     const content = cleanText(args.content, "Message", { min: 1, max: ROOM_LIMITS.messageLength });
     const pageCtx = cleanPageContext(args.pageContext);
+    const uiSnapshot = cleanUiSnapshot(args.uiSnapshot);
     const rawImage = args.imageDataUrl?.trim();
     const safeImageDataUrl =
       rawImage && rawImage.startsWith("data:image/") && rawImage.length <= 600_000
@@ -960,6 +1189,7 @@ export const send = mutation({
       parent,
       targetAgentIds,
       pageContext: pageCtx,
+      uiSnapshot,
       activeCanvasItemId: args.activeCanvasItemId,
       userEditedCanvas: args.userEditedCanvas,
       imageDataUrl: safeImageDataUrl,

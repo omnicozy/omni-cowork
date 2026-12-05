@@ -18,6 +18,7 @@ import {
   crmLeadFormFieldValidator,
   crmRotatorMode,
   crmRotatorOperatorValidator,
+  crmRotatorWidgetDesignValidator,
 } from "./schema/crm";
 
 function assertSameWorkspace<T extends { workspaceId: Id<"workspaces"> }>(
@@ -155,9 +156,143 @@ function applyRotatorTemplate(
     .trim();
 }
 
+const VALID_EMBED_STYLES = new Set(["floating_bubble", "inline_card"] as const);
+const VALID_WIDGET_POSITIONS = new Set(["bottom_right", "bottom_left"] as const);
+const VALID_AVATAR_TYPES = new Set(["preset", "upload"] as const);
+const VALID_AVATAR_PRESETS = new Set(["concierge", "whatsapp", "headset", "sparkles"] as const);
+const VALID_SURFACE_TONES = new Set(["light", "dark", "warm"] as const);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+export function sanitizeRotatorWidgetDesign(raw: unknown):
+  | {
+      embedStyle?: "floating_bubble" | "inline_card";
+      position?: "bottom_right" | "bottom_left";
+      avatarType?: "preset" | "upload";
+      avatarPreset?: "concierge" | "whatsapp" | "headset" | "sparkles";
+      avatarStorageId?: Id<"_storage">;
+      brandName?: string;
+      greetingTitle?: string;
+      greetingMessage?: string;
+      ctaLabel?: string;
+      accentColor?: string;
+      surfaceTone?: "light" | "dark" | "warm";
+      showOnlineDot?: boolean;
+      showOperatorAvatars?: boolean;
+      designNotes?: string;
+    }
+  | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const input = raw as Record<string, unknown>;
+
+  let accentColor: string | undefined;
+  if (typeof input.accentColor === "string") {
+    const trimmed = input.accentColor.trim();
+    if (trimmed.length > 0) {
+      if (!HEX_COLOR_RE.test(trimmed)) {
+        throw new ConvexError({
+          code: "BAD_REQUEST",
+          message: "Accent color must be a valid 6-digit hex color (e.g. #10b981)",
+        });
+      }
+      accentColor = trimmed;
+    }
+  }
+
+  const brandName =
+    typeof input.brandName === "string"
+      ? cleanOptionalText(input.brandName, "Brand name", 80)
+      : undefined;
+  const greetingTitle =
+    typeof input.greetingTitle === "string"
+      ? cleanOptionalText(input.greetingTitle, "Greeting title", 100)
+      : undefined;
+  const greetingMessage =
+    typeof input.greetingMessage === "string"
+      ? cleanOptionalText(input.greetingMessage, "Greeting message", 300)
+      : undefined;
+  const ctaLabel =
+    typeof input.ctaLabel === "string"
+      ? cleanOptionalText(input.ctaLabel, "CTA label", 40)
+      : undefined;
+  const designNotes =
+    typeof input.designNotes === "string"
+      ? cleanOptionalText(input.designNotes, "Design notes", 300)
+      : undefined;
+
+  const embedStyle =
+    typeof input.embedStyle === "string" &&
+    VALID_EMBED_STYLES.has(input.embedStyle as "floating_bubble" | "inline_card")
+      ? (input.embedStyle as "floating_bubble" | "inline_card")
+      : undefined;
+  const position =
+    typeof input.position === "string" &&
+    VALID_WIDGET_POSITIONS.has(input.position as "bottom_right" | "bottom_left")
+      ? (input.position as "bottom_right" | "bottom_left")
+      : undefined;
+  const avatarType =
+    typeof input.avatarType === "string" &&
+    VALID_AVATAR_TYPES.has(input.avatarType as "preset" | "upload")
+      ? (input.avatarType as "preset" | "upload")
+      : undefined;
+  const avatarPreset =
+    typeof input.avatarPreset === "string" &&
+    VALID_AVATAR_PRESETS.has(
+      input.avatarPreset as "concierge" | "whatsapp" | "headset" | "sparkles",
+    )
+      ? (input.avatarPreset as "concierge" | "whatsapp" | "headset" | "sparkles")
+      : undefined;
+  const surfaceTone =
+    typeof input.surfaceTone === "string" &&
+    VALID_SURFACE_TONES.has(input.surfaceTone as "light" | "dark" | "warm")
+      ? (input.surfaceTone as "light" | "dark" | "warm")
+      : undefined;
+
+  const avatarStorageId =
+    typeof input.avatarStorageId === "string" && input.avatarStorageId.trim().length > 0
+      ? (input.avatarStorageId.trim() as Id<"_storage">)
+      : undefined;
+
+  const showOnlineDot =
+    typeof input.showOnlineDot === "boolean" ? input.showOnlineDot : undefined;
+  const showOperatorAvatars =
+    typeof input.showOperatorAvatars === "boolean" ? input.showOperatorAvatars : undefined;
+
+  const result = {
+    ...(embedStyle !== undefined ? { embedStyle } : {}),
+    ...(position !== undefined ? { position } : {}),
+    ...(avatarType !== undefined ? { avatarType } : {}),
+    ...(avatarPreset !== undefined ? { avatarPreset } : {}),
+    ...(avatarStorageId !== undefined ? { avatarStorageId } : {}),
+    ...(brandName !== undefined ? { brandName } : {}),
+    ...(greetingTitle !== undefined ? { greetingTitle } : {}),
+    ...(greetingMessage !== undefined ? { greetingMessage } : {}),
+    ...(ctaLabel !== undefined ? { ctaLabel } : {}),
+    ...(accentColor !== undefined ? { accentColor } : {}),
+    ...(surfaceTone !== undefined ? { surfaceTone } : {}),
+    ...(showOnlineDot !== undefined ? { showOnlineDot } : {}),
+    ...(showOperatorAvatars !== undefined ? { showOperatorAvatars } : {}),
+    ...(designNotes !== undefined ? { designNotes } : {}),
+  };
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Workspace-Authenticated Endpoints: WhatsApp Rotator Links
 // ---------------------------------------------------------------------------
+
+export const generateRotatorAvatarUploadUrl = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+  },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+    return await ctx.storage.generateUploadUrl();
+  },
+});
 
 export const listRotatorLinks = query({
   args: {
@@ -165,11 +300,32 @@ export const listRotatorLinks = query({
   },
   handler: async (ctx, args) => {
     await requireMember(ctx, args.workspaceId);
-    return await ctx.db
+    const links = await ctx.db
       .query("crmRotatorLinks")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .order("desc")
       .take(100);
+
+    return await Promise.all(
+      links.map(async (link) => {
+        const widgetAvatarUrl = link.widgetDesign?.avatarStorageId
+          ? await ctx.storage.getUrl(link.widgetDesign.avatarStorageId)
+          : null;
+        const operators = await Promise.all(
+          link.operators.map(async (op) => ({
+            ...op,
+            avatarUrl: op.avatarStorageId
+              ? await ctx.storage.getUrl(op.avatarStorageId)
+              : null,
+          })),
+        );
+        return {
+          ...link,
+          widgetAvatarUrl,
+          operators,
+        };
+      }),
+    );
   },
 });
 
@@ -185,6 +341,7 @@ export const upsertRotatorLink = mutation({
     companyPhone: v.optional(v.string()),
     operators: v.array(crmRotatorOperatorValidator),
     messageTemplate: v.optional(v.string()),
+    widgetDesign: v.optional(crmRotatorWidgetDesignValidator),
   },
   handler: async (ctx, args) => {
     const { user } = await requireEditorRole(ctx, args.workspaceId);
@@ -197,6 +354,7 @@ export const upsertRotatorLink = mutation({
       "Message template",
       1000,
     );
+    const widgetDesign = sanitizeRotatorWidgetDesign(args.widgetDesign);
 
     if (args.companyChannelId) {
       assertSameWorkspace(
@@ -252,6 +410,10 @@ export const upsertRotatorLink = mutation({
           ),
           active: op.active ?? true,
           weight: op.weight,
+          ...(op.avatarStorageId ? { avatarStorageId: op.avatarStorageId } : {}),
+          ...(cleanOptionalText(op.roleLabel, "Operator role label", 60)
+            ? { roleLabel: cleanOptionalText(op.roleLabel, "Operator role label", 60) }
+            : {}),
         };
       }),
     );
@@ -284,6 +446,7 @@ export const upsertRotatorLink = mutation({
         companyPhone,
         operators,
         messageTemplate,
+        ...(args.widgetDesign !== undefined ? { widgetDesign } : {}),
         updatedAt: nowIso,
       });
       return existing._id;
@@ -299,6 +462,7 @@ export const upsertRotatorLink = mutation({
       companyPhone,
       operators,
       messageTemplate,
+      ...(widgetDesign !== undefined ? { widgetDesign } : {}),
       nextOperatorIndex: 0,
       clicks: 0,
       createdBy: user._id,
@@ -670,11 +834,45 @@ export const getPublicRotatorLink = query({
       .unique();
     if (!rotator) return null;
 
+    let widgetDesign:
+      | (Omit<NonNullable<typeof rotator.widgetDesign>, "avatarStorageId"> & {
+          avatarUrl: string | null;
+        })
+      | undefined;
+    if (rotator.widgetDesign) {
+      const { avatarStorageId, ...rest } = rotator.widgetDesign;
+      const avatarUrl = avatarStorageId
+        ? await ctx.storage.getUrl(avatarStorageId)
+        : null;
+      widgetDesign = {
+        ...rest,
+        avatarUrl,
+      };
+    }
+
+    const operators =
+      rotator.widgetDesign?.showOperatorAvatars === false
+        ? []
+        : await Promise.all(
+            rotator.operators
+              .filter((op) => op.active !== false)
+              .map(async (op, index) => ({
+                id: op.id ?? `op_${index + 1}`,
+                name: op.name,
+                roleLabel: op.roleLabel,
+                avatarUrl: op.avatarStorageId
+                  ? await ctx.storage.getUrl(op.avatarStorageId)
+                  : null,
+              })),
+          );
+
     return {
       name: rotator.name,
       slug: rotator.slug,
       status: rotator.status,
       mode: rotator.mode,
+      widgetDesign,
+      operators,
     };
   },
 });

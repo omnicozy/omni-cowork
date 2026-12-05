@@ -123,3 +123,17 @@ export async function requireAgentAccess(
   await requireMember(ctx, agent.workspaceId);
   return agent;
 }
+
+/** Ensures a resource belongs to the expected workspace, throwing FORBIDDEN otherwise. */
+export function assertSameWorkspace(
+  expectedWorkspaceId: Id<"workspaces">,
+  actualWorkspaceId: Id<"workspaces"> | null | undefined,
+  resourceName = "Resource",
+): void {
+  if (!actualWorkspaceId || actualWorkspaceId !== expectedWorkspaceId) {
+    throw new ConvexError({
+      code: "FORBIDDEN",
+      message: `${resourceName} does not belong to this workspace`,
+    });
+  }
+}

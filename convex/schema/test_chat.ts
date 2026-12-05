@@ -49,7 +49,7 @@ export const runTrace = v.object({
     }),
   ),
   // Acting user & company ontology context for SOP lookup, user memory, and permission gates.
-  company: v.optional(
+    company: v.optional(
     v.object({
       workspaceId: v.id("workspaces"),
       userId: v.id("users"),
@@ -58,6 +58,11 @@ export const runTrace = v.object({
       audience: v.optional(v.union(v.literal("internal"), v.literal("external"))),
     }),
   ),
+  // Sanitized untrusted UI snapshot captured from the active workspace screen.
+  uiSnapshot: v.optional(v.string()),
+  // Multi-turn Live UI Inspector continuation depth (capped <= 4) & prompt.
+  inspectChainDepth: v.optional(v.number()),
+  inspectContinuationPrompt: v.optional(v.string()),
 });
 export type RunTrace = Infer<typeof runTrace>;
 

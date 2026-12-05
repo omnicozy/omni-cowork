@@ -1,8 +1,64 @@
 import { defineTable } from "convex/server";
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { assistantProposal, directPushPayload } from "./assistant";
 import { memoryKind } from "./knowledge";
 import { runTrace } from "./test_chat";
+
+export const uiActionType = v.union(
+  v.literal("click"),
+  v.literal("type"),
+  v.literal("toggle"),
+  v.literal("select"),
+  v.literal("scroll"),
+  v.literal("navigate"),
+);
+export type UiActionType = Infer<typeof uiActionType>;
+
+export const uiActionStep = v.object({
+  id: v.string(),
+  action: uiActionType,
+  targetId: v.optional(v.string()),
+  targetLabel: v.string(),
+  value: v.optional(v.string()),
+  path: v.optional(v.string()),
+  thought: v.optional(v.string()),
+  destructive: v.optional(v.boolean()),
+});
+export type UiActionStep = Infer<typeof uiActionStep>;
+
+export const uiActionPlanStatus = v.union(
+  v.literal("proposed"),
+  v.literal("approved"),
+  v.literal("cancelled"),
+  v.literal("completed"),
+  v.literal("stopped"),
+);
+export type UiActionPlanStatus = Infer<typeof uiActionPlanStatus>;
+
+export const uiActionPlanMode = v.union(
+  v.literal("execute"),
+  v.literal("inspect"),
+);
+export type UiActionPlanMode = Infer<typeof uiActionPlanMode>;
+
+export const uiActionPlan = v.object({
+  id: v.string(),
+  summary: v.string(),
+  mode: v.optional(uiActionPlanMode),
+  steps: v.array(uiActionStep),
+  requiresApproval: v.boolean(),
+  status: uiActionPlanStatus,
+  agentId: v.optional(v.id("agents")),
+  agentName: v.optional(v.string()),
+  agentColor: v.optional(v.string()),
+  completedSteps: v.optional(v.number()),
+  error: v.optional(v.string()),
+  createdAt: v.optional(v.number()),
+  executedAt: v.optional(v.string()),
+  resolvedAt: v.optional(v.string()),
+  resolvedByName: v.optional(v.string()),
+});
+export type UiActionPlan = Infer<typeof uiActionPlan>;
 
 export const projectStatus = v.union(v.literal("active"), v.literal("archived"));
 export const projectOwnerType = v.union(v.literal("client"), v.literal("internal"));
@@ -190,6 +246,7 @@ export const roomTables = {
         }),
       ),
     ),
+    uiActionPlan: v.optional(uiActionPlan),
   })
     .index("by_room", ["roomId"])
     .index("by_room_and_thread", ["roomId", "threadId"]),

@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "convex/react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { AlertCircle, ExternalLink, MessageCircle, PauseCircle } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
+import { RotatorWidgetCard } from "@/components/rotator-widget-card.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
   Card,
@@ -13,11 +14,14 @@ import {
 } from "@/components/ui/card.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
+import { cn } from "@/lib/utils.ts";
 
 export default function PublicRotatorRedirectPage() {
   const { slug } = useParams<{ slug: string }>();
   const [searchParams] = useSearchParams();
 
+  const isEmbed = searchParams.get("embed") === "1";
+  const viewParam = searchParams.get("view");
   const utmSource = searchParams.get("utm_source") ?? undefined;
   const utmMedium = searchParams.get("utm_medium") ?? undefined;
   const utmCampaign = searchParams.get("utm_campaign") ?? undefined;
@@ -29,11 +33,39 @@ export default function PublicRotatorRedirectPage() {
   const resolveRotatorClick = useMutation(api.crm_intake.resolveRotatorClick);
 
   const triggeredRef = useRef(false);
+  const embedContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const [floatingOpen, setFloatingOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [waUrl, setWaUrl] = useState<string | null>(null);
   const [operatorName, setOperatorName] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const embedView: "inline" | "floating" =
+    viewParam === "inline"
+      ? "inline"
+      : viewParam === "floating"
+        ? "floating"
+        : rotator?.widgetDesign?.embedStyle === "inline_card"
+          ? "inline"
+          : "floating";
+
+  // Keep iframe background transparent in embed mode
   useEffect(() => {
+    if (!isEmbed) return;
+    const prevHtmlBg = document.documentElement.style.background;
+    const prevBodyBg = document.body.style.background;
+    document.documentElement.style.background = "transparent";
+    document.body.style.background = "transparent";
+    return () => {
+      document.documentElement.style.background = prevHtmlBg;
+      document.body.style.background = prevBodyBg;
+    };
+  }, [isEmbed]);
+
+  // Non-embed mode: preserve existing auto-redirect behavior on mount
+  useEffect(() => {
+    if (isEmbed) return;
     if (!slug || !rotator || rotator.status !== "active") return;
     if (triggeredRef.current) return;
     triggeredRef.current = true;
@@ -52,7 +84,167 @@ export default function PublicRotatorRedirectPage() {
       .catch((err) => {
         setErrorMsg(getErrorMessage(err, "Unable to open WhatsApp link."));
       });
-  }, [slug, rotator, utmSource, utmMedium, utmCampaign, resolveRotatorClick]);
+  }, [
+    isEmbed,
+    slug,
+    rotator,
+    utmSource,
+    utmMedium,
+    utmCampaign,
+    resolveRotatorClick,
+  ]);
+
+  // Embed postMessage protocol (inline resize & floating toggle)
+  useEffect(() => {
+    if (!isEmbed || !slug) return;
+
+    if (embedView === "floating") {
+      if (!floatingOpen) {
+        window.parent.postMessage(
+          {
+            type: "omni-rotator-toggle",
+            slug,
+            open: false,
+            width: 76,
+            height: 76,
+          },
+          "*",
+        );
+        return;
+      }
+
+      const node = embedContainerRef.current;
+      const postOpen = () => {
+        const measuredHeight = node
+          ? Math.max(240, Math.ceil(node.getBoundingClientRect().height))
+          : 420;
+        window.parent.postMessage(
+          {
+            type: "omni-rotator-toggle",
+            slug,
+            open: true,
+            width: 360,
+            height: measuredHeight,
+          },
+          "*",
+        );
+      };
+
+      postOpen();
+      if (!node || typeof ResizeObserver === "undefined") return;
+      const observer = new ResizeObserver(() => postOpen());
+      observer.observe(node);
+      return () => observer.disconnect();
+    }
+
+    // Inline view
+    const node = embedContainerRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const postInlineHeight = () => {
+      const height = Math.ceil(node.getBoundingClientRect().height);
+      window.parent.postMessage(
+        { type: "omni-rotator-resize", slug, height },
+        "*",
+      );
+    };
+    postInlineHeight();
+    const observer = new ResizeObserver(() => postInlineHeight());
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [isEmbed, slug, embedView, floatingOpen, rotator, waUrl, errorMsg]);
+
+  const handleEmbedCtaClick = async () => {
+    if (!slug || submitting) return;
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await resolveRotatorClick({
+        slug,
+        utmSource,
+        utmMedium,
+        utmCampaign,
+      });
+      setWaUrl(res.waUrl);
+      setOperatorName(res.operatorName);
+      window.open(res.waUrl, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      setErrorMsg(getErrorMessage(err, "Unable to open WhatsApp link."));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (isEmbed) {
+    if (!slug || rotator === undefined) {
+      return null;
+    }
+
+    if (rotator === null || rotator.status !== "active") {
+      if (embedView === "floating") {
+        return null;
+      }
+      return (
+        <div
+          ref={embedContainerRef}
+          className="flex w-full justify-center bg-transparent p-2"
+        >
+          <div className="w-full max-w-[400px] rounded-2xl border bg-background/95 p-4 text-center text-sm text-muted-foreground shadow-sm">
+            {rotator === null
+              ? "This WhatsApp widget is no longer available."
+              : "This WhatsApp widget is currently paused."}
+          </div>
+        </div>
+      );
+    }
+
+    if (embedView === "floating") {
+      const isLeft = rotator.widgetDesign?.position === "bottom_left";
+      return (
+        <div
+          className={cn(
+            "flex min-h-screen w-full flex-col justify-end bg-transparent p-2.5",
+            isLeft ? "items-start" : "items-end",
+          )}
+        >
+          <div ref={embedContainerRef} className="inline-flex max-w-full">
+            <RotatorWidgetCard
+              design={rotator.widgetDesign}
+              fallbackName={rotator.name}
+              operators={rotator.operators}
+              mode="floating"
+              open={floatingOpen}
+              onOpenChange={setFloatingOpen}
+              onCtaClick={() => void handleEmbedCtaClick()}
+              isSubmitting={submitting}
+              fallbackWaUrl={waUrl}
+              assignedOperatorName={operatorName}
+              errorMsg={errorMsg}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        ref={embedContainerRef}
+        className="flex w-full justify-center bg-transparent p-1.5"
+      >
+        <RotatorWidgetCard
+          design={rotator.widgetDesign}
+          fallbackName={rotator.name}
+          operators={rotator.operators}
+          mode="inline"
+          open
+          onCtaClick={() => void handleEmbedCtaClick()}
+          isSubmitting={submitting}
+          fallbackWaUrl={waUrl}
+          assignedOperatorName={operatorName}
+          errorMsg={errorMsg}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/30 p-4">

@@ -124,20 +124,37 @@ export default function WorkspaceOfficeChatPanel({
   const page = describeWorkspacePage(pathname, agentName);
   const pageContext = useMemo(() => {
     const url = typeof window !== "undefined" ? window.location.href : pathname;
-    const draftSummary =
-      agentId && draftCtx
-        ? `\nUnsaved Draft Agent Config: ${JSON.stringify({
-            name: draftCtx.agent.name,
-            description: draftCtx.draft.description,
-            traits: draftCtx.draft.traits,
-            skillsCount: draftCtx.draft.skills?.length ?? 0,
-            guardrailsCount: draftCtx.draft.guardrails?.length ?? 0,
-          }).slice(0, 2000)}`
-        : "";
+    let draftSummary = "";
+    if (agentId && draftCtx) {
+      const fullInstructions = draftCtx.draft.instructions ?? "";
+      const maxInstrChars = 8_000;
+      const liveInstructions = fullInstructions.slice(0, maxInstrChars);
+      const headerJson = JSON.stringify({
+        openAgentId: draftCtx.agent._id,
+        openAgentName: draftCtx.agent.name,
+        hasUnsavedDraftEdits: draftCtx.isDirty,
+        liveDescription: draftCtx.draft.description,
+        traits: draftCtx.draft.traits,
+        skillsCount: draftCtx.draft.skills?.length ?? 0,
+        guardrailsCount: draftCtx.draft.guardrails?.length ?? 0,
+        liveInstructionsLength: fullInstructions.length,
+        liveInstructionsTruncated: fullInstructions.length > maxInstrChars,
+      });
+      draftSummary = [
+        `\nOpen Agent Live Config (${draftCtx.agent.name}): ${headerJson}`,
+        `### Current Open Agent Live Instructions (${draftCtx.isDirty ? "unsaved draft + saved" : "current"})`,
+        liveInstructions.trim()
+          ? liveInstructions
+          : "(Instructions are currently empty on this open agent page.)",
+        ...(fullInstructions.length > maxInstrChars
+          ? [`[NOTE: Full instructions are ${fullInstructions.length} characters and were truncated at ${maxInstrChars} characters.]`]
+          : []),
+      ].join("\n");
+    }
     return {
       title: page.title,
       url,
-      text: `${page.details}${draftSummary}`,
+      text: `${page.details}${draftSummary}`.slice(0, 11_500),
     };
   }, [page.title, page.details, pathname, agentId, draftCtx]);
 

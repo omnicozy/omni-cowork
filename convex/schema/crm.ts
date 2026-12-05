@@ -33,6 +33,40 @@ export const crmRotatorOperatorValidator = v.object({
   phone: v.string(),
   active: v.optional(v.boolean()),
   weight: v.optional(v.number()),
+  avatarStorageId: v.optional(v.id("_storage")),
+  roleLabel: v.optional(v.string()),
+});
+
+export const crmRotatorWidgetDesignValidator = v.object({
+  embedStyle: v.optional(
+    v.union(v.literal("floating_bubble"), v.literal("inline_card")),
+  ),
+  position: v.optional(
+    v.union(v.literal("bottom_right"), v.literal("bottom_left")),
+  ),
+  avatarType: v.optional(
+    v.union(v.literal("preset"), v.literal("upload")),
+  ),
+  avatarPreset: v.optional(
+    v.union(
+      v.literal("concierge"),
+      v.literal("whatsapp"),
+      v.literal("headset"),
+      v.literal("sparkles"),
+    ),
+  ),
+  avatarStorageId: v.optional(v.id("_storage")),
+  brandName: v.optional(v.string()),
+  greetingTitle: v.optional(v.string()),
+  greetingMessage: v.optional(v.string()),
+  ctaLabel: v.optional(v.string()),
+  accentColor: v.optional(v.string()),
+  surfaceTone: v.optional(
+    v.union(v.literal("light"), v.literal("dark"), v.literal("warm")),
+  ),
+  showOnlineDot: v.optional(v.boolean()),
+  showOperatorAvatars: v.optional(v.boolean()),
+  designNotes: v.optional(v.string()),
 });
 
 export const crmFormFieldType = v.union(
@@ -333,6 +367,7 @@ export const crmTables = {
     companyPhone: v.optional(v.string()),
     operators: v.array(crmRotatorOperatorValidator),
     messageTemplate: v.optional(v.string()),
+    widgetDesign: v.optional(crmRotatorWidgetDesignValidator),
     nextOperatorIndex: v.number(),
     clicks: v.number(),
     isDemo: v.optional(v.boolean()),

@@ -4,6 +4,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 import { modules } from "./test.setup";
+import "./room_runs";
 import { DEFAULT_CONFIG } from "./lib/agent_config";
 import { ROOM_LIMITS } from "./lib/room_limits";
 import { NO_REPLY, parseLoungeAddressed, parseMentions } from "./lib/room_prompt";

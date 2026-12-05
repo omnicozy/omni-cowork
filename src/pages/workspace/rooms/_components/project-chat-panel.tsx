@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReference } from "convex/server";
 import { useNavigate } from "react-router-dom";
@@ -10,6 +10,7 @@ import {
   HelpCircle,
   History,
   Navigation,
+  Square,
   SquarePen,
   X,
 } from "lucide-react";
@@ -33,6 +34,8 @@ import { summarizeForMemory } from "@/sidepanel/browser-actions.ts";
 import { captureBoardSnapshot, captureWorkspaceSnapshot } from "@/pages/workspace/meeting/_lib/capture-board.ts";
 import { useRightPane } from "@/pages/workspace/_lib/use-right-pane.ts";
 import { useOptionalWorkspaceEditorBridge } from "@/pages/workspace/_lib/workspace-editor-bridge-core.ts";
+import { collectWorkspaceUiSnapshot } from "@/pages/workspace/_lib/collect-ui-snapshot.ts";
+import { useOptionalAgentCursor } from "@/pages/workspace/_lib/agent-cursor-context.tsx";
 import RoomComposer, { type RoomComposerPayload } from "./room-composer.tsx";
 import RoomMessage from "./room-message.tsx";
 import type { CrmFollowDirectiveItem } from "./crm-copilot-card.tsx";
@@ -106,6 +109,38 @@ type ProjectChatPanelProps = {
   };
 };
 
+function resolveLivePageContext(
+  pageContext: ProjectChatPanelProps["pageContext"],
+  fallbackTitle: string,
+  hasBoardStage: boolean,
+): { url: string; title: string; text?: string } | undefined {
+  const liveBrowserEl = document.querySelector("[data-live-browser-text]");
+  const liveBrowserText = liveBrowserEl?.getAttribute("data-live-browser-text")?.trim();
+  const liveBrowserUrl = liveBrowserEl?.getAttribute("data-live-browser-url")?.trim();
+  const liveBrowserTitle = liveBrowserEl?.getAttribute("data-live-browser-title")?.trim();
+  const stageText = liveBrowserText
+    ? liveBrowserText.slice(0, 5000)
+    : !hasBoardStage
+      ? (document.getElementById("workspace-main-stage")?.innerText ?? "").trim().slice(0, 4000) || undefined
+      : undefined;
+
+  if (pageContext) {
+    return {
+      url: liveBrowserUrl || pageContext.url || (typeof window !== "undefined" ? window.location.href : ""),
+      title: liveBrowserTitle || pageContext.title,
+      text: liveBrowserText ? liveBrowserText.slice(0, 5000) : pageContext.text ?? stageText,
+    };
+  }
+  if (!hasBoardStage || liveBrowserText) {
+    return {
+      url: liveBrowserUrl || (typeof window !== "undefined" ? window.location.href : ""),
+      title: liveBrowserTitle || fallbackTitle,
+      text: stageText,
+    };
+  }
+  return undefined;
+}
+
 export default function ProjectChatPanel({
   workspaceId,
   roomId,
@@ -150,6 +185,8 @@ export default function ProjectChatPanel({
   const markWorkspaceNavApplied = useMutation(api.rooms.markWorkspaceNavApplied);
   const startInMeetingRoom = useMutation(api.onboarding.startInMeetingRoom);
   const bridge = useOptionalWorkspaceEditorBridge();
+  const agentCursor = useOptionalAgentCursor();
+  const runCursorPlan = agentCursor?.runPlan;
 
   const [showThreads, setShowThreads] = useState(false);
   const [creatingThread, setCreatingThread] = useState(false);
@@ -160,11 +197,30 @@ export default function ProjectChatPanel({
   useEffect(() => {
     actRef.current = canAct;
   }, [canAct]);
+  const pageContextRef = useRef(pageContext);
+  const roomNameRef = useRef(roomName);
+  useEffect(() => {
+    pageContextRef.current = pageContext;
+    roomNameRef.current = roomName;
+  }, [pageContext, roomName]);
+
+  const getLatestPageContext = useCallback(() => {
+    const hasBoardStage = Boolean(document.getElementById("project-board-stage"));
+    const resolved = resolveLivePageContext(
+      pageContextRef.current,
+      roomNameRef.current,
+      hasBoardStage,
+    );
+    return resolved ? JSON.stringify(resolved) : "";
+  }, []);
   const panelRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const fallbackMarkedIdsRef = useRef<Set<string>>(new Set());
   const handledDirectiveIdsRef = useRef<Set<string>>(new Set());
   const handledNavIdsRef = useRef<Set<string>>(new Set());
+  const [sessionStartedAt] = useState(() => Date.now());
+  const seenPlanIdsRef = useRef<Set<string>>(new Set());
+  const seededPlansKeyRef = useRef<string | null>(null);
   const lastConsumedQueuedIdRef = useRef<string | null>(null);
 
   const last = messages?.at(-1);
@@ -260,6 +316,54 @@ export default function ProjectChatPanel({
     }
   }, [bridge, messages, markDirectPushApplied, onExternalBuildPatch]);
 
+  const threadPlanKey = `${roomId}:${activeThreadId ?? "main"}`;
+  useEffect(() => {
+    if (!messages) return;
+    if (seededPlansKeyRef.current !== threadPlanKey) {
+      seededPlansKeyRef.current = threadPlanKey;
+      const initialSeen = new Set<string>();
+      for (const m of messages) {
+        const plan = m.uiActionPlan;
+        if (!plan?.id) continue;
+        // Never treat plans created during this live session as stale history.
+        const isFromThisSession =
+          typeof plan.createdAt === "number" && plan.createdAt >= sessionStartedAt - 5_000;
+        if (!isFromThisSession) {
+          initialSeen.add(plan.id);
+        }
+      }
+      seenPlanIdsRef.current = initialSeen;
+    }
+
+    for (const m of messages) {
+      const plan = m.uiActionPlan;
+      if (!plan || seenPlanIdsRef.current.has(plan.id)) continue;
+
+      const executedAt = (plan as { executedAt?: string }).executedAt;
+      const alreadyStartedOrDone = Boolean(
+        executedAt || plan.resolvedAt || plan.completedSteps !== undefined,
+      );
+
+      if (plan.status === "approved" && !alreadyStartedOrDone) {
+        seenPlanIdsRef.current.add(plan.id);
+        if (actRef.current && runCursorPlan) {
+          void runCursorPlan({
+            messageId: m._id,
+            workspaceId,
+            plan,
+            getPageContext: getLatestPageContext,
+          });
+        }
+      } else if (
+        plan.status === "completed" ||
+        plan.status === "stopped" ||
+        plan.status === "cancelled"
+      ) {
+        seenPlanIdsRef.current.add(plan.id);
+      }
+    }
+  }, [messages, threadPlanKey, sessionStartedAt, runCursorPlan, workspaceId, getLatestPageContext]);
+
   const handleSend = async (
     payload: RoomComposerPayload,
     overrideThreadId?: Id<"projectThreads">,
@@ -287,28 +391,7 @@ export default function ProjectChatPanel({
             : captureWorkspaceSnapshot("workspace-main-stage")
           ).catch(() => undefined)
         : undefined;
-      const liveBrowserEl = document.querySelector("[data-live-browser-text]");
-      const liveBrowserText = liveBrowserEl?.getAttribute("data-live-browser-text")?.trim();
-      const liveBrowserUrl = liveBrowserEl?.getAttribute("data-live-browser-url")?.trim();
-      const liveBrowserTitle = liveBrowserEl?.getAttribute("data-live-browser-title")?.trim();
-      const stageText = liveBrowserText
-        ? liveBrowserText.slice(0, 5000)
-        : !hasBoardStage
-          ? (document.getElementById("workspace-main-stage")?.innerText ?? "").trim().slice(0, 4000) || undefined
-          : undefined;
-      const resolvedPageContext = pageContext
-        ? {
-            url: liveBrowserUrl || pageContext.url || (typeof window !== "undefined" ? window.location.href : ""),
-            title: liveBrowserTitle || pageContext.title,
-            text: liveBrowserText ? liveBrowserText.slice(0, 5000) : pageContext.text ?? stageText,
-          }
-        : !hasBoardStage || liveBrowserText
-          ? {
-              url: liveBrowserUrl || (typeof window !== "undefined" ? window.location.href : ""),
-              title: liveBrowserTitle || roomName,
-              text: stageText,
-            }
-          : undefined;
+      const resolvedPageContext = resolveLivePageContext(pageContext, roomName, hasBoardStage);
       const finalContent = messageContent;
       const resolvedActiveThreadId = overrideThreadId ?? activeThreadId;
       const targetThreadId =
@@ -316,11 +399,13 @@ export default function ProjectChatPanel({
       if (targetThreadId && targetThreadId !== activeThreadId) {
         onSelectThread(targetThreadId);
       }
+      const uiSnapshot = collectWorkspaceUiSnapshot();
       await send({
         roomId,
         threadId: targetThreadId,
         content: finalContent,
         pageContext: resolvedPageContext,
+        uiSnapshot,
         activeCanvasItemId,
         userEditedCanvas: userEditedCanvas || undefined,
         imageDataUrl: payload.imageDataUrl || autoSnapshot,
@@ -411,6 +496,12 @@ export default function ProjectChatPanel({
   const cosAgent = participants.find((p) => p.systemRole === "chief_of_staff");
   const cosName = cosAgent?.name ?? "Chief of Staff";
   const chatTitle = activeThread?.title ?? "New chat";
+  const isBusy = live.length > 0 || Boolean(agentCursor?.isRunning);
+
+  const handleStopAll = () => {
+    agentCursor?.stopActivePlan();
+    live.forEach((m) => void stop({ messageId: m._id }));
+  };
 
   return (
     <div ref={panelRef} data-right-pane className="flex h-full min-h-0 flex-col bg-sidebar">
@@ -497,6 +588,20 @@ export default function ProjectChatPanel({
           <Navigation className="size-3" />
           <span>Act</span>
         </Button>
+        {isBusy && (
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            onClick={handleStopAll}
+            aria-label="Stop running agents"
+            title="Stop running agents and UI cursor"
+            className="h-7 cursor-pointer gap-1 px-2 text-[11px]"
+          >
+            <Square className="size-3 fill-current" />
+            <span>Stop</span>
+          </Button>
+        )}
         <Button
           type="button"
           size="sm"
@@ -572,6 +677,7 @@ export default function ProjectChatPanel({
                   names={names}
                   onPinMemory={isArchived ? undefined : handlePinMemory}
                   onJumpToCrmDirective={onJumpToCrmDirective}
+                  getPageContext={getLatestPageContext}
                 />
               </div>
             ))}
@@ -613,9 +719,9 @@ export default function ProjectChatPanel({
         ) : (
           <RoomComposer
             participants={participants}
-            busy={live.length > 0}
+            busy={isBusy}
             onSend={handleSend}
-            onStop={() => live.forEach((m) => void stop({ messageId: m._id }))}
+            onStop={handleStopAll}
             renderParticipantBar={(mention) =>
               directory ? (
                 <ParticipantBadgesBar

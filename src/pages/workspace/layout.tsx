@@ -15,10 +15,12 @@ import { useMediaQuery } from "@/hooks/use-mobile.ts";
 import WorkspaceSidebar from "./_components/workspace-sidebar.tsx";
 import ResizableRightPane from "./_components/resizable-right-pane.tsx";
 import WorkspaceOfficeChatPanel from "./_components/workspace-office-chat-panel.tsx";
+import AgentUiCursorOverlay from "./_components/agent-ui-cursor-overlay.tsx";
 import { RightPaneProvider } from "./_lib/right-pane-context.tsx";
 import { useRightPane } from "./_lib/use-right-pane.ts";
 import { WorkspaceEditorBridgeProvider } from "./_lib/workspace-editor-bridge.tsx";
 import { LoungeMusicProvider } from "./_lib/lounge-music-context.tsx";
+import { AgentCursorProvider } from "./_lib/agent-cursor-context.tsx";
 
 function WorkspaceShell() {
   const { workspaceId, agentId, roomId } = useParams();
@@ -143,7 +145,7 @@ function WorkspaceShell() {
         </div>
         {!hasOwnRightPane && isMobileOrTablet && rightPane && (
           <Sheet open={rightPane.open} onOpenChange={rightPane.setOpen}>
-            <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-md">
+            <SheetContent data-right-pane side="right" className="w-full gap-0 p-0 sm:max-w-md">
               <SheetTitle className="sr-only">Workspace Co-Pilot</SheetTitle>
               <SheetDescription className="sr-only">
                 Collaborate with Chief of Staff and your invited agents across the workspace.
@@ -253,7 +255,10 @@ export default function WorkspaceLayout() {
         <RightPaneProvider>
           <WorkspaceEditorBridgeProvider>
             <LoungeMusicProvider>
-              <WorkspaceShell />
+              <AgentCursorProvider>
+                <WorkspaceShell />
+                <AgentUiCursorOverlay />
+              </AgentCursorProvider>
             </LoungeMusicProvider>
           </WorkspaceEditorBridgeProvider>
         </RightPaneProvider>

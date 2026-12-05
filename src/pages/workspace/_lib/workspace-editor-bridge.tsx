@@ -8,6 +8,7 @@ import {
   type CenterPaneTarget,
   type ComposerTarget,
   type DirectPushPayload,
+  type UndoProviderTarget,
   type WorkspaceEditorBridgeValue,
 } from "./workspace-editor-bridge-core.ts";
 
@@ -24,6 +25,7 @@ export function WorkspaceEditorBridgeProvider({
   const composersRef = useRef<ComposerTarget[]>([]);
   const centerPanesRef = useRef<CenterPaneTarget[]>([]);
   const buildTargetsRef = useRef<BuildControlTarget[]>([]);
+  const undoProvidersRef = useRef<UndoProviderTarget[]>([]);
   const appliedPushIdsRef = useRef<Set<string>>(new Set());
 
   const focusActiveComposer = useCallback(() => {
@@ -142,6 +144,33 @@ export function WorkspaceEditorBridgeProvider({
     };
   }, []);
 
+  const registerUndoProvider = useCallback((target: UndoProviderTarget) => {
+    undoProvidersRef.current = [
+      ...undoProvidersRef.current.filter((u) => u.id !== target.id),
+      target,
+    ];
+    return () => {
+      undoProvidersRef.current = undoProvidersRef.current.filter(
+        (u) => u.id !== target.id,
+      );
+    };
+  }, []);
+
+  const captureUndoHandlers = useCallback((): Array<() => void> => {
+    const handlers: Array<() => void> = [];
+    for (const provider of undoProvidersRef.current) {
+      try {
+        const restore = provider.captureUndo();
+        if (typeof restore === "function") {
+          handlers.push(restore);
+        }
+      } catch {
+        // Ignore snapshot capture failure from unmounting providers.
+      }
+    }
+    return handlers;
+  }, []);
+
   const applyBuildPatch = useCallback(
     (payload: { pushId: string; patchJson: string; targetTab?: string }): boolean => {
       if (appliedPushIdsRef.current.has(payload.pushId)) return false;
@@ -231,6 +260,8 @@ export function WorkspaceEditorBridgeProvider({
       registerComposer,
       registerCenterPane,
       registerBuildTarget,
+      registerUndoProvider,
+      captureUndoHandlers,
       pushToCenterPane,
       applyBuildPatch,
       canPushToCenterPane,
@@ -246,6 +277,8 @@ export function WorkspaceEditorBridgeProvider({
       registerComposer,
       registerCenterPane,
       registerBuildTarget,
+      registerUndoProvider,
+      captureUndoHandlers,
       pushToCenterPane,
       applyBuildPatch,
       canPushToCenterPane,

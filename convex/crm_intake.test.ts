@@ -100,6 +100,11 @@ describe("Omni-Growth CRM Intake (Rotator Links & Lead Forms)", () => {
       slug: "summer-promo",
       status: "active",
       mode: "round_robin",
+      widgetDesign: undefined,
+      operators: [
+        { id: "op_1", name: "Alice", roleLabel: undefined, avatarUrl: null },
+        { id: "op_2", name: "Bob", roleLabel: undefined, avatarUrl: null },
+      ],
     });
     expect(pub).not.toHaveProperty("workspaceId");
 
@@ -580,5 +585,117 @@ describe("Omni-Growth CRM Intake (Rotator Links & Lead Forms)", () => {
     expect(appRoom.roomKind).toBe("app");
     const projectList = await owner.query(api.rooms.list, { workspaceId });
     expect(projectList.some((r) => r._id === appRoomId)).toBe(false);
+  });
+
+  it("rotator widgetDesign sanitization, avatar upload URL, and AppSec-hardened getPublicRotatorLink", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({
+      subject: "widget-owner",
+      tokenIdentifier: "test|widget-owner",
+      name: "Widget Owner",
+    });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    const workspaceId = await owner.mutation(api.workspaces.create, {
+      name: "Widget Co",
+    });
+
+    // 1. generateRotatorAvatarUploadUrl works for editor
+    const uploadUrl = await owner.mutation(
+      api.crm_intake.generateRotatorAvatarUploadUrl,
+      { workspaceId },
+    );
+    expect(typeof uploadUrl).toBe("string");
+
+    // 2. Reject invalid hex accentColor
+    await expect(
+      owner.mutation(api.crm_intake.upsertRotatorLink, {
+        workspaceId,
+        name: "Bad Color Widget",
+        slug: "bad-color-widget",
+        mode: "round_robin",
+        status: "active",
+        companyPhone: "628111000222",
+        operators: [{ name: "Sari", phone: "628111000333", active: true }],
+        widgetDesign: {
+          accentColor: "javascript:alert(1)",
+        },
+      }),
+    ).rejects.toThrow();
+
+    // 3. Create rotator with valid widgetDesign & operator roleLabel
+    const rotatorId = await owner.mutation(api.crm_intake.upsertRotatorLink, {
+      workspaceId,
+      name: "Concierge Widget",
+      slug: "concierge-widget",
+      mode: "round_robin",
+      status: "active",
+      companyPhone: "628111000222",
+      operators: [
+        { name: "Sari", phone: "628111000333", active: true, roleLabel: "Senior Advisor" },
+        { name: "Budi", phone: "628111000444", active: false, roleLabel: "Offline Rep" },
+      ],
+      widgetDesign: {
+        embedStyle: "floating_bubble",
+        position: "bottom_right",
+        avatarType: "preset",
+        avatarPreset: "concierge",
+        brandName: "  Acme Concierge  ",
+        greetingTitle: "Chat with us",
+        greetingMessage: "We reply in under 2 minutes.",
+        ctaLabel: "Start WhatsApp Chat",
+        accentColor: "#10b981",
+        surfaceTone: "light",
+        showOnlineDot: true,
+        showOperatorAvatars: true,
+      },
+    });
+
+    // 4. listRotatorLinks includes widgetAvatarUrl and per-operator avatarUrl
+    const links = await owner.query(api.crm_intake.listRotatorLinks, { workspaceId });
+    const created = links.find((l) => l._id === rotatorId);
+    expect(created?.widgetDesign?.brandName).toBe("Acme Concierge");
+    expect(created?.widgetAvatarUrl).toBeNull();
+    expect(created?.operators[0]?.avatarUrl).toBeNull();
+    expect(created?.operators[0]?.roleLabel).toBe("Senior Advisor");
+
+    // 5. getPublicRotatorLink never exposes phones, userIds, companyPhone, or inactive operators
+    const publicData = await t.query(api.crm_intake.getPublicRotatorLink, {
+      slug: "concierge-widget",
+    });
+    expect(publicData).not.toBeNull();
+    expect(publicData?.widgetDesign?.brandName).toBe("Acme Concierge");
+    expect(publicData?.widgetDesign?.avatarUrl).toBeNull();
+    expect((publicData?.widgetDesign as Record<string, unknown>)?.avatarStorageId).toBeUndefined();
+    expect((publicData as Record<string, unknown>)?.companyPhone).toBeUndefined();
+    expect((publicData as Record<string, unknown>)?.companyChannelId).toBeUndefined();
+    expect(publicData?.operators).toHaveLength(1);
+    expect(publicData?.operators[0]).toEqual({
+      id: "op_1",
+      name: "Sari",
+      roleLabel: "Senior Advisor",
+      avatarUrl: null,
+    });
+    expect((publicData?.operators[0] as Record<string, unknown>)?.phone).toBeUndefined();
+
+    // 6. When showOperatorAvatars is false, public operators array is empty
+    await owner.mutation(api.crm_intake.upsertRotatorLink, {
+      workspaceId,
+      rotatorId,
+      name: "Concierge Widget",
+      slug: "concierge-widget",
+      mode: "round_robin",
+      status: "active",
+      companyPhone: "628111000222",
+      operators: [
+        { name: "Sari", phone: "628111000333", active: true, roleLabel: "Senior Advisor" },
+      ],
+      widgetDesign: {
+        showOperatorAvatars: false,
+      },
+    });
+    const hiddenOpsPublic = await t.query(api.crm_intake.getPublicRotatorLink, {
+      slug: "concierge-widget",
+    });
+    expect(hiddenOpsPublic?.operators).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { useTheme } from "next-themes";
+import { useTheme } from "@/components/providers/theme.tsx";
 import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 

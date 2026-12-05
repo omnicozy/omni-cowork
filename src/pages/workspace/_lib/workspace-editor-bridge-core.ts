@@ -33,6 +33,11 @@ export type ComposerTarget = {
   focus: () => void;
 };
 
+export type UndoProviderTarget = {
+  id: string;
+  captureUndo: () => () => void;
+};
+
 export type WorkspaceEditorBridgeValue = {
   quotes: AttachedQuote[];
   addQuote: (input: { sourceLabel: string; text: string }) => boolean;
@@ -41,6 +46,8 @@ export type WorkspaceEditorBridgeValue = {
   registerComposer: (target: ComposerTarget) => () => void;
   registerCenterPane: (target: CenterPaneTarget) => () => void;
   registerBuildTarget: (target: BuildControlTarget) => () => void;
+  registerUndoProvider: (target: UndoProviderTarget) => () => void;
+  captureUndoHandlers: () => Array<() => void>;
   pushToCenterPane: (payload: DirectPushPayload) => Promise<boolean>;
   applyBuildPatch: (payload: { pushId: string; patchJson: string; targetTab?: string }) => boolean;
   canPushToCenterPane: boolean;

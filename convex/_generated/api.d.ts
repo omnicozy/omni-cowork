@@ -65,6 +65,7 @@ import type * as lib_skills from "../lib/skills.js";
 import type * as lib_stream_run from "../lib/stream_run.js";
 import type * as lib_templates from "../lib/templates.js";
 import type * as lib_test_chat_limits from "../lib/test_chat_limits.js";
+import type * as lib_ui_snapshot from "../lib/ui_snapshot.js";
 import type * as lib_validation from "../lib/validation.js";
 import type * as lib_web_tools from "../lib/web_tools.js";
 import type * as lib_whatsapp_rules from "../lib/whatsapp_rules.js";
@@ -172,6 +173,7 @@ declare const fullApi: ApiFromModules<{
   "lib/stream_run": typeof lib_stream_run;
   "lib/templates": typeof lib_templates;
   "lib/test_chat_limits": typeof lib_test_chat_limits;
+  "lib/ui_snapshot": typeof lib_ui_snapshot;
   "lib/validation": typeof lib_validation;
   "lib/web_tools": typeof lib_web_tools;
   "lib/whatsapp_rules": typeof lib_whatsapp_rules;

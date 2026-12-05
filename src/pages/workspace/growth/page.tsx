@@ -116,6 +116,9 @@ export default function GrowthCrmPage() {
   }, [followMeEnabled]);
 
   const [inboxContext, setInboxContext] = useState<string | undefined>(undefined);
+  const [linkStudioContext, setLinkStudioContext] = useState<string | undefined>(
+    undefined,
+  );
   const [formStudioContext, setFormStudioContext] = useState<string | undefined>(
     undefined,
   );
@@ -443,6 +446,13 @@ export default function GrowthCrmPage() {
         text: automationStudioContext,
       };
     }
+    if (activeTab === "links" && linkStudioContext) {
+      return {
+        title,
+        url,
+        text: linkStudioContext,
+      };
+    }
     if (activeTab === "forms" && formStudioContext) {
       return {
         title,
@@ -465,6 +475,7 @@ export default function GrowthCrmPage() {
   }, [
     activeTab,
     automationStudioContext,
+    linkStudioContext,
     formStudioContext,
     inboxContext,
     followMeEnabled,
@@ -606,7 +617,19 @@ export default function GrowthCrmPage() {
           </TabsContent>
 
           <TabsContent value="links" className="mt-0 min-h-0 flex-1 overflow-auto">
-            <LinksTab workspaceId={wsId} highlightLabel={highlightLabel} />
+            <LinksTab
+              workspaceId={wsId}
+              highlightLabel={highlightLabel}
+              onStudioContextChange={setLinkStudioContext}
+              onFocusCopilot={() => {
+                if (isMobileOrTablet) {
+                  setMobileChatOpen(true);
+                } else {
+                  rightPane?.setOpen(true);
+                }
+                setFocusComposerSignal((n) => n + 1);
+              }}
+            />
           </TabsContent>
 
           <TabsContent value="forms" className="mt-0 min-h-0 flex-1 overflow-hidden">

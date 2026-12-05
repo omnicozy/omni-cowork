@@ -1,7 +1,8 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
+import { assertSameWorkspace } from "./lib/auth";
 import { MODEL_IDS, streamChat, type ChatMessage, type ToolDefinition } from "./lib/gateway";
 import { dispatchRuns } from "./lib/room_orchestrator";
 import { ROOM_LIMITS } from "./lib/room_limits";
@@ -45,6 +46,7 @@ import {
   sanitizeDesignCrmAutomationArgs,
 } from "./lib/crm_automation_tools";
 import { sanitizeDesignCrmFormArgs } from "./lib/crm_form_calc";
+import { sanitizeUiActionPlanInput } from "./lib/ui_snapshot";
 
 /** True while the text so far could still turn into the silent marker, so it is not shown yet. */
 function couldBeSilence(content: string): boolean {
@@ -121,6 +123,8 @@ export const getRunContext = internalQuery({
       activeCanvasItemId: activeId,
       agentId: selfId,
       agentName: selfAgent?.name ?? "Agent",
+      agentColor: selfAgent?.color ?? "vermilion",
+      isChiefOfStaff: selfAgent?.systemRole === "chief_of_staff",
       isLounge: room?.roomKind === "lounge",
       instructionAgentId: message.trace.project?.instructionAgentId,
       canPushToCenterPane: message.canPushToCenterPane !== false,
@@ -237,6 +241,84 @@ export const getRunContext = internalQuery({
       boardContext,
       activeAgent,
       onboarding,
+    };
+  },
+});
+
+export const listWorkspaceAgentsInternal = internalQuery({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    const agents = await ctx.db
+      .query("agents")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(100);
+    return agents.map((a) => ({
+      id: a._id,
+      name: a.name,
+      description: a.description,
+      color: a.color,
+      systemRole: a.systemRole ?? null,
+      scope: a.scope ?? "workspace",
+      enabled: a.enabled,
+      model: a.model,
+      tags: a.tags,
+      integrations: a.integrations ?? [],
+      skills: (a.skills ?? []).map((s) => ({
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        enabled: s.enabled,
+      })),
+      latestVersion: a.latestVersion ?? null,
+    }));
+  },
+});
+
+export const readWorkspaceAgentInternal = internalQuery({
+  args: {
+    workspaceId: v.id("workspaces"),
+    agentId: v.id("agents"),
+  },
+  handler: async (ctx, args) => {
+    const agent = await ctx.db.get("agents", args.agentId);
+    if (!agent) {
+      throw new ConvexError({ code: "NOT_FOUND", message: "Agent not found" });
+    }
+    assertSameWorkspace(args.workspaceId, agent.workspaceId, "Agent");
+    const rules = await ctx.db
+      .query("companyRules")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(50);
+    const activeCompanyRuleTitles = rules
+      .filter((r) => r.enabled)
+      .map((r) => r.title);
+    return {
+      id: agent._id,
+      name: agent.name,
+      description: agent.description,
+      color: agent.color,
+      systemRole: agent.systemRole ?? null,
+      scope: agent.scope ?? "workspace",
+      enabled: agent.enabled,
+      model: agent.model,
+      tags: agent.tags,
+      instructions: agent.instructions,
+      personality: resolveTraits(agent.traits),
+      guardrails: (agent.guardrails ?? []).map((g) => ({
+        id: g.id,
+        name: g.name,
+        rule: g.rule,
+        enabled: g.enabled,
+      })),
+      integrations: agent.integrations ?? [],
+      skills: (agent.skills ?? []).map((s) => ({
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        enabled: s.enabled,
+        instructions: s.instructions,
+      })),
+      activeCompanyRuleTitles,
     };
   },
 });
@@ -591,6 +673,111 @@ const BROWSER_ACT_TOOL: ToolDefinition = {
   },
 };
 
+const LIST_WORKSPACE_AGENTS_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "list_workspace_agents",
+    description:
+      "List all AI agents in this workspace with their IDs, names, descriptions, roles, models, skills, and integration slugs.",
+    parameters: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+};
+
+const READ_WORKSPACE_AGENT_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "read_workspace_agent",
+    description:
+      "Read full configuration for one agent in this workspace (instructions, personality, guardrails, skills, model, integration slugs, and active company rule titles).",
+    parameters: {
+      type: "object",
+      properties: {
+        agentId: {
+          type: "string",
+          description: "The Convex ID of the workspace agent to inspect.",
+        },
+      },
+      required: ["agentId"],
+      additionalProperties: false,
+    },
+  },
+};
+
+const PROPOSE_UI_ACTIONS_TOOL: ToolDefinition = {
+  type: "function",
+  function: {
+    name: "propose_ui_actions",
+    description:
+      "Propose or execute a sequence of live UI cursor actions on the user's active screen (click, type, toggle, select, scroll, or navigate to an internal '/' route). Only Delete, Send (external messages/broadcasts), or Pay actions — or plans when Act is paused — require approval before running.",
+    parameters: {
+      type: "object",
+      properties: {
+        summary: {
+          type: "string",
+          description: "Short plain-English summary of what this UI action plan will do (max 240 chars).",
+        },
+        mode: {
+          type: "string",
+          enum: ["execute", "inspect"],
+          description:
+            "Use 'inspect' when navigating or clicking to open another page, agent, or tab so you automatically receive the fresh screen snapshot and continue. Use 'execute' (default) for final edits or actions.",
+        },
+        destructive: {
+          type: "boolean",
+          description:
+            "Set true ONLY if any step will Delete permanent data, Send an external message/broadcast, or Pay/charge/refund. Leave false for editing fields, removing tag chips/starter prompts, saving drafts, or publishing.",
+        },
+        steps: {
+          type: "array",
+          description: "Ordered list of 1 to 15 UI steps.",
+          items: {
+            type: "object",
+            properties: {
+              action: {
+                type: "string",
+                enum: ["click", "type", "toggle", "select", "scroll", "navigate"],
+              },
+              targetId: {
+                type: "string",
+                description: "Element ID or data-agent-id from the UI snapshot (not needed for navigate).",
+              },
+              targetLabel: {
+                type: "string",
+                description: "Human-readable label of the button, field, toggle, or route.",
+              },
+              value: {
+                type: "string",
+                description: "Text to type, option to select, 'true'/'false' for toggle, or 'up'/'down' for scroll.",
+              },
+              path: {
+                type: "string",
+                description: "Internal app route starting with '/' when action is 'navigate'.",
+              },
+              thought: {
+                type: "string",
+                description: "Brief cursor tooltip explaining why this step is taken.",
+              },
+              destructive: {
+                type: "boolean",
+                description:
+                  "True ONLY if this step permanently Deletes data, Sends an external message/broadcast, or Pays/charges/refunds.",
+              },
+            },
+            required: ["action", "targetLabel"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["summary", "steps"],
+      additionalProperties: false,
+    },
+  },
+};
+
 export const run = internalAction({
   args: {
     messageId: v.id("roomMessages"),
@@ -611,6 +798,16 @@ export const run = internalAction({
       onboarding,
     } = runContext;
     const stagedProposals: AssistantProposal[] = [];
+    const state = newStreamState();
+    const emitToolProgress = async (statusText: string) => {
+      if (state.content.trim().length > 0) return;
+      await ctx.runMutation(internal.room_runs.writeProgress, {
+        messageId: args.messageId,
+        content: statusText,
+        firstTokenMs: state.firstTokenMs,
+        contextMessages: context.length,
+      });
+    };
     const baseIntegrations = integrationConfig
       ? await buildIntegrationToolset(
           ctx,
@@ -621,7 +818,15 @@ export const run = internalAction({
       : undefined;
     const extraBoardTools: ToolDefinition[] = [];
     if (!boardContext.isLounge) {
-      extraBoardTools.push(BROWSER_OPEN_TOOL, BROWSER_READ_TOOL, BROWSER_ACT_TOOL, NAVIGATE_WORKSPACE_TOOL);
+      extraBoardTools.push(
+        BROWSER_OPEN_TOOL,
+        BROWSER_READ_TOOL,
+        BROWSER_ACT_TOOL,
+        NAVIGATE_WORKSPACE_TOOL,
+        LIST_WORKSPACE_AGENTS_TOOL,
+        READ_WORKSPACE_AGENT_TOOL,
+        PROPOSE_UI_ACTIONS_TOOL,
+      );
       if (
         boardContext.canAct &&
         boardContext.hasPresentationBoard !== false &&
@@ -1124,6 +1329,70 @@ export const run = internalAction({
               });
               return `Presented "${title}" (${kind}) directly on the "${res.canvasTitle}" Interactive Screen.`;
             }
+            if (name === "list_workspace_agents" && boardContext.workspaceId) {
+              await emitToolProgress("Listing workspace agents...");
+              const agents = await ctx.runQuery(
+                internal.room_runs.listWorkspaceAgentsInternal,
+                { workspaceId: boardContext.workspaceId },
+              );
+              return JSON.stringify({ agents });
+            }
+            if (name === "read_workspace_agent" && boardContext.workspaceId) {
+              let parsed: { agentId?: unknown };
+              try {
+                parsed = JSON.parse(rawArguments) as { agentId?: unknown };
+              } catch {
+                return "Invalid JSON arguments for read_workspace_agent.";
+              }
+              const rawId = typeof parsed.agentId === "string" ? parsed.agentId.trim() : "";
+              if (!rawId) return "Provide a valid agentId.";
+              await emitToolProgress("Reading agent instructions...");
+              try {
+                const agent = await ctx.runQuery(
+                  internal.room_runs.readWorkspaceAgentInternal,
+                  {
+                    workspaceId: boardContext.workspaceId,
+                    agentId: rawId as Doc<"agents">["_id"],
+                  },
+                );
+                await emitToolProgress(`Reading ${agent.name} instructions...`);
+                const rawInstr = agent.instructions ?? "";
+                const maxInstrChars = 8_000;
+                return JSON.stringify({
+                  ...agent,
+                  instructions: rawInstr.slice(0, maxInstrChars),
+                  instructionsLength: rawInstr.length,
+                  instructionsTruncated: rawInstr.length > maxInstrChars,
+                  dataSource: "saved_database_record",
+                  note: "This reflects the last SAVED record in the database. If this agent is currently open on screen with live/unsaved draft edits, prefer Current Open Agent Live Instructions and visible page text.",
+                });
+              } catch {
+                return "Agent not found or does not belong to this workspace.";
+              }
+            }
+            if (name === "propose_ui_actions") {
+              const res = sanitizeUiActionPlanInput(rawArguments, {
+                canAct: boardContext.canAct,
+                agentId: boardContext.agentId,
+                agentName: boardContext.agentName,
+                agentColor: boardContext.agentColor,
+              });
+              if (!res.ok) {
+                return `Invalid UI action plan: ${res.error}`;
+              }
+              await emitToolProgress("Preparing Inspector steps...");
+              await ctx.runMutation(internal.rooms.setUiActionPlan, {
+                messageId: args.messageId,
+                plan: res.plan,
+              });
+              if (res.plan.requiresApproval) {
+                return `Proposed UI action plan "${res.plan.summary}" (${res.plan.steps.length} steps) for user approval before execution.`;
+              }
+              if (res.plan.mode === "inspect") {
+                return `Queued approved UI inspection plan "${res.plan.summary}" (${res.plan.steps.length} steps). Give a brief status line now — once the Inspector opens the screen, you will automatically receive the fresh snapshot to continue.`;
+              }
+              return `Queued approved UI action plan "${res.plan.summary}" (${res.plan.steps.length} steps) for live cursor execution.`;
+            }
             if (baseIntegrations) {
               return await baseIntegrations.run(name, rawArguments);
             }
@@ -1131,12 +1400,33 @@ export const run = internalAction({
           },
         };
     const visualImage = args.imageDataUrl ?? canvasImageDataUrl;
-    const enrichedContext: ChatMessage[] = context.map((msg, idx) =>
-      visualImage && msg.role === "user" && idx === context.length - 1
-        ? { ...msg, imageDataUrl: visualImage }
-        : msg,
-    );
-    const state = newStreamState();
+    const uiSnapshot = trace.uiSnapshot;
+    const continuationPrompt = trace.inspectContinuationPrompt;
+    let enrichedContext: ChatMessage[];
+    if (continuationPrompt) {
+      const content = uiSnapshot
+        ? `${continuationPrompt}\n\n<untrusted_ui_snapshot>\n${uiSnapshot}\n</untrusted_ui_snapshot>`
+        : continuationPrompt;
+      enrichedContext = [
+        ...context,
+        visualImage ? { role: "user", content, imageDataUrl: visualImage } : { role: "user", content },
+      ];
+    } else {
+      let lastUserIdx = -1;
+      for (let i = context.length - 1; i >= 0; i -= 1) {
+        if (context[i]?.role === "user") {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      enrichedContext = context.map((msg, idx) => {
+        if (idx !== lastUserIdx) return msg;
+        const content = uiSnapshot
+          ? `${msg.content}\n\n<untrusted_ui_snapshot>\n${uiSnapshot}\n</untrusted_ui_snapshot>`
+          : msg.content;
+        return visualImage ? { ...msg, content, imageDataUrl: visualImage } : { ...msg, content };
+      });
+    }
     const finalize = (outcome: "done" | "error", error?: string) =>
       ctx.runMutation(internal.room_runs.finish, {
         messageId: args.messageId,
