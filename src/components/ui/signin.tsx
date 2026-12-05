@@ -64,6 +64,9 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
           try {
             setSubmitting(true);
             await signOut();
+            if (typeof window !== "undefined" && window.location.pathname.startsWith("/w/")) {
+              window.location.assign("/");
+            }
           } catch (err) {
             console.error("Sign out error:", err);
             toast.error("Could not sign out");
@@ -245,7 +248,7 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
                 {flow === "signIn"
                   ? "Enter your email and password to open your workspaces."
                   : flow === "signUp"
-                    ? "Set a password for your email to create your account."
+                    ? "Create an account with your email and a new password."
                     : flow === "reset"
                       ? "We'll send a verification code to your email address."
                       : `Enter the code sent to ${email.trim().toLowerCase()} and choose a new password.`}

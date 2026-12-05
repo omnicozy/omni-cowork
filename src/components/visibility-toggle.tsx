@@ -38,10 +38,10 @@ export function VisibilityToggle({ value = "internal", disabled, onChange }: Pro
           : "Internal Only: hidden from external WhatsApp/channel contacts. Click to mark Client-Safe."
       }
       className={cn(
-        "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors",
+        "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium shadow-2xs transition-all",
         isExternal
-          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
-          : "border-border bg-muted/40 text-muted-foreground hover:border-primary/40 hover:text-foreground",
+          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-400"
+          : "border-border bg-background text-muted-foreground hover:border-primary/50 hover:bg-accent hover:text-foreground",
       )}
     >
       {isExternal ? <Globe className="size-2.5" /> : <Lock className="size-2.5" />}

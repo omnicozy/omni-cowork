@@ -1,12 +1,22 @@
+import { useState } from "react";
 import { useQuery } from "convex/react";
 import { Link, useNavigate } from "react-router-dom";
-import { ChevronDown, Home } from "lucide-react";
+import { ChevronDown, Home, Plus } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
+import CreateWorkspaceForm from "@/components/create-workspace-form.tsx";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
@@ -18,6 +28,7 @@ export default function WorkspaceSwitcher({
 }) {
   const workspaces = useQuery(api.workspaces.listMine, {});
   const navigate = useNavigate();
+  const [createOpen, setCreateOpen] = useState(false);
 
   if (workspaces === undefined) return <Skeleton className="h-9 w-full" />;
   const current = workspaces.find((w) => w._id === workspaceId);
@@ -50,6 +61,14 @@ export default function WorkspaceSwitcher({
               </DropdownMenuItem>
             );
           })}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onSelect={() => setCreateOpen(true)}
+            className="cursor-pointer gap-1.5 font-medium"
+          >
+            <Plus className="size-3.5" />
+            <span>Create new workspace</span>
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <Link
@@ -60,6 +79,18 @@ export default function WorkspaceSwitcher({
       >
         <Home className="size-4" />
       </Link>
+
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Create New Workspace</DialogTitle>
+            <DialogDescription>
+              Set up a separate company, brand, or client workspace with its own CRM, Inbox, and AI team.
+            </DialogDescription>
+          </DialogHeader>
+          <CreateWorkspaceForm onCreated={() => setCreateOpen(false)} />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

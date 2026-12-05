@@ -21,6 +21,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.t
 import { Textarea } from "@/components/ui/textarea.tsx";
 import { ACCEPTED_DOCUMENT_EXTENSIONS, parseDocumentFile } from "@/lib/document-parser.ts";
 import { getErrorMessage } from "@/lib/errors.ts";
+import { VisibilityToggle, type VisibilityLevel } from "@/components/visibility-toggle.tsx";
 
 export type UploadedDocPayload = {
   title: string;
@@ -29,6 +30,7 @@ export type UploadedDocPayload = {
   fileName?: string;
   mimeType?: string;
   fileSize?: number;
+  visibility?: VisibilityLevel;
 };
 
 type Props = {
@@ -56,6 +58,7 @@ export default function DocumentUploadDialog({
   const [pasteTitle, setPasteTitle] = useState("");
   const [pasteBody, setPasteBody] = useState("");
   const [savingPaste, setSavingPaste] = useState(false);
+  const [visibility, setVisibility] = useState<VisibilityLevel>("internal");
 
   const processFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -84,7 +87,7 @@ export default function DocumentUploadDialog({
         }
         const { storageId } = (await res.json()) as { storageId: Id<"_storage"> };
 
-        setStatusText(`Indexing ${file.name} for RAG...`);
+        setStatusText(`Indexing ${file.name} for smart search...`);
         await onSave({
           title: parsed.title,
           body: parsed.body,
@@ -92,6 +95,7 @@ export default function DocumentUploadDialog({
           fileName: parsed.fileName,
           mimeType: parsed.mimeType,
           fileSize: parsed.fileSize,
+          visibility,
         });
         savedCount += 1;
       }
@@ -113,7 +117,7 @@ export default function DocumentUploadDialog({
     e.preventDefault();
     setSavingPaste(true);
     try {
-      await onSave({ title: pasteTitle, body: pasteBody });
+      await onSave({ title: pasteTitle, body: pasteBody, visibility });
       toast.success("Document added");
       setPasteTitle("");
       setPasteBody("");
@@ -141,6 +145,18 @@ export default function DocumentUploadDialog({
           className="hidden"
           onChange={(e) => void processFiles(e.target.files)}
         />
+
+        <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2">
+          <div className="space-y-0.5">
+            <p className="text-xs font-medium">Who can see this document?</p>
+            <p className="text-[11px] text-muted-foreground">
+              {visibility === "external"
+                ? "Client-Safe: AI can share this info on WhatsApp & client channels."
+                : "Internal Only: hidden from WhatsApp & external clients."}
+            </p>
+          </div>
+          <VisibilityToggle value={visibility} onChange={setVisibility} />
+        </div>
 
         <Tabs defaultValue="upload">
           <TabsList className="grid w-full grid-cols-2">

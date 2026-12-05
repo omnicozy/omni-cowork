@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { formatDistanceToNow } from "date-fns";
+import { PLANS } from "@/convex/lib/plans.ts";
 import {
   Check,
   Copy,
@@ -80,11 +81,16 @@ export default function MembersPage() {
   const navigate = useNavigate();
 
   const data = useQuery(api.members.list, { workspaceId: wsId });
+  const billing = useQuery(api.billing.get, { workspaceId: wsId });
   const myRole = data?.myRole as WorkspaceRole | undefined;
   const isAdmin = myRole === "owner" || myRole === "admin";
   const isOwner = myRole === "owner";
 
   const invites = useQuery(api.members.listInvites, isAdmin ? { workspaceId: wsId } : "skip");
+  const memberLimit = billing ? PLANS[billing.plan].limits.members : null;
+  const memberCount = data?.members.length ?? 0;
+  const pendingCount = invites?.length ?? 0;
+  const atSeatLimit = memberLimit !== null && memberCount + pendingCount >= memberLimit;
 
   const addByEmail = useMutation(api.members.addByEmail);
   const createInvite = useMutation(api.members.createInvite);
@@ -239,9 +245,24 @@ export default function MembersPage() {
             <p className="text-xs font-medium tracking-widest text-primary uppercase">
               Workspace
             </p>
-            <h1 className="pt-1 font-serif text-3xl font-semibold tracking-tight">
-              Team & Permissions
-            </h1>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <h1 className="font-serif text-3xl font-semibold tracking-tight">
+                Team & Permissions
+              </h1>
+              {memberLimit !== null && (
+                <Badge
+                  variant="outline"
+                  className={
+                    atSeatLimit
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300"
+                      : ""
+                  }
+                >
+                  {memberCount} / {memberLimit} seats used
+                  {pendingCount > 0 ? ` (+${pendingCount} pending)` : ""}
+                </Badge>
+              )}
+            </div>
             <p className="pt-1 text-sm text-muted-foreground">
               Add human teammates by email, set their permissions, and manage pending invitations.
             </p>
@@ -275,6 +296,16 @@ export default function MembersPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
+                {atSeatLimit && billing && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                    <span>
+                      Your {PLANS[billing.plan].name} plan includes up to {memberLimit} team seats (including pending invites). Upgrade to add more teammates.
+                    </span>
+                    <Button asChild size="sm" variant="outline" className="h-7 text-xs">
+                      <Link to={`/w/${wsId}/billing`}>Upgrade Plan</Link>
+                    </Button>
+                  </div>
+                )}
                 <form onSubmit={handleAddByEmail} className="flex flex-col gap-2 sm:flex-row">
                   <Input
                     type="email"

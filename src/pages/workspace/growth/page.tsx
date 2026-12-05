@@ -2,16 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { useParams, useSearchParams } from "react-router-dom";
 import {
+  Briefcase,
+  CalendarCheck2,
   FileText,
+  FolderKanban,
   Kanban,
+  LayoutDashboard,
   Link2,
   Megaphone,
   MessageSquare,
+  Package,
   Settings,
   TrendingUp,
   Users,
   Zap,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge.tsx";
+import { resolveIndustryEdition, type SalesOpsTabKey } from "@/lib/workspace-editions.ts";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
@@ -44,6 +51,10 @@ import BroadcastsTab, {
   type BroadcastCopilotDraft,
 } from "./_components/broadcasts-tab.tsx";
 import AutomationsTab from "./_components/automations-tab.tsx";
+import BookingsTab from "./_components/bookings-tab.tsx";
+import CatalogTab from "./_components/catalog-tab.tsx";
+import MarketingOverviewTab from "./_components/marketing-overview-tab.tsx";
+import MarketingSuiteTab, { type MarketingFolder } from "./_components/marketing-suite-tab.tsx";
 import {
   applyAutomationPatchToDraft,
   createBlankAutomationDraft,
@@ -55,34 +66,46 @@ import {
 import SettingsTab from "./_components/settings-tab.tsx";
 
 type GrowthTab =
+  | "overview"
+  | "suite"
   | "inbox"
   | "pipeline"
   | "contacts"
   | "links"
   | "forms"
+  | "bookings"
   | "broadcasts"
   | "automations"
+  | "catalog"
   | "settings";
 
 const VALID_TABS = new Set<GrowthTab>([
+  "overview",
+  "suite",
   "inbox",
   "pipeline",
   "contacts",
   "links",
   "forms",
+  "bookings",
   "broadcasts",
   "automations",
+  "catalog",
   "settings",
 ]);
 
 const TAB_LABELS: Record<GrowthTab, string> = {
+  overview: "Overview",
+  suite: "Marketing Suite",
   inbox: "Inbox",
   pipeline: "Pipeline",
   contacts: "Contacts",
   links: "Links",
   forms: "Forms & Quote Studio",
+  bookings: "Bookings & Calendar",
   broadcasts: "Broadcasts",
   automations: "Automations",
+  catalog: "Catalog",
   settings: "Settings",
 };
 
@@ -93,17 +116,47 @@ function parseTab(raw: string | null): GrowthTab {
   return "inbox";
 }
 
-export default function GrowthCrmPage() {
+export default function GrowthCrmPage({
+  sectionMode = "all",
+}: {
+  sectionMode?: "marketing" | "sales_ops" | "all";
+}) {
   const { workspaceId } = useParams();
   const wsId = workspaceId as Id<"workspaces">;
   const [searchParams, setSearchParams] = useSearchParams();
   const isMobileOrTablet = useMediaQuery("(max-width: 1023px)");
+  const workspace = useQuery(api.workspaces.get, { workspaceId: wsId });
+
+  const { edition, visibleTabs: salesOpsVisibleTabs, getLabel: getSalesOpsLabel } =
+    useMemo(
+      () =>
+        resolveIndustryEdition(workspace?.industry, workspace?.enabledModules),
+      [workspace?.industry, workspace?.enabledModules],
+    );
+
+  const allowedTabs = useMemo<Set<GrowthTab>>(() => {
+    if (sectionMode === "marketing") {
+      return new Set<GrowthTab>(["overview", "suite", "forms", "links", "broadcasts"]);
+    }
+    if (sectionMode === "sales_ops") {
+      return new Set<GrowthTab>(salesOpsVisibleTabs);
+    }
+    return VALID_TABS;
+  }, [sectionMode, salesOpsVisibleTabs]);
 
   const ensureDefaults = useMutation(api.crm.ensureDefaults);
   const ensureAppRoom = useMutation(api.rooms.ensureAppRoom);
+  const ensureMarketingRoom = useMutation(api.marketing.ensureMarketingRoom);
   const markFollowDirectiveApplied = useMutation(
     api.crm_copilot.markFollowDirectiveApplied,
   );
+
+  const [suiteSelection, setSuiteSelection] = useState<{
+    seq: number;
+    folder?: MarketingFolder;
+    title?: string;
+    campaignId?: Id<"marketingCampaigns">;
+  } | null>(null);
 
   const ensuredWorkspaceRef = useRef<string | null>(null);
   const ensuredRoomRef = useRef<string | null>(null);
@@ -204,18 +257,23 @@ export default function GrowthCrmPage() {
   }, [wsId, ensureDefaults]);
 
   useEffect(() => {
-    if (!wsId || ensuredRoomRef.current === wsId) return;
-    ensuredRoomRef.current = wsId;
-    void ensureAppRoom({
-      workspaceId: wsId,
-      appSlug: "omni-growth",
-      name: "Omni-Growth CRM",
-    })
+    const roomKey = `${wsId}:${sectionMode}`;
+    if (!wsId || ensuredRoomRef.current === roomKey) return;
+    ensuredRoomRef.current = roomKey;
+    const promise =
+      sectionMode === "marketing"
+        ? ensureMarketingRoom({ workspaceId: wsId })
+        : ensureAppRoom({
+            workspaceId: wsId,
+            appSlug: "omni-growth",
+            name: "Omni-Growth CRM",
+          });
+    void promise
       .then((id) => setAppRoomId(id))
       .catch(() => {
         ensuredRoomRef.current = null;
       });
-  }, [wsId, ensureAppRoom]);
+  }, [wsId, sectionMode, ensureAppRoom, ensureMarketingRoom]);
 
   const room = useQuery(api.rooms.get, appRoomId ? { roomId: appRoomId } : "skip");
   const { threadId, selectThread: handleSelectThread } = useFreshRoomThread(appRoomId);
@@ -529,8 +587,30 @@ export default function GrowthCrmPage() {
           hideGlobalToggle={isMobileOrTablet}
           title={
             <span className="flex items-center gap-2">
-              <TrendingUp className="size-4 text-primary" />
-              <span>Omni-Growth CRM</span>
+              {sectionMode === "marketing" ? (
+                <>
+                  <Megaphone className="size-4 text-primary" />
+                  <span>Marketing</span>
+                  {workspace?.customerType && (
+                    <Badge variant="outline" className="text-[10px] uppercase">
+                      {workspace.customerType === "both" ? "B2B & B2C" : workspace.customerType}
+                    </Badge>
+                  )}
+                </>
+              ) : sectionMode === "sales_ops" ? (
+                <>
+                  <Briefcase className="size-4 text-primary" />
+                  <span>Sales &amp; Operations</span>
+                  <Badge variant="outline" className="text-[10px]">
+                    {edition.label}
+                  </Badge>
+                </>
+              ) : (
+                <>
+                  <TrendingUp className="size-4 text-primary" />
+                  <span>Omni-Growth CRM</span>
+                </>
+              )}
             </span>
           }
         >
@@ -559,46 +639,138 @@ export default function GrowthCrmPage() {
         </TopBar>
 
         <Tabs
-          value={activeTab}
+          value={
+            allowedTabs.has(activeTab)
+              ? activeTab
+              : sectionMode === "marketing"
+                ? "overview"
+                : salesOpsVisibleTabs[0] ?? "inbox"
+          }
           onValueChange={handleTabChange}
           className="flex min-h-0 flex-1 flex-col gap-0"
         >
           <div className="flex shrink-0 items-center justify-between border-b bg-background/80 px-4 py-2">
             <TabsList>
-              <TabsTrigger value="inbox" className="cursor-pointer gap-1.5">
-                <MessageSquare className="size-3.5" />
-                <span>Inbox</span>
-              </TabsTrigger>
-              <TabsTrigger value="pipeline" className="cursor-pointer gap-1.5">
-                <Kanban className="size-3.5" />
-                <span>Pipeline</span>
-              </TabsTrigger>
-              <TabsTrigger value="contacts" className="cursor-pointer gap-1.5">
-                <Users className="size-3.5" />
-                <span>Contacts</span>
-              </TabsTrigger>
-              <TabsTrigger value="links" className="cursor-pointer gap-1.5">
-                <Link2 className="size-3.5" />
-                <span>Links</span>
-              </TabsTrigger>
-              <TabsTrigger value="forms" className="cursor-pointer gap-1.5">
-                <FileText className="size-3.5" />
-                <span>Forms</span>
-              </TabsTrigger>
-              <TabsTrigger value="broadcasts" className="cursor-pointer gap-1.5">
-                <Megaphone className="size-3.5" />
-                <span>Broadcasts</span>
-              </TabsTrigger>
-              <TabsTrigger value="automations" className="cursor-pointer gap-1.5">
-                <Zap className="size-3.5" />
-                <span>Automations</span>
-              </TabsTrigger>
-              <TabsTrigger value="settings" className="cursor-pointer gap-1.5">
-                <Settings className="size-3.5" />
-                <span>Settings</span>
-              </TabsTrigger>
+              {allowedTabs.has("overview") && (
+                <TabsTrigger value="overview" className="cursor-pointer gap-1.5">
+                  <LayoutDashboard className="size-3.5" />
+                  <span>Overview</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("suite") && (
+                <TabsTrigger value="suite" className="cursor-pointer gap-1.5">
+                  <FolderKanban className="size-3.5" />
+                  <span>Marketing Suite</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("inbox") && (
+                <TabsTrigger value="inbox" className="cursor-pointer gap-1.5">
+                  <MessageSquare className="size-3.5" />
+                  <span>{getSalesOpsLabel("inbox")}</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("pipeline") && (
+                <TabsTrigger value="pipeline" className="cursor-pointer gap-1.5">
+                  <Kanban className="size-3.5" />
+                  <span>{getSalesOpsLabel("pipeline")}</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("contacts") && (
+                <TabsTrigger value="contacts" className="cursor-pointer gap-1.5">
+                  <Users className="size-3.5" />
+                  <span>{getSalesOpsLabel("contacts")}</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("links") && (
+                <TabsTrigger value="links" className="cursor-pointer gap-1.5">
+                  <Link2 className="size-3.5" />
+                  <span>Links</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("forms") && (
+                <TabsTrigger value="forms" className="cursor-pointer gap-1.5">
+                  <FileText className="size-3.5" />
+                  <span>Forms</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("bookings") && (
+                <TabsTrigger value="bookings" className="cursor-pointer gap-1.5">
+                  <CalendarCheck2 className="size-3.5" />
+                  <span>{getSalesOpsLabel("bookings")}</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("broadcasts") && (
+                <TabsTrigger value="broadcasts" className="cursor-pointer gap-1.5">
+                  <Megaphone className="size-3.5" />
+                  <span>Broadcasts &amp; ROI</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("automations") && (
+                <TabsTrigger value="automations" className="cursor-pointer gap-1.5">
+                  <Zap className="size-3.5" />
+                  <span>{getSalesOpsLabel("automations")}</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("catalog") && (
+                <TabsTrigger value="catalog" className="cursor-pointer gap-1.5">
+                  <Package className="size-3.5" />
+                  <span>{getSalesOpsLabel("catalog")}</span>
+                </TabsTrigger>
+              )}
+              {allowedTabs.has("settings") && (
+                <TabsTrigger value="settings" className="cursor-pointer gap-1.5">
+                  <Settings className="size-3.5" />
+                  <span>{getSalesOpsLabel("settings" as SalesOpsTabKey)}</span>
+                </TabsTrigger>
+              )}
             </TabsList>
           </div>
+
+          <TabsContent value="overview" className="mt-0 min-h-0 flex-1 overflow-hidden">
+            <MarketingOverviewTab
+              workspaceId={wsId}
+              onRunDiagnostic={() => {
+                if (isMobileOrTablet) setMobileChatOpen(true);
+                else rightPane?.setOpen(true);
+                setQueuedChatPrompt({
+                  id: `diag-${Date.now()}`,
+                  text: "Run a Marketing Diagnostic for this workspace. Review what we already have in Company Brain and Marketing Brain, identify gaps across Positioning, ICP, Core Offer, and Channels, and propose our priority deliverables.",
+                });
+                setFocusComposerSignal((n) => n + 1);
+              }}
+              onStartCampaignPrompt={() => {
+                if (isMobileOrTablet) setMobileChatOpen(true);
+                else rightPane?.setOpen(true);
+                setQueuedChatPrompt({
+                  id: `camp-${Date.now()}`,
+                  text: "Let's start a new marketing campaign! Ask me for the campaign goal and offer, then create the campaign folder and suggest deliverables.",
+                });
+                setFocusComposerSignal((n) => n + 1);
+              }}
+              onOpenSuite={(opts) => {
+                if (opts) {
+                  setSuiteSelection({ seq: Date.now(), ...opts });
+                }
+                handleTabChange("suite");
+              }}
+            />
+          </TabsContent>
+
+          <TabsContent value="suite" className="mt-0 min-h-0 flex-1 overflow-hidden">
+            <MarketingSuiteTab
+              workspaceId={wsId}
+              initialSelection={suiteSelection}
+              onQuoteToStrategist={(quoteText) => {
+                if (isMobileOrTablet) setMobileChatOpen(true);
+                else rightPane?.setOpen(true);
+                setQueuedChatPrompt({
+                  id: `quote-${Date.now()}`,
+                  text: quoteText,
+                });
+                setFocusComposerSignal((n) => n + 1);
+              }}
+            />
+          </TabsContent>
 
           <TabsContent value="inbox" className="mt-0 min-h-0 flex-1 overflow-hidden">
             <InboxTab
@@ -650,6 +822,10 @@ export default function GrowthCrmPage() {
             />
           </TabsContent>
 
+          <TabsContent value="bookings" className="mt-0 min-h-0 flex-1 overflow-hidden">
+            <BookingsTab workspaceId={wsId} />
+          </TabsContent>
+
           <TabsContent value="broadcasts" className="mt-0 min-h-0 flex-1 overflow-auto">
             <BroadcastsTab
               workspaceId={wsId}
@@ -672,6 +848,10 @@ export default function GrowthCrmPage() {
               onStartInChat={handleStartAutomationInChat}
               onStudioContextChange={setAutomationStudioContext}
             />
+          </TabsContent>
+
+          <TabsContent value="catalog" className="mt-0 min-h-0 flex-1 overflow-hidden">
+            <CatalogTab workspaceId={wsId} />
           </TabsContent>
 
           <TabsContent value="settings" className="mt-0 min-h-0 flex-1 overflow-auto">

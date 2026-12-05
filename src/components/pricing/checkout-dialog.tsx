@@ -69,7 +69,7 @@ export default function CheckoutDialog({ workspaceId, plan, interval, onOpenChan
           return;
         }
         toast.info(
-          "Order created. Complete payment in the Orders & Bank Transfer section below.",
+          "Order created. Complete payment in Orders & Transfer Approvals above.",
         );
         onOpenChange(false);
         return;
@@ -83,7 +83,7 @@ export default function CheckoutDialog({ workspaceId, plan, interval, onOpenChan
         paymentMethod: "manual_transfer",
       });
       toast.success(
-        "Upgrade order created! Upload your bank transfer proof in the Orders section below to activate.",
+        "Upgrade order created! Upload your bank transfer proof in Orders & Transfer Approvals above to activate.",
       );
       onOpenChange(false);
     } catch (error) {

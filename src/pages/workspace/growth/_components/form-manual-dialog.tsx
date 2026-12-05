@@ -160,7 +160,7 @@ export default function FormManualDialog({
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="manual-form-slug">Public Slug (/f/slug)</Label>
+              <Label htmlFor="manual-form-slug">Link URL (/f/...)</Label>
               <Input
                 id="manual-form-slug"
                 value={draft.slug}
@@ -194,7 +194,7 @@ export default function FormManualDialog({
           </div>
 
           {/* Visual Theme & Quote Settings */}
-          <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 sm:grid-cols-4">
+          <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label className="text-xs">Widget Mode</Label>
               <Select
@@ -206,7 +206,7 @@ export default function FormManualDialog({
                   }))
                 }
               >
-                <SelectTrigger className="h-8 text-xs">
+                <SelectTrigger className="h-8 w-full text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -229,7 +229,7 @@ export default function FormManualDialog({
                   }))
                 }
               >
-                <SelectTrigger className="h-8 text-xs">
+                <SelectTrigger className="h-8 w-full text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -253,7 +253,7 @@ export default function FormManualDialog({
                   }))
                 }
               >
-                <SelectTrigger className="h-8 text-xs">
+                <SelectTrigger className="h-8 w-full text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -322,7 +322,7 @@ export default function FormManualDialog({
                     className="h-8 text-xs"
                   />
                 </div>
-                <div className="space-y-1 sm:col-span-2">
+                <div className="space-y-1">
                   <Label className="text-xs">Estimate Label</Label>
                   <Input
                     value={draft.design.estimateLabel ?? "Estimated Quote"}
@@ -330,6 +330,28 @@ export default function FormManualDialog({
                       onChangeDraft((prev) => ({
                         ...prev,
                         design: { ...prev.design, estimateLabel: e.target.value },
+                      }))
+                    }
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">Deposit / DP % (optional)</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={100}
+                    placeholder="e.g. 50"
+                    value={draft.design.depositPercent ?? ""}
+                    onChange={(e) =>
+                      onChangeDraft((prev) => ({
+                        ...prev,
+                        design: {
+                          ...prev.design,
+                          depositPercent: e.target.value
+                            ? Math.min(100, Math.max(0, Number(e.target.value) || 0))
+                            : undefined,
+                        },
                       }))
                     }
                     className="h-8 text-xs"
@@ -387,6 +409,10 @@ export default function FormManualDialog({
                         <SelectItem value="radio">Option Cards</SelectItem>
                         <SelectItem value="number">Number</SelectItem>
                         <SelectItem value="slider">Slider</SelectItem>
+                        <SelectItem value="date">Date</SelectItem>
+                        <SelectItem value="datetime">Date &amp; Time</SelectItem>
+                        <SelectItem value="url">Website URL</SelectItem>
+                        <SelectItem value="file">Reference Image / File</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>

@@ -80,7 +80,15 @@ export async function loadKnowledgeForRun(
           .query("agentDocs")
           .withIndex("by_agent", (q) => q.eq("agentId", agentId))
           .first();
-        search = anyAgentDoc !== null;
+        if (anyAgentDoc !== null) {
+          search = true;
+        } else if (!isProjectAgent) {
+          const anyMarketingDoc = await ctx.db
+            .query("marketingDocs")
+            .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+            .first();
+          search = anyMarketingDoc !== null;
+        }
       }
     }
   }
@@ -148,9 +156,30 @@ export async function searchPassages(
     filteredAgentHits = agentHits.filter((h) => allowedAgent.has(h.docId));
   }
 
+  let marketingPassages: Array<{ title: string; text: string }> = [];
+  if (audience === "internal" && !isProjectAgent) {
+    const mDocs = await ctx.db
+      .query("marketingDocs")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+      .take(40);
+    const terms = text.toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
+    marketingPassages = mDocs
+      .filter((d) => {
+        if (d.status === "archived") return false;
+        const hay = `${d.title}\n${d.content}`.toLowerCase();
+        return terms.length === 0 || terms.some((t) => hay.includes(t));
+      })
+      .slice(0, 2)
+      .map((d) => ({
+        title: `${d.title} (Marketing Brain)`,
+        text: d.content.slice(0, 900),
+      }));
+  }
+
   const combined = [
     ...filteredAgentHits.map((h) => ({ title: `${h.title} (Agent file)`, text: h.text })),
     ...filteredCompanyHits.map((h) => ({ title: h.title, text: h.text })),
+    ...marketingPassages,
   ].slice(0, settings.topK);
   return formatPassages(combined);
 }

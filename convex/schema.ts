@@ -18,6 +18,7 @@ import { ontologyTables } from "./schema/ontology";
 import { connectionTables } from "./schema/connections";
 import { meetingTables } from "./schema/meeting";
 import { crmTables } from "./schema/crm";
+import { marketingTables } from "./schema/marketing";
 import { saasTables } from "./saas/schema";
 
 export default defineSchema({
@@ -52,5 +53,6 @@ export default defineSchema({
   ...connectionTables,
   ...meetingTables,
   ...crmTables,
+  ...marketingTables,
   ...saasTables,
 });

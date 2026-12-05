@@ -19,7 +19,7 @@ import { buildMatchedAppSkillsBlock, toSkillBodies } from "./lib/skills";
 import { buildIntegrationToolset } from "./lib/integration_tools";
 import { hasWeb } from "./lib/integrations";
 import { consumeRun } from "./lib/run_limits";
-import { consumeMessage } from "./lib/billing";
+import { consumeMessage, refundMessage } from "./lib/billing";
 import { agentConfig } from "./schema/agents";
 import { pageContext } from "./schema/page_context";
 import { TEST_CHAT_LIMITS } from "./lib/test_chat_limits";
@@ -275,6 +275,13 @@ export const writeProgress = internalMutation({
       completionTokens: args.completionTokens ?? message.trace.completionTokens,
     };
     await ctx.db.patch("testMessages", message._id, { content, status, error, trace });
+    if (status === "error" && message.status !== "error") {
+      const session = await ctx.db.get("testSessions", message.sessionId);
+      const agent = session ? await ctx.db.get("agents", session.agentId) : null;
+      if (agent) {
+        await refundMessage(ctx, agent.workspaceId);
+      }
+    }
     return true;
   },
 });
@@ -334,7 +341,11 @@ export const run = internalAction({
       if (completed) await flush("done");
     } catch (error) {
       console.error("Test chat run failed", error);
-      await flush("error", "The model could not respond. Please try again.");
+      const raw = error instanceof Error ? error.message : "";
+      const friendly = /api key|not configured|401|unauthorized/i.test(raw)
+        ? "No AI provider API key is configured yet, so the model could not respond. Add an OpenAI or OpenRouter key in Platform Config or environment settings."
+        : "The model could not respond. Please try again.";
+      await flush("error", friendly);
     }
     return null;
   },

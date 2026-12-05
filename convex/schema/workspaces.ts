@@ -8,6 +8,9 @@ export const workspaceTables = {
   workspaces: defineTable({
     name: v.string(),
     ownerId: v.id("users"),
+    industry: v.optional(v.string()),
+    customerType: v.optional(v.union(v.literal("b2c"), v.literal("b2b"), v.literal("both"))),
+    enabledModules: v.optional(v.array(v.string())),
     // Set by the platform admin. A suspended workspace is read-only and cannot run agents.
     suspendedAt: v.optional(v.string()),
     suspendedReason: v.optional(v.string()),

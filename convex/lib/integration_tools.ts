@@ -240,7 +240,7 @@ async function safeFetchJson(url: string, init?: RequestInit): Promise<{ ok: boo
   return { ok: resp.ok, status: resp.status, data };
 }
 
-async function ensureFreshGoogleToken(ctx: ActionCtx, conn: WorkspaceConn): Promise<string> {
+export async function ensureFreshGoogleToken(ctx: ActionCtx, conn: WorkspaceConn): Promise<string> {
   const needsRefresh =
     conn.expiresAt !== undefined && conn.expiresAt - Date.now() < 120_000 && Boolean(conn.refreshToken);
   if (!needsRefresh) return conn.accessToken;

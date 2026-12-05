@@ -82,6 +82,10 @@ export const crmFormFieldType = v.union(
   v.literal("radio"),
   v.literal("number"),
   v.literal("slider"),
+  v.literal("date"),
+  v.literal("datetime"),
+  v.literal("url"),
+  v.literal("file"),
 );
 
 export const crmFormFieldMapTo = v.union(
@@ -140,6 +144,7 @@ export const crmFormDesignValidator = v.object({
   basePrice: v.optional(v.number()),
   estimateLabel: v.optional(v.string()),
   estimateRangePercent: v.optional(v.number()),
+  depositPercent: v.optional(v.number()),
   showBreakdown: v.optional(v.boolean()),
   designNotes: v.optional(v.string()),
 });
@@ -237,6 +242,7 @@ export const crmTables = {
     dealValue: v.optional(v.number()),
     currency: v.optional(v.string()),
     tags: v.array(v.string()),
+    customFields: v.optional(v.record(v.string(), v.string())),
     notes: v.optional(v.string()),
     assignedTo: v.optional(v.id("users")),
     assignedOperatorName: v.optional(v.string()),
@@ -348,6 +354,12 @@ export const crmTables = {
     broadcastDailyLimit: v.optional(v.number()),
     broadcastDailySentCount: v.optional(v.number()),
     broadcastSentDay: v.optional(v.string()),
+    restrictSalesToAssigned: v.optional(v.boolean()),
+    slaReassignMinutes: v.optional(v.number()),
+    metaPixelId: v.optional(v.string()),
+    ga4MeasurementId: v.optional(v.string()),
+    tiktokPixelId: v.optional(v.string()),
+    webhookUrl: v.optional(v.string()),
     updatedAt: v.string(),
   }).index("by_workspace", ["workspaceId"]),
 
@@ -504,6 +516,11 @@ export const crmTables = {
     timezoneOffsetMinutes: v.optional(v.number()),
     noReplyHours: v.optional(v.number()),
     targetStageId: v.optional(v.string()),
+    conditionField: v.optional(v.string()),
+    conditionOp: v.optional(v.string()),
+    conditionValue: v.optional(v.string()),
+    deterministicAction: v.optional(v.string()),
+    deterministicTarget: v.optional(v.string()),
     instructions: v.string(),
     postToRightChat: v.boolean(),
     sendTeamDigest: v.boolean(),
@@ -612,4 +629,77 @@ export const crmTables = {
     .index("by_status_and_next_run", ["status", "nextRunAt"])
     .index("by_contact_and_status", ["contactId", "status"])
     .index("by_broadcast", ["broadcastId"]),
+
+  crmCatalogItems: defineTable({
+    workspaceId: v.id("workspaces"),
+    name: v.string(),
+    category: v.optional(v.string()),
+    price: v.number(),
+    currency: v.string(),
+    depositPercent: v.optional(v.number()),
+    description: v.optional(v.string()),
+    brochureUrl: v.optional(v.string()),
+    active: v.boolean(),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  }).index("by_workspace", ["workspaceId"]),
+
+  crmBookingPages: defineTable({
+    workspaceId: v.id("workspaces"),
+    name: v.string(),
+    slug: v.string(),
+    title: v.optional(v.string()),
+    description: v.optional(v.string()),
+    durationMinutes: v.number(),
+    bufferMinutes: v.number(),
+    workingDays: v.array(v.number()),
+    startTime: v.string(),
+    endTime: v.string(),
+    blockedDates: v.optional(v.array(v.string())),
+    timezoneOffsetMinutes: v.number(),
+    locationType: v.union(
+      v.literal("in_person"),
+      v.literal("google_meet"),
+      v.literal("whatsapp_call"),
+    ),
+    locationLabel: v.optional(v.string()),
+    syncGoogleCalendar: v.boolean(),
+    accentColor: v.optional(v.string()),
+    pipelineId: v.optional(v.id("crmPipelines")),
+    stageId: v.optional(v.string()),
+    whatsappNumber: v.optional(v.string()),
+    status: crmIntakeStatus,
+    bookingsCount: v.number(),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index("by_workspace", ["workspaceId"])
+    .index("by_slug", ["slug"]),
+
+  crmBookings: defineTable({
+    workspaceId: v.id("workspaces"),
+    bookingPageId: v.optional(v.id("crmBookingPages")),
+    bookingPageName: v.optional(v.string()),
+    contactId: v.optional(v.id("crmContacts")),
+    assignedTo: v.optional(v.id("users")),
+    customerName: v.string(),
+    customerPhone: v.optional(v.string()),
+    customerEmail: v.optional(v.string()),
+    notes: v.optional(v.string()),
+    startAt: v.string(),
+    endAt: v.string(),
+    locationLabel: v.optional(v.string()),
+    status: v.union(
+      v.literal("confirmed"),
+      v.literal("completed"),
+      v.literal("cancelled"),
+    ),
+    googleEventId: v.optional(v.string()),
+    googleEventLink: v.optional(v.string()),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index("by_workspace", ["workspaceId"])
+    .index("by_workspace_and_start", ["workspaceId", "startAt"])
+    .index("by_page_and_start", ["bookingPageId", "startAt"]),
 };

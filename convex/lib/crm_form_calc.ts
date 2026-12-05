@@ -6,7 +6,11 @@ export type CrmFormFieldType =
   | "select"
   | "radio"
   | "number"
-  | "slider";
+  | "slider"
+  | "date"
+  | "datetime"
+  | "url"
+  | "file";
 
 export type CrmFormFieldMapTo =
   | "name"
@@ -52,6 +56,7 @@ export type CrmFormDesignSpec = {
   basePrice?: number;
   estimateLabel?: string;
   estimateRangePercent?: number;
+  depositPercent?: number;
   showBreakdown?: boolean;
   designNotes?: string;
 };

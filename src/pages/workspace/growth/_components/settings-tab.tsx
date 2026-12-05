@@ -44,6 +44,11 @@ import { Spinner } from "@/components/ui/spinner.tsx";
 import { Switch } from "@/components/ui/switch.tsx";
 import { Textarea } from "@/components/ui/textarea.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
+import {
+  ALL_SALES_OPS_MODULES,
+  resolveIndustryEdition,
+  type SalesOpsTabKey,
+} from "@/lib/workspace-editions.ts";
 
 const WA_GATEWAY_URL = (
   import.meta.env.VITE_WA_GATEWAY_URL ?? "http://127.0.0.1:3215"
@@ -87,12 +92,15 @@ export default function SettingsTab({
   workspaceId: Id<"workspaces">;
 }) {
   const pipelines = useQuery(api.crm.listPipelines, { workspaceId });
+  const workspace = useQuery(api.workspaces.get, { workspaceId });
+  const updateWorkspaceProfile = useMutation(api.workspaces.updateProfile);
   const settings = useQuery(api.crm.getSettings, { workspaceId });
   const demoStatus = useQuery(api.crm.getDemoStatus, { workspaceId });
   const channelsData = useQuery(api.channels.listWorkspaceChannels, { workspaceId });
 
   const upsertPipeline = useMutation(api.crm.upsertPipeline);
   const updateSettings = useMutation(api.crm.updateSettings);
+  const runSlaReassignment = useMutation(api.crm.runSlaReassignment);
   const seedDemoData = useMutation(api.crm.seedDemoData);
   const clearDemoData = useMutation(api.crm.clearDemoData);
   const updateChannelConfig = useMutation(api.channels.updateChannelConfig);
@@ -129,6 +137,13 @@ export default function SettingsTab({
   const [broadcastDailyLimitEnabled, setBroadcastDailyLimitEnabled] =
     useState(true);
   const [broadcastDailyLimit, setBroadcastDailyLimit] = useState("50");
+  const [restrictSalesToAssigned, setRestrictSalesToAssigned] = useState(false);
+  const [slaReassignMinutes, setSlaReassignMinutes] = useState("0");
+  const [metaPixelId, setMetaPixelId] = useState("");
+  const [ga4MeasurementId, setGa4MeasurementId] = useState("");
+  const [tiktokPixelId, setTiktokPixelId] = useState("");
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [runningSla, setRunningSla] = useState(false);
   const [settingsSyncedKey, setSettingsSyncedKey] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
 
@@ -162,6 +177,12 @@ export default function SettingsTab({
       settings.broadcastDailyLimitEnabled,
       settings.broadcastDailyLimit,
       settings.broadcastDailySentCount,
+      settings.restrictSalesToAssigned,
+      settings.slaReassignMinutes,
+      settings.metaPixelId,
+      settings.ga4MeasurementId,
+      settings.tiktokPixelId,
+      settings.webhookUrl,
     ].join(":");
     if (key !== settingsSyncedKey) {
       setSettingsSyncedKey(key);
@@ -174,6 +195,12 @@ export default function SettingsTab({
       setDeviceAlertCooldownMinutes(
         String(settings.deviceAlertCooldownMinutes),
       );
+      setRestrictSalesToAssigned(Boolean(settings.restrictSalesToAssigned));
+      setSlaReassignMinutes(String(settings.slaReassignMinutes ?? 0));
+      setMetaPixelId(settings.metaPixelId ?? "");
+      setGa4MeasurementId(settings.ga4MeasurementId ?? "");
+      setTiktokPixelId(settings.tiktokPixelId ?? "");
+      setWebhookUrl(settings.webhookUrl ?? "");
       setBroadcastIntervalSeconds(String(settings.broadcastIntervalSeconds));
       setBroadcastJitterEnabled(settings.broadcastJitterEnabled);
       setBroadcastDailyLimitEnabled(settings.broadcastDailyLimitEnabled);
@@ -306,6 +333,15 @@ export default function SettingsTab({
         broadcastJitterEnabled,
         broadcastDailyLimitEnabled,
         broadcastDailyLimit: dailyLimit,
+        restrictSalesToAssigned,
+        slaReassignMinutes: Math.min(
+          1440,
+          Math.max(0, Math.round(Number(slaReassignMinutes) || 0)),
+        ),
+        metaPixelId: metaPixelId.trim(),
+        ga4MeasurementId: ga4MeasurementId.trim(),
+        tiktokPixelId: tiktokPixelId.trim(),
+        webhookUrl: webhookUrl.trim(),
       });
       toast.success("CRM settings saved");
     } catch (error) {
@@ -777,6 +813,228 @@ export default function SettingsTab({
             >
               <Save className="size-3.5" />
               <span>{savingSettings ? "Saving..." : "Save Alert Settings"}</span>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Sales Team Protection & Speed-to-Lead SLA */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ShieldCheck className="size-4 text-primary" />
+            Sales Team Protection &amp; Speed-to-Lead SLA
+          </CardTitle>
+          <CardDescription>
+            Prevent lead poaching between sales reps and automatically rotate unclaimed leads that wait too long.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/20 p-3">
+            <div className="space-y-0.5">
+              <Label className="text-sm font-medium">
+                Restrict sales reps to their own assigned leads
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                Members &amp; viewers only see Contacts and Inbox threads assigned to them. Admins &amp; Owners always see all leads.
+              </p>
+            </div>
+            <Switch
+              checked={restrictSalesToAssigned}
+              onCheckedChange={setRestrictSalesToAssigned}
+              className="cursor-pointer"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="sla-reassign-mins">
+                Auto-reassign unclaimed New Leads after (minutes, 0 = off)
+              </Label>
+              <Input
+                id="sla-reassign-mins"
+                type="number"
+                min={0}
+                max={1440}
+                value={slaReassignMinutes}
+                onChange={(e) => setSlaReassignMinutes(e.target.value)}
+                className="w-40"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={runningSla || Number(slaReassignMinutes) <= 0}
+                onClick={async () => {
+                  setRunningSla(true);
+                  try {
+                    const res = await runSlaReassignment({ workspaceId });
+                    toast.success(
+                      res.reassigned > 0
+                        ? `Reassigned ${res.reassigned} overdue lead(s) to the next rep.`
+                        : "All New Leads are within SLA.",
+                    );
+                  } catch (error) {
+                    toast.error(getErrorMessage(error, "Could not run SLA check"));
+                  } finally {
+                    setRunningSla(false);
+                  }
+                }}
+                className="cursor-pointer gap-1.5"
+              >
+                <RefreshCw className="size-3.5" />
+                <span>{runningSla ? "Checking..." : "Run SLA Check Now"}</span>
+              </Button>
+              <Button
+                type="button"
+                disabled={savingSettings}
+                onClick={() => void handleSaveSettings()}
+                className="cursor-pointer gap-1.5"
+              >
+                <Save className="size-3.5" />
+                <span>{savingSettings ? "Saving..." : "Save Protection Settings"}</span>
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Industry Edition & Module Toggles */}
+      {workspace && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Kanban className="size-4 text-primary" />
+              Sales &amp; Operations Modules ({resolveIndustryEdition(workspace.industry, workspace.enabledModules).edition.label})
+            </CardTitle>
+            <CardDescription>
+              Turn modules on or off for this workspace, or switch your Marketing customer focus (B2B / B2C).
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Marketing Focus:</span>
+              {(["b2c", "b2b", "both"] as const).map((ct) => (
+                <Button
+                  key={ct}
+                  type="button"
+                  size="sm"
+                  variant={workspace.customerType === ct ? "default" : "outline"}
+                  onClick={() =>
+                    void updateWorkspaceProfile({ workspaceId, customerType: ct }).then(() =>
+                      toast.success("Marketing focus updated"),
+                    )
+                  }
+                  className="h-7 cursor-pointer text-xs uppercase"
+                >
+                  {ct === "both" ? "B2B & B2C" : ct}
+                </Button>
+              ))}
+            </div>
+
+            <div className="grid gap-2 sm:grid-cols-2">
+              {ALL_SALES_OPS_MODULES.filter((m) => m.key !== "settings").map((mod) => {
+                const { visibleTabs, getLabel } = resolveIndustryEdition(
+                  workspace.industry,
+                  workspace.enabledModules,
+                );
+                const enabled = visibleTabs.includes(mod.key);
+                return (
+                  <div
+                    key={mod.key}
+                    className="flex items-center justify-between gap-3 rounded-lg border bg-muted/20 p-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium">{getLabel(mod.key)}</p>
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        {mod.description}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={enabled}
+                      onCheckedChange={(checked) => {
+                        const next = checked
+                          ? Array.from(new Set<SalesOpsTabKey>([...visibleTabs, mod.key]))
+                          : visibleTabs.filter((k) => k !== mod.key);
+                        void updateWorkspaceProfile({
+                          workspaceId,
+                          enabledModules: next,
+                        }).then(() => toast.success("Workspace modules updated"));
+                      }}
+                      className="cursor-pointer"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Ad Pixels & Webhook Integrations */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Sparkles className="size-4 text-primary" />
+            Ad Pixels &amp; Webhook Integrations
+          </CardTitle>
+          <CardDescription>
+            Fire conversion events on public Lead Forms and forward new leads to Zapier, n8n, or Make in real time.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="meta-pixel-id">Meta Pixel ID</Label>
+              <Input
+                id="meta-pixel-id"
+                value={metaPixelId}
+                onChange={(e) => setMetaPixelId(e.target.value)}
+                placeholder="e.g. 123456789012345"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="ga4-id">GA4 Measurement ID</Label>
+              <Input
+                id="ga4-id"
+                value={ga4MeasurementId}
+                onChange={(e) => setGa4MeasurementId(e.target.value)}
+                placeholder="e.g. G-XXXXXXXXXX"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="tiktok-pixel-id">TikTok Pixel ID</Label>
+              <Input
+                id="tiktok-pixel-id"
+                value={tiktokPixelId}
+                onChange={(e) => setTiktokPixelId(e.target.value)}
+                placeholder="e.g. CXXXXXXXXXXXX"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="lead-webhook-url">Outbound Lead Webhook URL (Zapier / n8n / Make)</Label>
+            <Input
+              id="lead-webhook-url"
+              type="url"
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              placeholder="https://hooks.zapier.com/hooks/catch/..."
+            />
+          </div>
+
+          <div className="flex justify-end border-t pt-3">
+            <Button
+              type="button"
+              disabled={savingSettings}
+              onClick={() => void handleSaveSettings()}
+              className="cursor-pointer gap-1.5"
+            >
+              <Save className="size-3.5" />
+              <span>{savingSettings ? "Saving..." : "Save Pixels & Webhook"}</span>
             </Button>
           </div>
         </CardContent>

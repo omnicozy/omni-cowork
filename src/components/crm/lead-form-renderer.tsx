@@ -72,19 +72,21 @@ export default function LeadFormRenderer({
       ? "border-slate-800 bg-slate-950 text-slate-50"
       : tone === "warm"
         ? "border-amber-200/80 bg-[#fffcf5] text-stone-900"
-        : "border-border bg-card text-card-foreground";
+        : "border-slate-200 bg-white text-slate-900";
 
   const mutedTextClass =
     tone === "dark"
       ? "text-slate-300"
       : tone === "warm"
         ? "text-stone-600"
-        : "text-muted-foreground";
+        : "text-slate-600";
 
   const inputSurfaceClass =
     tone === "dark"
-      ? "border-slate-700 bg-slate-900 text-slate-50 placeholder:text-slate-400"
-      : "";
+      ? "border-slate-700 bg-slate-900 text-slate-50 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-50"
+      : tone === "warm"
+        ? "border-stone-300 bg-white text-stone-900 placeholder:text-stone-400 dark:border-stone-300 dark:bg-white dark:text-stone-900"
+        : "border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 dark:border-slate-300 dark:bg-white dark:text-slate-900";
 
   const headerBlock = (
     <div className={cn("space-y-2", layout === "compact" ? "space-y-1" : "space-y-2.5")}>
@@ -239,8 +241,10 @@ export default function LeadFormRenderer({
                               selected
                                 ? "ring-1"
                                 : tone === "dark"
-                                  ? "border-slate-700 bg-slate-900/70 hover:border-slate-500"
-                                  : "border-border bg-background/60 hover:border-foreground/30",
+                                  ? "border-slate-700 bg-slate-900/70 text-slate-100 hover:border-slate-500"
+                                  : tone === "warm"
+                                    ? "border-amber-200 bg-white text-stone-900 hover:border-amber-300"
+                                    : "border-slate-300 bg-slate-50 text-slate-900 hover:border-slate-400 hover:bg-slate-100",
                             )}
                           >
                             <span className="truncate">{opt}</span>
@@ -314,6 +318,42 @@ export default function LeadFormRenderer({
                         })}
                       </SelectContent>
                     </Select>
+                  ) : field.type === "file" ? (
+                    <div className="space-y-1.5">
+                      <Input
+                        id={`field-${field.id}`}
+                        type="file"
+                        accept="image/*,.pdf"
+                        required={field.required && !currentValue}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) {
+                            onChange(field.id, "");
+                            return;
+                          }
+                          if (file.size > 1_500_000) {
+                            onChange(field.id, `${file.name} (${Math.round(file.size / 1024)} KB)`);
+                            return;
+                          }
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            const result = typeof reader.result === "string" ? reader.result : file.name;
+                            onChange(field.id, `${file.name}::${result.slice(0, 12000)}`);
+                          };
+                          if (file.type.startsWith("image/")) {
+                            reader.readAsDataURL(file);
+                          } else {
+                            onChange(field.id, `${file.name} (${Math.round(file.size / 1024)} KB)`);
+                          }
+                        }}
+                        className={cn("cursor-pointer file:mr-2 file:rounded file:border-0 file:bg-primary/10 file:px-2 file:py-0.5 file:text-xs file:font-medium file:text-primary", inputSurfaceClass)}
+                      />
+                      {currentValue && (
+                        <p className={cn("text-[11px]", mutedTextClass)}>
+                          Attached: {currentValue.split("::")[0]}
+                        </p>
+                      )}
+                    </div>
                   ) : (
                     <Input
                       id={`field-${field.id}`}
@@ -324,13 +364,22 @@ export default function LeadFormRenderer({
                             ? "tel"
                             : field.type === "number"
                               ? "number"
-                              : "text"
+                              : field.type === "date"
+                                ? "date"
+                                : field.type === "datetime"
+                                  ? "datetime-local"
+                                  : field.type === "url"
+                                    ? "url"
+                                    : "text"
                       }
                       min={field.type === "number" ? field.min : undefined}
                       max={field.type === "number" ? field.max : undefined}
                       step={field.type === "number" ? field.step : undefined}
                       required={field.required}
-                      placeholder={field.placeholder ?? ""}
+                      placeholder={
+                        field.placeholder ??
+                        (field.type === "url" ? "https://example.com" : "")
+                      }
                       value={currentValue}
                       onChange={(e) => onChange(field.id, e.target.value)}
                       className={inputSurfaceClass}

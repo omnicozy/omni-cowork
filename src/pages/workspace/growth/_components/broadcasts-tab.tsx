@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
+import { Link } from "react-router-dom";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -173,6 +174,9 @@ export default function BroadcastsTab({
   const templates = useQuery(api.crm.listTemplates, { workspaceId });
   const enrollments = useQuery(api.crm.listSequenceEnrollments, { workspaceId });
   const attribution = useQuery(api.crm.getRevenueAttributionSummary, {
+    workspaceId,
+  });
+  const utmStats = useQuery(api.crm.getCampaignAttributionStats, {
     workspaceId,
   });
 
@@ -683,7 +687,14 @@ export default function BroadcastsTab({
                   </Select>
                 ) : (
                   <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                    No WhatsApp channel connected. Connect one in Workspace Settings.
+                    No WhatsApp channel connected.{" "}
+                    <Link
+                      to={`/w/${workspaceId}/settings`}
+                      className="font-medium text-primary underline underline-offset-2 hover:opacity-80"
+                    >
+                      Connect one in Connections &amp; Defaults
+                    </Link>
+                    .
                   </p>
                 )}
               </div>
@@ -1458,6 +1469,54 @@ export default function BroadcastsTab({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Campaign UTM Attribution & ROI */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <TrendingUp className="size-4 text-primary" />
+            <span>Campaign UTM Attribution &amp; ROI</span>
+          </CardTitle>
+          <CardDescription>
+            Compare leads, conversion rates, pipeline value, and won revenue across ad campaigns (utm_source / utm_campaign).
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!utmStats || utmStats.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No UTM-tagged leads yet. Add ?utm_source=...&amp;utm_campaign=... to your Form or WhatsApp links to track campaign ROI.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {utmStats.map((row) => {
+                const conv = row.leads > 0 ? Math.round((row.wonCount / row.leads) * 100) : 0;
+                return (
+                  <div
+                    key={row.key}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-2.5 text-xs"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline" className="text-[10px]">
+                        {row.utmSource}
+                      </Badge>
+                      <span className="font-medium">{row.utmCampaign}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
+                      <span>{row.leads} leads</span>
+                      <span>
+                        {row.wonCount} won ({conv}%)
+                      </span>
+                      <span className="font-semibold text-foreground">
+                        {attribution?.currency ?? "IDR"} {row.wonRevenue.toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </CardContent>

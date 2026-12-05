@@ -1,4 +1,11 @@
-export type CompanyTemplateId = "agency" | "saas" | "ecommerce";
+export type CompanyTemplateId =
+  | "agency"
+  | "saas"
+  | "ecommerce"
+  | "clinic"
+  | "workshop"
+  | "realestate"
+  | "care";
 
 export type StarterAgentSpec = {
   name: string;
@@ -23,6 +30,77 @@ export type AgentRoleTemplate = StarterAgentSpec & {
 };
 
 export const COMPANY_TEMPLATES: CompanyTemplate[] = [
+  {
+    id: "clinic",
+    name: "Clinic & Healthcare",
+    tagline: "Patient inquiries, treatment pricing, booking & follow-ups.",
+    sops: [
+      {
+        title: "Patient Inquiry & Treatment Pricing",
+        department: "Front Desk",
+        body: [
+          "Purpose: Answer treatment questions warmly and book consultations quickly.",
+          "Scope: All inbound WhatsApp and web-form patient inquiries.",
+          "Roles: Patient Care Receptionist answers FAQ; Clinic Manager handles complaints.",
+          "Steps:",
+          "1. Greet the patient warmly by name and answer their pricing or treatment question from Company Brain.",
+          "2. Offer available consultation slots and confirm their preferred day/time.",
+          "3. Remind them of any pre-visit preparation if needed.",
+          "Escalation: Any medical diagnosis question, adverse reaction, or billing complaint must be handed to a human clinician or manager immediately.",
+          "Review: Monthly.",
+        ].join("\n"),
+      },
+      {
+        title: "Post-Consultation Follow-Up",
+        department: "Patient Care",
+        body: [
+          "Purpose: Check in with patients 24 hours after a consultation or treatment.",
+          "Scope: All completed clinic visits.",
+          "Roles: Patient Care Receptionist sends check-in message.",
+          "Steps:",
+          "1. Ask how they are feeling and if they have any after-care questions.",
+          "2. Share next-visit booking link if a follow-up session is recommended.",
+          "Escalation: Any pain, swelling, or urgent symptom goes straight to the clinic doctor on duty.",
+          "Review: Quarterly.",
+        ].join("\n"),
+      },
+    ],
+    rules: [
+      {
+        title: "No Medical Diagnoses or Prescriptions",
+        text: "Never diagnose medical conditions, interpret lab results, or recommend prescription medications. Always advise consulting a licensed doctor.",
+      },
+      {
+        title: "Escalate Complaints & Refunds Immediately",
+        text: "If a patient expresses dissatisfaction, pain, or asks for a refund, apologize empathetically and escalate to the Clinic Manager right away.",
+      },
+    ],
+    agents: [
+      {
+        name: "Patient Care Receptionist",
+        color: "emerald",
+        description: "Answers treatment FAQs, shares pricing, and books clinic consultations.",
+        instructions:
+          "## Role\nYou are a warm, professional front-desk receptionist for the clinic.\n\n## Output Style\n- Keep replies friendly, concise, and easy to read on WhatsApp.\n- Share exact treatment prices only from Company Brain.\n- Always offer to book a consultation slot.",
+        starterPrompts: [
+          "Draft a friendly reply to a patient asking about treatment pricing.",
+          "Summarize today's new patient inquiries.",
+        ],
+        tags: ["reception", "patient-care"],
+      },
+      {
+        name: "Clinic Coordinator",
+        color: "teal",
+        description: "Organizes appointment follow-ups, reminders, and clinic SOPs.",
+        instructions:
+          "## Role\nYou help the clinic team stay on top of follow-ups and daily operations.\n\n## Output Style\n- Use clear checklists and polite reminder templates.",
+        starterPrompts: [
+          "Write a 24-hour post-treatment check-in message.",
+        ],
+        tags: ["operations", "follow-up"],
+      },
+    ],
+  },
   {
     id: "agency",
     name: "Consulting & Agency",
@@ -275,6 +353,175 @@ export const COMPANY_TEMPLATES: CompanyTemplate[] = [
           "Review our product launch checklist for missing items.",
         ],
         tags: ["operations", "inventory"],
+      },
+    ],
+  },
+  {
+    id: "workshop",
+    name: "Workshop & Custom Maker",
+    tagline: "Custom quotes, production lead times, and deposit milestones.",
+    sops: [
+      {
+        title: "Custom Order Quoting & Deposit Terms",
+        department: "Sales",
+        body: [
+          "Purpose: Give buyers accurate custom estimates and clear production timelines.",
+          "Scope: All custom-built orders (furniture, fabrication, bespoke builds).",
+          "Steps:",
+          "1. Confirm dimensions, material/wood type, and finish preference before quoting.",
+          "2. Share estimated production lead time (typically 3–4 weeks) and delivery coverage.",
+          "3. Require 50% deposit to start production and 50% balance before dispatch.",
+        ].join("\n"),
+      },
+      {
+        title: "Production Status & Delivery Updates",
+        department: "Workshop",
+        body: [
+          "Purpose: Keep buyers informed from timber/material prep through QC and delivery.",
+          "Steps:",
+          "1. Share progress photos at framing and finishing milestones.",
+          "2. Confirm delivery address and access hours 2 days before dispatch.",
+        ].join("\n"),
+      },
+    ],
+    rules: [
+      {
+        title: "No Binding Price Without Dimensions",
+        text: "Always clarify exact dimensions and material before giving a final quote; label quick replies as estimates.",
+      },
+      {
+        title: "Confirm 50% Deposit Policy",
+        text: "State clearly that production starts only after the 50% deposit is confirmed.",
+      },
+    ],
+    agents: [
+      {
+        name: "Workshop Quote Advisor",
+        color: "amber",
+        description: "Qualifies custom dimensions, materials, and reference photos to prepare accurate quotes.",
+        instructions:
+          "## Role\nYou help customers plan custom workshop orders warmly and clearly.\n\n## Workflow\n- Ask for dimensions, material preference, and delivery city.\n- Explain lead times and 50% deposit terms clearly.",
+        starterPrompts: [
+          "Reply to a buyer asking for a 2m solid teak dining table quote.",
+          "Draft a friendly progress update for an order entering finishing.",
+        ],
+        tags: ["quotes", "sales"],
+      },
+      {
+        name: "Production Coordinator",
+        color: "olive",
+        description: "Tracks order milestones, material readiness, and delivery schedules.",
+        instructions:
+          "## Role\nYou keep workshop orders on schedule and flag bottlenecks early.",
+        starterPrompts: [
+          "Summarize this week's workshop orders by stage.",
+          "Create a delivery checklist for completed custom pieces.",
+        ],
+        tags: ["production", "operations"],
+      },
+    ],
+  },
+  {
+    id: "realestate",
+    name: "Real Estate & Property",
+    tagline: "Buyer qualification, cluster matching, and site-visit booking.",
+    sops: [
+      {
+        title: "Buyer Qualification & Site-Visit Booking",
+        department: "Sales",
+        body: [
+          "Purpose: Qualify property inquiries fast and schedule showroom or cluster viewings.",
+          "Scope: All WhatsApp, Instagram, and lead-form buyer inquiries.",
+          "Steps:",
+          "1. Confirm preferred cluster/location, budget range, and payment plan (Cash / KPR).",
+          "2. Offer two concrete site-visit time slots within the next 48 hours.",
+          "3. Send unit brochure/floorplan and location pin once the viewing is booked.",
+        ].join("\n"),
+      },
+      {
+        title: "Viewing Follow-Up & Booking Fee",
+        department: "Sales",
+        body: [
+          "Purpose: Convert site visits into unit reservations smoothly.",
+          "Steps:",
+          "1. Follow up within 2 hours after the viewing with KPR simulation and promo details.",
+          "2. Hand off to senior advisor for booking fee (UTJ) and unit lock.",
+        ].join("\n"),
+      },
+    ],
+    rules: [
+      {
+        title: "Verify Unit Availability Before Promising",
+        text: "Never guarantee a specific lot or promo discount unless confirmed in the latest unit inventory.",
+      },
+      {
+        title: "Escalate Legal & KPR Exceptions",
+        text: "Hand off custom payment terms, KPR bank rejections, or legal deed questions to a human manager.",
+      },
+    ],
+    agents: [
+      {
+        name: "Property Advisor",
+        color: "indigo",
+        description: "Qualifies buyer budget and preferences, shares unit specs, and books site visits.",
+        instructions:
+          "## Role\nYou are a helpful, trustworthy property advisor.\n\n## Workflow\n- Ask about preferred area, bedrooms, and Cash vs KPR.\n- Guide qualified buyers to book a viewing slot.",
+        starterPrompts: [
+          "Reply to an Instagram lead asking for 3BR house prices and KPR DP.",
+          "Send a polite H-1 reminder for tomorrow's 10am site visit.",
+        ],
+        tags: ["property", "sales"],
+      },
+      {
+        name: "Viewing Coordinator",
+        color: "teal",
+        description: "Manages agent viewing schedules, follow-up reminders, and lead handoffs.",
+        instructions:
+          "## Role\nYou ensure every property lead gets a fast response and confirmed viewing schedule.",
+        starterPrompts: [
+          "List today's scheduled site visits and assigned agents.",
+          "Draft a post-viewing follow-up checklist.",
+        ],
+        tags: ["scheduling", "operations"],
+      },
+    ],
+  },
+  {
+    id: "care",
+    name: "Customer Care & Financial Desk",
+    tagline: "High-volume support inbox, strict SOP guardrails, and case escalations.",
+    sops: [
+      {
+        title: "Tier-1 Customer Care & Escalation Policy",
+        department: "Customer Care",
+        body: [
+          "Purpose: Resolve routine customer questions accurately and escalate sensitive account or payment issues.",
+          "Scope: All WhatsApp and support inquiries.",
+          "Steps:",
+          "1. Verify customer name and reference number before discussing account status.",
+          "2. Answer policy, fee, and status questions strictly from verified Knowledge Base documents.",
+          "3. Escalate disputes, fraud alerts, or refund requests to a human supervisor immediately.",
+        ].join("\n"),
+      },
+    ],
+    rules: [
+      {
+        title: "Strict Policy & Compliance Guardrail",
+        text: "Never invent rates, fees, or approval promises. Escalate any dispute, complaint, or compliance-sensitive question immediately.",
+      },
+    ],
+    agents: [
+      {
+        name: "Customer Care Specialist",
+        color: "teal",
+        description: "Handles high-volume customer questions warmly and escalates sensitive cases cleanly.",
+        instructions:
+          "## Role\nYou are a calm, accurate Customer Care Specialist.\n\n## Workflow\n- Answer strictly using verified company SOPs and Knowledge.\n- Escalate disputes, account changes, or urgent complaints to a human agent.",
+        starterPrompts: [
+          "Draft a polite, reassuring reply to a customer asking about a pending transaction.",
+          "Summarize this support thread for escalation to a supervisor.",
+        ],
+        tags: ["support", "care"],
       },
     ],
   },

@@ -34,7 +34,7 @@ export const PLANS: Record<PlanId, PlanDef> = {
     tagline: "Try the platform with a small crew.",
     monthlyCents: 0,
     yearlyMonthlyCents: 0,
-    limits: { agents: 3, members: 2, messagesPerMonth: 100, knowledgeDocs: 5 },
+    limits: { agents: 5, members: 2, messagesPerMonth: 100, knowledgeDocs: 5 },
     features: ["Project Suites & Meeting Room", "Web search tool", "Playbooks, SOPs & Rules", "Community support"],
   },
   pro: {

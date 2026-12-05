@@ -110,6 +110,8 @@ export default function FormsTab({
   const [manualOpen, setManualOpen] = useState(false);
   const [embedOpen, setEmbedOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [renamingTitle, setRenamingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
 
   const activeSavedForm = useMemo(
     () =>
@@ -414,12 +416,24 @@ export default function FormsTab({
     const src = `${window.location.origin}/f/${draft.slug}?embed=1`;
     return `<iframe id="${iframeId}" src="${src}" style="width:100%;border:0;min-height:420px;" loading="lazy"></iframe>
 <script>
-  window.addEventListener("message", function (e) {
-    if (e.data && e.data.type === "omni-form-resize" && typeof e.data.height === "number") {
-      var frame = document.getElementById("${iframeId}");
-      if (frame) frame.style.height = e.data.height + "px";
+  (function () {
+    var frame = document.getElementById("${iframeId}");
+    if (frame && window.location.search) {
+      var p = new URLSearchParams(window.location.search);
+      var u = new URL(frame.src);
+      ["utm_source", "utm_medium", "utm_campaign", "fbclid", "gclid"].forEach(function (k) {
+        var v = p.get(k);
+        if (v) u.searchParams.set(k, v);
+      });
+      frame.src = u.toString();
     }
-  });
+    window.addEventListener("message", function (e) {
+      if (e.data && e.data.type === "omni-form-resize" && typeof e.data.height === "number") {
+        var f = document.getElementById("${iframeId}");
+        if (f) f.style.height = e.data.height + "px";
+      }
+    });
+  })();
 </script>`;
   }, [draft?.slug]);
 
@@ -453,18 +467,21 @@ export default function FormsTab({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-background px-4 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Select
-            value={draft?.formId ?? "__draft__"}
+            value={draft ? (draft.formId ?? "__draft__") : ""}
             onValueChange={(val) => {
               if (val === "__new_form__") {
                 handleStartStarter("form");
               } else if (val === "__new_quote__") {
                 handleStartStarter("quote_calculator");
-              } else if (val !== "__draft__") {
+              } else if (val && val !== "__draft__") {
                 handleSelectSavedForm(val as Id<"crmLeadForms">);
               }
             }}
           >
-            <SelectTrigger className="h-8 w-[220px] text-xs font-medium sm:w-[250px]">
+            <SelectTrigger
+              aria-label="Select or create a form"
+              className="h-8 w-[220px] text-xs font-medium sm:w-[250px]"
+            >
               <SelectValue placeholder="Choose or create a widget" />
             </SelectTrigger>
             <SelectContent>
@@ -498,6 +515,46 @@ export default function FormsTab({
               Demo
             </Badge>
           )}
+
+          {draft &&
+            (renamingTitle ? (
+              <Input
+                autoFocus
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={() => {
+                  const trimmed = titleDraft.trim();
+                  if (trimmed && trimmed !== draft.name) {
+                    commitDraftChange((prev) => ({ ...prev, name: trimmed }));
+                  }
+                  setRenamingTitle(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                  } else if (e.key === "Escape") {
+                    setRenamingTitle(false);
+                  }
+                }}
+                aria-label="Form title"
+                className="h-7 w-44 text-xs"
+              />
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setTitleDraft(draft.name);
+                  setRenamingTitle(true);
+                }}
+                title="Click to rename form"
+                className="h-7 cursor-pointer gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <Pencil className="size-3" />
+                <span className="hidden sm:inline">Rename</span>
+              </Button>
+            ))}
 
           {draft && (
             <span className="hidden font-mono text-[11px] text-muted-foreground md:inline">
@@ -738,6 +795,18 @@ export default function FormsTab({
               <span>{dirty || !draft.formId ? "Save Form" : "Saved"}</span>
             </Button>
 
+            {/* Prominent Edit Fields button */}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setManualOpen(true)}
+              className="h-8 cursor-pointer gap-1.5 text-xs"
+            >
+              <Pencil className="size-3.5" />
+              <span>Edit Fields</span>
+            </Button>
+
             {/* Share / Copy / More */}
             {draft.formId && (
               <>
@@ -943,7 +1012,8 @@ export default function FormsTab({
 
             {activeSavedForm && (
               <p className="text-xs text-muted-foreground">
-                {activeSavedForm.submissionsCount} real submissions · Routes to{" "}
+                {activeSavedForm.submissionsCount} real{" "}
+                {activeSavedForm.submissionsCount === 1 ? "submission" : "submissions"} · Routes to{" "}
                 <span className="font-medium text-foreground">
                   {activePipeline?.name ?? "Default"} → {activeStage?.name ?? "First Stage"}
                 </span>

@@ -3,6 +3,7 @@ import { internalAction, internalMutation, internalQuery } from "./_generated/se
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { assertSameWorkspace } from "./lib/auth";
+import { refundMessage } from "./lib/billing";
 import { MODEL_IDS, resolveOpenAiKey, streamChat, type ChatMessage, type ToolDefinition } from "./lib/gateway";
 import { dispatchRuns } from "./lib/room_orchestrator";
 import { ROOM_LIMITS } from "./lib/room_limits";
@@ -385,6 +386,12 @@ export const finish = internalMutation({
         error: args.error,
         trace,
       });
+      if (args.outcome === "error" && message.status !== "error") {
+        const room = await ctx.db.get("rooms", message.roomId);
+        if (room) {
+          await refundMessage(ctx, room.workspaceId);
+        }
+      }
       return null;
     }
     const room = await ctx.db.get("rooms", message.roomId);
@@ -845,10 +852,62 @@ export const run = internalAction({
       }
       if (
         boardContext.roomKind === "app" &&
-        boardContext.appSlug === "omni-growth" &&
+        (boardContext.appSlug === "omni-growth" || boardContext.appSlug === "marketing") &&
         boardContext.workspaceId
       ) {
         extraBoardTools.push(...CRM_COPILOT_TOOL_DEFINITIONS);
+        extraBoardTools.push(
+          {
+            type: "function",
+            function: {
+              name: "marketing_create_campaign",
+              description:
+                "Create a new Marketing Campaign folder in Marketing Suite with suggested deliverables (e.g. when the user says 'Let\\'s start the Q4 year-end discount campaign').",
+              parameters: {
+                type: "object",
+                properties: {
+                  name: { type: "string", description: "Campaign name, e.g. Q4 Year-End Discount" },
+                  goal: { type: "string", description: "Primary campaign goal (leads, bookings, sales)" },
+                  offerSummary: { type: "string", description: "Summary of the discount or offer" },
+                },
+                required: ["name"],
+              },
+            },
+          },
+          {
+            type: "function",
+            function: {
+              name: "marketing_save_doc",
+              description:
+                "Save a Foundation or Campaign document directly into the Marketing Brain / Marketing Suite.",
+              parameters: {
+                type: "object",
+                properties: {
+                  title: { type: "string", description: "Document title" },
+                  folder: {
+                    type: "string",
+                    enum: [
+                      "positioning",
+                      "icp",
+                      "offer",
+                      "messaging",
+                      "campaign",
+                      "content",
+                      "funnel",
+                      "other",
+                    ],
+                  },
+                  campaignId: {
+                    type: "string",
+                    description: "Optional campaign ID if this doc belongs to a specific campaign.",
+                  },
+                  content: { type: "string", description: "Full Markdown content of the deliverable." },
+                },
+                required: ["title", "folder", "content"],
+              },
+            },
+          },
+        );
         if (boardContext.canAct) {
           extraBoardTools.push(DESIGN_CRM_AUTOMATION_TOOL);
         }
@@ -1433,6 +1492,65 @@ export const run = internalAction({
                 return "Agent not found or does not belong to this workspace.";
               }
             }
+            if (name === "marketing_create_campaign" && boardContext.workspaceId) {
+              let parsed: Record<string, unknown>;
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for marketing_create_campaign.";
+              }
+              const campaignName = typeof parsed.name === "string" ? parsed.name.trim() : "";
+              if (!campaignName) return "Campaign name is required.";
+              const res = await ctx.runMutation(internal.marketing.createCampaignInternal, {
+                workspaceId: boardContext.workspaceId,
+                name: campaignName,
+                goal: typeof parsed.goal === "string" ? parsed.goal : undefined,
+                offerSummary:
+                  typeof parsed.offerSummary === "string" ? parsed.offerSummary : undefined,
+              });
+              return JSON.stringify({
+                ok: true,
+                campaignId: res.campaignId,
+                utmCampaign: res.slug,
+                suggestedDeliverables: res.deliverables.map((d) => ({
+                  title: d.title,
+                  folder: d.folder,
+                  description: d.description,
+                })),
+              });
+            }
+            if (name === "marketing_save_doc" && boardContext.workspaceId) {
+              let parsed: Record<string, unknown>;
+              try {
+                parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+              } catch {
+                return "Invalid JSON arguments for marketing_save_doc.";
+              }
+              const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+              const content = typeof parsed.content === "string" ? parsed.content : "";
+              const folder =
+                typeof parsed.folder === "string" ? parsed.folder : "other";
+              if (!title || !content) return "Both title and content are required.";
+              const res = await ctx.runMutation(internal.marketing.saveDocInternal, {
+                workspaceId: boardContext.workspaceId,
+                campaignId:
+                  typeof parsed.campaignId === "string" && parsed.campaignId.trim()
+                    ? (parsed.campaignId as Doc<"marketingCampaigns">["_id"])
+                    : undefined,
+                folder: folder as
+                  | "positioning"
+                  | "icp"
+                  | "offer"
+                  | "messaging"
+                  | "campaign"
+                  | "content"
+                  | "funnel"
+                  | "other",
+                title,
+                content,
+              });
+              return JSON.stringify({ ok: true, docId: res.docId, title: res.title });
+            }
             if (name === "propose_ui_actions") {
               const res = sanitizeUiActionPlanInput(rawArguments, {
                 canAct: boardContext.canAct,
@@ -1542,7 +1660,11 @@ export const run = internalAction({
       if (completed) await finalize("done");
     } catch (error) {
       console.error("Room run failed", error);
-      await finalize("error", "The model could not respond. Please try again.");
+      const raw = error instanceof Error ? error.message : "";
+      const friendly = /api key|not configured|401|unauthorized/i.test(raw)
+        ? "No AI provider API key is configured yet, so the model could not respond. Add an OpenAI or OpenRouter key in Platform Config or environment settings."
+        : "The model could not respond. Please try again.";
+      await finalize("error", friendly);
     }
     return null;
   },

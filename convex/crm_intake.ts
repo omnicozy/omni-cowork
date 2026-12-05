@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalAction, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { requireEditorRole, requireMember } from "./lib/auth";
@@ -72,7 +72,10 @@ function cleanSlug(raw: string): string {
 }
 
 function normalizePhone(raw: string, field = "Phone number"): string {
-  const digits = raw.replace(/\D/g, "").slice(0, 24);
+  let digits = raw.replace(/\D/g, "").slice(0, 24);
+  if (digits.startsWith("0") && digits.length >= 8) {
+    digits = `62${digits.slice(1)}`.slice(0, 24);
+  }
   if (digits.length < 6) {
     throw new ConvexError({
       code: "BAD_REQUEST",
@@ -1047,6 +1050,11 @@ export const getPublicLeadForm = query({
       .unique();
     if (!form) return null;
 
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", form.workspaceId))
+      .unique();
+
     return {
       name: form.name,
       slug: form.slug,
@@ -1056,6 +1064,11 @@ export const getPublicLeadForm = query({
       fields: form.fields,
       design: form.design,
       submitButtonText: form.submitButtonText ?? "Submit",
+      pixels: {
+        metaPixelId: settings?.metaPixelId || undefined,
+        ga4MeasurementId: settings?.ga4MeasurementId || undefined,
+        tiktokPixelId: settings?.tiktokPixelId || undefined,
+      },
     };
   },
 });
@@ -1068,6 +1081,7 @@ export const submitPublicLeadForm = mutation({
       v.union(v.string(), v.number(), v.boolean()),
     ),
     utmSource: v.optional(v.string()),
+    utmMedium: v.optional(v.string()),
     utmCampaign: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -1099,6 +1113,7 @@ export const submitPublicLeadForm = mutation({
     }
 
     const utmSource = cleanOptionalText(args.utmSource, "utmSource", 120);
+    const utmMedium = cleanOptionalText(args.utmMedium, "utmMedium", 120);
     const utmCampaign = cleanOptionalText(args.utmCampaign, "utmCampaign", 120);
 
     let mappedName: string | undefined;
@@ -1106,17 +1121,33 @@ export const submitPublicLeadForm = mutation({
     let mappedEmail: string | undefined;
     let mappedCompany: string | undefined;
     const notesParts: string[] = [];
+    const customFields: Record<string, string> = {};
 
     for (const field of form.fields) {
       const rawValue = args.values[field.id];
       const strValue = rawValue === undefined ? "" : String(rawValue);
-      const maxLen = field.type === "textarea" ? 2000 : 500;
+      const maxLen = field.type === "file" ? 15000 : field.type === "textarea" ? 2000 : 500;
 
       const cleaned = field.required
         ? cleanText(strValue, field.label, { min: 1, max: maxLen })
         : cleanText(strValue, field.label, { min: 0, max: maxLen });
 
       if (!cleaned) continue;
+
+      if (field.type === "url") {
+        const candidate = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+        try {
+          const parsed = new URL(candidate);
+          if (!parsed.hostname.includes(".")) {
+            throw new Error("Invalid host");
+          }
+        } catch {
+          throw new ConvexError({
+            code: "BAD_REQUEST",
+            message: `${field.label} must be a valid website URL`,
+          });
+        }
+      }
 
       if (
         (field.type === "select" || field.type === "radio") &&
@@ -1178,9 +1209,17 @@ export const submitPublicLeadForm = mutation({
         case "notes":
           notesParts.push(cleaned);
           break;
-        default:
-          notesParts.push(`${field.label}: ${cleaned}`);
+        default: {
+          const displayVal =
+            field.type === "file" && cleaned.includes("::")
+              ? cleaned.split("::")[0] || cleaned
+              : cleaned;
+          notesParts.push(`${field.label}: ${displayVal}`);
+          if (Object.keys(customFields).length < 20) {
+            customFields[field.label.slice(0, 60)] = displayVal.slice(0, 300);
+          }
           break;
+        }
       }
     }
 
@@ -1199,6 +1238,7 @@ export const submitPublicLeadForm = mutation({
     }
 
     if (utmSource) notesParts.push(`UTM Source: ${utmSource}`);
+    if (utmMedium) notesParts.push(`UTM Medium: ${utmMedium}`);
     if (utmCampaign) notesParts.push(`UTM Campaign: ${utmCampaign}`);
     const combinedNotes =
       notesParts.length > 0 ? notesParts.join("\n").slice(0, 4000) : undefined;
@@ -1231,16 +1271,29 @@ export const submitPublicLeadForm = mutation({
         : {};
 
     if (existingContact) {
-      const mergedNotes = [existingContact.notes, combinedNotes]
+      const altNameNote =
+        mappedName && existingContact.name && mappedName !== existingContact.name
+          ? `Additional Submission Name: ${mappedName}`
+          : undefined;
+      const mergedNotes = [existingContact.notes, altNameNote, combinedNotes]
         .filter((part): part is string => Boolean(part && part.trim()))
         .join("\n\n")
         .slice(0, 4000);
 
+      const mergedCustomFields =
+        Object.keys(customFields).length > 0
+          ? { ...(existingContact.customFields ?? {}), ...customFields }
+          : existingContact.customFields;
+
       await ctx.db.patch("crmContacts", existingContact._id, {
-        ...(mappedName ? { name: mappedName } : {}),
+        ...(!existingContact.name?.trim() && mappedName ? { name: mappedName } : {}),
         ...(mappedEmail ? { email: mappedEmail } : {}),
         ...(mappedCompany ? { company: mappedCompany } : {}),
         ...(mergedNotes ? { notes: mergedNotes } : {}),
+        ...(mergedCustomFields ? { customFields: mergedCustomFields } : {}),
+        ...(utmSource ? { utmSource } : {}),
+        ...(utmMedium ? { utmMedium } : {}),
+        ...(utmCampaign ? { utmCampaign } : {}),
         ...(!existingContact.sourceFormId
           ? { sourceFormId: form._id, sourceFormName: form.name }
           : {}),
@@ -1261,6 +1314,10 @@ export const submitPublicLeadForm = mutation({
         stageId: resolvedStageId,
         ...dealFields,
         tags: form.tags && form.tags.length > 0 ? form.tags : ["lead-form"],
+        ...(Object.keys(customFields).length > 0 ? { customFields } : {}),
+        ...(utmSource ? { utmSource } : {}),
+        ...(utmMedium ? { utmMedium } : {}),
+        ...(utmCampaign ? { utmCampaign } : {}),
         notes: combinedNotes,
         source: "form",
         sourceFormId: form._id,
@@ -1272,6 +1329,31 @@ export const submitPublicLeadForm = mutation({
         workspaceId: form.workspaceId,
         triggerType: "new_lead",
         contactId: newContactId,
+      });
+    }
+
+    const crmSettings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", form.workspaceId))
+      .unique();
+    if (crmSettings?.webhookUrl && /^https?:\/\/.+/i.test(crmSettings.webhookUrl)) {
+      await ctx.scheduler.runAfter(0, internal.crm_intake.dispatchLeadWebhook, {
+        webhookUrl: crmSettings.webhookUrl,
+        payload: {
+          event: "lead.created",
+          formSlug: form.slug,
+          formName: form.name,
+          name: mappedName ?? null,
+          phone: mappedPhone ?? null,
+          email: mappedEmail ?? null,
+          company: mappedCompany ?? null,
+          utmSource: utmSource ?? null,
+          utmMedium: utmMedium ?? null,
+          utmCampaign: utmCampaign ?? null,
+          dealValue: quote.enabled && quote.total > 0 ? quote.total : null,
+          customFields,
+          submittedAt: nowIso,
+        },
       });
     }
 
@@ -1300,5 +1382,24 @@ export const submitPublicLeadForm = mutation({
         ? { estimateText, dealValue: quote.total, currency: quote.currency }
         : {}),
     };
+  },
+});
+
+export const dispatchLeadWebhook = internalAction({
+  args: {
+    webhookUrl: v.string(),
+    payload: v.any(),
+  },
+  handler: async (_ctx, args) => {
+    try {
+      await fetch(args.webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args.payload),
+      });
+    } catch (err) {
+      console.warn("Lead webhook delivery failed:", err);
+    }
+    return null;
   },
 });

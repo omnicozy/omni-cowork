@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
+import { Link } from "react-router-dom";
 import {
   AlertCircle,
   AlertTriangle,
@@ -374,6 +375,9 @@ export default function InboxTab({
     [conversations],
   );
 
+  const startContactConversation = useMutation(api.crm.startContactConversation);
+  const [startingConversation, setStartingConversation] = useState(false);
+
   const activeThread = useQuery(
     api.crm.getConversation,
     effectiveConversationId
@@ -381,8 +385,31 @@ export default function InboxTab({
       : "skip",
   );
 
-  const activeContact = activeThread?.contact ?? null;
+  const initialContactData = useQuery(
+    api.crm.getContact,
+    initialContactId && !effectiveConversationId
+      ? { contactId: initialContactId, workspaceId }
+      : "skip",
+  );
+
+  const activeContact = activeThread?.contact ?? initialContactData?.contact ?? null;
   const activeConversation = activeThread?.conversation ?? null;
+
+  const handleStartContactConversation = async () => {
+    if (!initialContactId || startingConversation) return;
+    setStartingConversation(true);
+    try {
+      const convId = await startContactConversation({
+        contactId: initialContactId,
+        workspaceId,
+      });
+      setSelectedConversationId(convId);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not start conversation"));
+    } finally {
+      setStartingConversation(false);
+    }
+  };
 
   const contactTasks = useQuery(
     api.crm.listTasks,
@@ -907,18 +934,51 @@ export default function InboxTab({
       {/* Center Pane: Message Thread & Composer */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-muted/20">
         {!effectiveConversationId ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground">
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-muted-foreground">
             <MessageSquare className="size-8 opacity-40" />
             <p className="text-sm font-medium text-foreground">
               {initialContactId && !initialMatchedConv
-                ? "No WhatsApp conversation for this contact yet"
+                ? initialContactData?.contact?.name
+                  ? `No WhatsApp thread with ${initialContactData.contact.name} yet`
+                  : "No WhatsApp conversation for this contact yet"
                 : "Select a conversation"}
             </p>
-            <p className="max-w-xs text-xs">
+            <p className="max-w-sm text-xs">
               {initialContactId && !initialMatchedConv
-                ? "Once this contact messages your WhatsApp channel, their thread will appear here."
+                ? "Their details are loaded in the Contact Info panel on the right. Start a conversation now to send the first WhatsApp message or add an internal note."
                 : "Choose a WhatsApp thread on the left to view messages, collaborate with internal whispers, or take over from AI."}
             </p>
+            {initialContactId && !initialMatchedConv ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={startingConversation}
+                onClick={() => void handleStartContactConversation()}
+                className="mt-1 cursor-pointer gap-1.5"
+              >
+                {startingConversation ? (
+                  <Spinner className="size-3.5" />
+                ) : (
+                  <MessageSquare className="size-3.5" />
+                )}
+                Start Conversation / Add Note
+              </Button>
+            ) : (
+              (conversations?.length ?? 0) === 0 && (
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  <Button asChild type="button" size="sm" variant="default">
+                    <Link to={`/w/${workspaceId}/omni-growth?tab=forms`}>
+                      Create Lead Form
+                    </Link>
+                  </Button>
+                  <Button asChild type="button" size="sm" variant="outline">
+                    <Link to={`/w/${workspaceId}/settings`}>
+                      Connect WhatsApp
+                    </Link>
+                  </Button>
+                </div>
+              )
+            )}
           </div>
         ) : activeThread === undefined ? (
           <div className="flex flex-1 items-center justify-center">
@@ -1394,6 +1454,55 @@ export default function InboxTab({
                 </SelectContent>
               </Select>
             </div>
+
+            {/* Attribution & Custom Form Fields */}
+            {(activeContact.utmSource ||
+              activeContact.utmMedium ||
+              activeContact.utmCampaign ||
+              (activeContact.customFields &&
+                Object.keys(activeContact.customFields).length > 0)) && (
+              <div className="space-y-2 rounded-lg border bg-muted/20 p-2.5">
+                {(activeContact.utmSource ||
+                  activeContact.utmMedium ||
+                  activeContact.utmCampaign) && (
+                  <div className="flex flex-wrap gap-1">
+                    {activeContact.utmSource && (
+                      <Badge variant="outline" className="text-[10px]">
+                        src: {activeContact.utmSource}
+                      </Badge>
+                    )}
+                    {activeContact.utmMedium && (
+                      <Badge variant="outline" className="text-[10px]">
+                        med: {activeContact.utmMedium}
+                      </Badge>
+                    )}
+                    {activeContact.utmCampaign && (
+                      <Badge variant="outline" className="text-[10px]">
+                        camp: {activeContact.utmCampaign}
+                      </Badge>
+                    )}
+                  </div>
+                )}
+                {activeContact.customFields &&
+                  Object.keys(activeContact.customFields).length > 0 && (
+                    <div className="space-y-1">
+                      <Label className="text-[11px] text-muted-foreground">
+                        Form / Custom Fields
+                      </Label>
+                      <dl className="space-y-1 text-xs">
+                        {Object.entries(activeContact.customFields).map(([k, v]) => (
+                          <div key={k} className="flex items-baseline justify-between gap-2">
+                            <dt className="shrink-0 text-muted-foreground">{k}:</dt>
+                            <dd className="truncate text-right font-medium text-foreground" title={v}>
+                              {v}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  )}
+              </div>
+            )}
 
             {/* Tags */}
             <div className="space-y-2">

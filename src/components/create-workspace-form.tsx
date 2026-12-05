@@ -20,6 +20,7 @@ export default function CreateWorkspaceForm({
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [templateId, setTemplateId] = useState<string>("agency");
+  const [customerType, setCustomerType] = useState<"b2c" | "b2b" | "both">("both");
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -30,6 +31,7 @@ export default function CreateWorkspaceForm({
       const id = await createWorkspace({
         name,
         templateId: templateId === "blank" ? undefined : templateId,
+        customerType,
       });
       setName("");
       onCreated?.();
@@ -55,7 +57,32 @@ export default function CreateWorkspaceForm({
       </div>
 
       <div className="space-y-2">
-        <Label>Starter template</Label>
+        <Label>Customer Focus (for Marketing &amp; AI)</Label>
+        <div className="grid grid-cols-3 gap-2">
+          {[
+            { id: "b2c" as const, label: "B2C (Consumers)" },
+            { id: "b2b" as const, label: "B2B (Businesses)" },
+            { id: "both" as const, label: "Both" },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setCustomerType(opt.id)}
+              className={cn(
+                "cursor-pointer rounded-lg border px-2.5 py-2 text-center text-xs font-medium transition-colors",
+                customerType === opt.id
+                  ? "border-primary bg-primary/5 text-primary"
+                  : "bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground",
+              )}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <Label>Business Type / Industry</Label>
         <div className="grid gap-2 sm:grid-cols-2">
           {COMPANY_TEMPLATES.map((tpl) => {
             const active = templateId === tpl.id;

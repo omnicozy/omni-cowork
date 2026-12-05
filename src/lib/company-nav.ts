@@ -1,8 +1,10 @@
 import {
-  Boxes,
   Brain,
+  Briefcase,
   CreditCard,
   FileText,
+  Megaphone,
+  Receipt,
   ShieldCheck,
   SlidersHorizontal,
   TrendingUp,
@@ -20,6 +22,25 @@ export type CompanySection = {
 /** The Workspace Apps */
 export const WORKSPACE_APP_SECTIONS: CompanySection[] = [
   {
+    slug: "marketing",
+    label: "Marketing",
+    icon: Megaphone,
+    description: "Universal campaigns, lead forms, WhatsApp links, broadcasts, and ROI.",
+  },
+  {
+    slug: "sales-ops",
+    label: "Sales & Operations",
+    icon: Briefcase,
+    description: "Industry-tailored inbox, bookings, pipeline, catalog, and automations.",
+  },
+  {
+    slug: "back-office",
+    label: "Back Office",
+    icon: Receipt,
+    description: "Invoicing, deposit receipts, payments, and back-office admin.",
+  },
+  // Legacy compatibility route
+  {
     slug: "omni-growth",
     label: "Omni-Growth",
     icon: TrendingUp,
@@ -27,9 +48,9 @@ export const WORKSPACE_APP_SECTIONS: CompanySection[] = [
   },
   {
     slug: "omni-erp",
-    label: "Omni-ERP",
-    icon: Boxes,
-    description: "AI-assisted operations, inventory, and back-office workflows.",
+    label: "Back Office",
+    icon: Receipt,
+    description: "Invoicing, deposit receipts, payments, and back-office admin.",
   },
 ];
 

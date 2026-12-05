@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
+  Download,
+  GitMerge,
   MessageSquare,
   Pencil,
   Plus,
   Search,
+  Tag,
+  Upload,
   User,
   Users,
 } from "lucide-react";
@@ -14,6 +18,7 @@ import type { Doc, Id } from "@/convex/_generated/dataModel.d.ts";
 import { ConfirmDeleteButton } from "@/components/confirm-delete.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { Checkbox } from "@/components/ui/checkbox.tsx";
 import {
   Dialog,
   DialogContent,
@@ -84,6 +89,18 @@ export default function ContactsTab({
   const createContact = useMutation(api.crm.createContact);
   const updateContact = useMutation(api.crm.updateContact);
   const deleteContact = useMutation(api.crm.deleteContact);
+  const bulkImportContacts = useMutation(api.crm.bulkImportContacts);
+  const bulkUpdateContacts = useMutation(api.crm.bulkUpdateContacts);
+  const mergeContacts = useMutation(api.crm.mergeContacts);
+
+  const [stageFilter, setStageFilter] = useState<string>("all");
+  const [tagFilter, setTagFilter] = useState<string>("all");
+  const [ownerFilter, setOwnerFilter] = useState<string>("all");
+  const [selectedIds, setSelectedIds] = useState<Set<Id<"crmContacts">>>(new Set());
+  const [bulkTagInput, setBulkTagInput] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
+  const [importCsvText, setImportCsvText] = useState("");
+  const [importing, setImporting] = useState(false);
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingContact, setEditingContact] =
@@ -122,6 +139,135 @@ export default function ContactsTab({
     }
     return map;
   }, [membersData]);
+
+  const allTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of contacts ?? []) {
+      for (const t of c.tags) set.add(t);
+    }
+    return Array.from(set).sort();
+  }, [contacts]);
+
+  const allStages = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of pipelines ?? []) {
+      for (const s of p.stages) {
+        if (!map.has(s.id)) map.set(s.id, s.name);
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [pipelines]);
+
+  const filteredContacts = useMemo(() => {
+    return (contacts ?? []).filter((c) => {
+      if (stageFilter !== "all" && c.stageId !== stageFilter) return false;
+      if (tagFilter !== "all" && !c.tags.includes(tagFilter)) return false;
+      if (ownerFilter === "unassigned" && c.assignedTo) return false;
+      if (
+        ownerFilter !== "all" &&
+        ownerFilter !== "unassigned" &&
+        c.assignedTo !== ownerFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [contacts, stageFilter, tagFilter, ownerFilter]);
+
+  const toggleSelected = (id: Id<"crmContacts">) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleExportCsv = () => {
+    const rows = filteredContacts;
+    if (rows.length === 0) {
+      toast.info("No contacts to export");
+      return;
+    }
+    const esc = (val: string | undefined) => {
+      const s = (val ?? "").replace(/"/g, '""');
+      return `"${s}"`;
+    };
+    const header = ["Name", "Phone", "Email", "Company", "Stage", "Tags", "UTM Source", "UTM Medium", "UTM Campaign", "Notes"];
+    const lines = [
+      header.join(","),
+      ...rows.map((c) =>
+        [
+          esc(c.name),
+          esc(c.phone ? `+${c.phone}` : ""),
+          esc(c.email),
+          esc(c.company),
+          esc(c.stageId),
+          esc(c.tags.join("; ")),
+          esc(c.utmSource),
+          esc(c.utmMedium),
+          esc(c.utmCampaign),
+          esc(c.notes),
+        ].join(","),
+      ),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `contacts-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${rows.length} contacts`);
+  };
+
+  const handleImportCsv = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawLines = importCsvText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (rawLines.length === 0) return;
+
+    const parseLine = (line: string) =>
+      line.split(",").map((cell) => cell.trim().replace(/^"|"$/g, ""));
+
+    const first = parseLine(rawLines[0]!).map((h) => h.toLowerCase());
+    const hasHeader = first.some((h) => h === "name" || h === "phone" || h === "email");
+    const dataLines = hasHeader ? rawLines.slice(1) : rawLines;
+
+    const idxName = hasHeader ? Math.max(0, first.indexOf("name")) : 0;
+    const idxPhone = hasHeader ? first.indexOf("phone") : 1;
+    const idxEmail = hasHeader ? first.indexOf("email") : 2;
+    const idxCompany = hasHeader ? first.indexOf("company") : 3;
+    const idxTags = hasHeader ? first.indexOf("tags") : 4;
+
+    const rows = dataLines.map((line) => {
+      const cols = parseLine(line);
+      return {
+        name: cols[idxName] ?? "",
+        phone: idxPhone >= 0 ? cols[idxPhone] : undefined,
+        email: idxEmail >= 0 ? cols[idxEmail] : undefined,
+        company: idxCompany >= 0 ? cols[idxCompany] : undefined,
+        tags:
+          idxTags >= 0 && cols[idxTags]
+            ? cols[idxTags]!.split(";").map((t) => t.trim()).filter(Boolean)
+            : [],
+      };
+    });
+
+    setImporting(true);
+    try {
+      const res = await bulkImportContacts({ workspaceId, rows });
+      toast.success(`Imported ${res.created} contacts (${res.skipped} skipped/duplicates)`);
+      setImportCsvText("");
+      setImportOpen(false);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not import contacts"));
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const formStages = useMemo(() => {
     const p =
@@ -239,33 +385,199 @@ export default function ContactsTab({
     <div className="flex h-full min-h-0 flex-col">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-background px-4 py-3">
-        <div className="flex items-center gap-3">
-          <div className="relative w-64">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-64">
             <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search contacts by name, phone, tag..."
+              placeholder="Search name, phone, or tag..."
               className="pl-8"
             />
           </div>
+          <Select value={stageFilter} onValueChange={setStageFilter}>
+            <SelectTrigger className="h-9 w-36 text-xs">
+              <SelectValue placeholder="All stages" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Stages</SelectItem>
+              {allStages.map((s) => (
+                <SelectItem key={s.id} value={s.id}>
+                  {s.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={tagFilter} onValueChange={setTagFilter}>
+            <SelectTrigger className="h-9 w-32 text-xs">
+              <SelectValue placeholder="All tags" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Tags</SelectItem>
+              {allTags.map((t) => (
+                <SelectItem key={t} value={t}>
+                  #{t}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={ownerFilter} onValueChange={setOwnerFilter}>
+            <SelectTrigger className="h-9 w-36 text-xs">
+              <SelectValue placeholder="All owners" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Owners</SelectItem>
+              <SelectItem value="unassigned">Unassigned</SelectItem>
+              {(membersData?.members ?? []).map((m) => (
+                <SelectItem key={m.userId} value={m.userId}>
+                  {m.name || m.email || "Member"}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           {contacts && (
             <span className="text-xs text-muted-foreground">
-              {contacts.length} {contacts.length === 1 ? "contact" : "contacts"}
+              {filteredContacts.length} {filteredContacts.length === 1 ? "contact" : "contacts"}
             </span>
           )}
         </div>
 
-        <Button
-          type="button"
-          size="sm"
-          onClick={openCreateDialog}
-          className="cursor-pointer gap-1.5"
-        >
-          <Plus className="size-3.5" />
-          <span>New Contact</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setImportOpen(true)}
+            className="cursor-pointer gap-1.5 text-xs"
+          >
+            <Upload className="size-3.5" />
+            <span>Import CSV</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleExportCsv}
+            className="cursor-pointer gap-1.5 text-xs"
+          >
+            <Download className="size-3.5" />
+            <span>Export CSV</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={openCreateDialog}
+            className="cursor-pointer gap-1.5"
+          >
+            <Plus className="size-3.5" />
+            <span>New Contact</span>
+          </Button>
+        </div>
       </div>
+
+      {/* Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-primary/5 px-4 py-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+            <span>{selectedIds.size} selected</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              Clear
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1">
+              <Input
+                value={bulkTagInput}
+                onChange={(e) => setBulkTagInput(e.target.value)}
+                placeholder="Tag name..."
+                className="h-7 w-28 text-xs"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!bulkTagInput.trim()}
+                className="h-7 cursor-pointer gap-1 px-2 text-xs"
+                onClick={async () => {
+                  await bulkUpdateContacts({
+                    workspaceId,
+                    contactIds: Array.from(selectedIds),
+                    action: "add_tag",
+                    tag: bulkTagInput.trim(),
+                  });
+                  toast.success(`Tagged ${selectedIds.size} contacts`);
+                  setBulkTagInput("");
+                }}
+              >
+                <Tag className="size-3" /> Add Tag
+              </Button>
+            </div>
+            <Select
+              onValueChange={async (stageId) => {
+                await bulkUpdateContacts({
+                  workspaceId,
+                  contactIds: Array.from(selectedIds),
+                  action: "move_stage",
+                  stageId,
+                });
+                toast.success(`Moved ${selectedIds.size} contacts`);
+              }}
+            >
+              <SelectTrigger className="h-7 w-32 text-xs">
+                <SelectValue placeholder="Move stage..." />
+              </SelectTrigger>
+              <SelectContent>
+                {allStages.map((s) => (
+                  <SelectItem key={s.id} value={s.id}>
+                    {s.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {selectedIds.size >= 2 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 cursor-pointer gap-1 px-2 text-xs"
+                onClick={async () => {
+                  const ids = Array.from(selectedIds);
+                  await mergeContacts({
+                    workspaceId,
+                    primaryId: ids[0]!,
+                    secondaryIds: ids.slice(1),
+                  });
+                  toast.success(`Merged ${ids.length} contacts`);
+                  setSelectedIds(new Set());
+                }}
+              >
+                <GitMerge className="size-3" /> Merge ({selectedIds.size})
+              </Button>
+            )}
+            <ConfirmDeleteButton
+              itemType="selected contacts"
+              itemName={`${selectedIds.size} contacts`}
+              size="sm"
+              className="h-7 cursor-pointer text-xs"
+              onConfirm={async () => {
+                await bulkUpdateContacts({
+                  workspaceId,
+                  contactIds: Array.from(selectedIds),
+                  action: "delete",
+                });
+                toast.success(`Deleted ${selectedIds.size} contacts`);
+                setSelectedIds(new Set());
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Directory Table */}
       <div className="min-h-0 flex-1 overflow-auto p-4">
@@ -273,14 +585,16 @@ export default function ContactsTab({
           <div className="flex h-full items-center justify-center">
             <Spinner className="size-6" />
           </div>
-        ) : contacts.length === 0 ? (
+        ) : filteredContacts.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 py-12 text-center text-muted-foreground">
             <Users className="size-8 opacity-40" />
             <p className="text-sm font-medium text-foreground">
-              {search.trim() ? "No matching contacts" : "No contacts yet"}
+              {search.trim() || stageFilter !== "all" || tagFilter !== "all" || ownerFilter !== "all"
+                ? "No matching contacts"
+                : "No contacts yet"}
             </p>
             <p className="max-w-xs text-xs">
-              Add a contact manually or connect WhatsApp so inbound leads are
+              Add a contact manually, import a CSV, or connect WhatsApp so inbound leads are
               captured automatically.
             </p>
           </div>
@@ -289,6 +603,22 @@ export default function ContactsTab({
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10">
+                    <Checkbox
+                      aria-label="Select all contacts"
+                      checked={
+                        filteredContacts.length > 0 &&
+                        filteredContacts.every((c) => selectedIds.has(c._id))
+                      }
+                      onCheckedChange={(checked) => {
+                        if (checked) {
+                          setSelectedIds(new Set(filteredContacts.map((c) => c._id)));
+                        } else {
+                          setSelectedIds(new Set());
+                        }
+                      }}
+                    />
+                  </TableHead>
                   <TableHead>Contact</TableHead>
                   <TableHead>Phone / Email</TableHead>
                   <TableHead>Stage</TableHead>
@@ -298,7 +628,7 @@ export default function ContactsTab({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {contacts.map((contact) => {
+                {filteredContacts.map((contact) => {
                   const pipeline = pipelineMap.get(contact.pipelineId);
                   const stage = pipeline?.stages.find(
                     (s) => s.id === contact.stageId,
@@ -314,6 +644,13 @@ export default function ContactsTab({
                       key={contact._id}
                       className={isHighlighted ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : undefined}
                     >
+                      <TableCell>
+                        <Checkbox
+                          aria-label={`Select ${contact.name}`}
+                          checked={selectedIds.has(contact._id)}
+                          onCheckedChange={() => toggleSelected(contact._id)}
+                        />
+                      </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1.5">
                           <span className="truncate font-medium">
@@ -617,6 +954,44 @@ export default function ContactsTab({
                   : editingContact
                     ? "Save Changes"
                     : "Create Contact"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Import CSV Dialog */}
+      <Dialog open={importOpen} onOpenChange={setImportOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Import Contacts (CSV)</DialogTitle>
+            <DialogDescription>
+              Paste CSV rows or upload a `.csv` file with columns: `name, phone, email, company, tags` (separate multiple tags with `;`).
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleImportCsv} className="space-y-4">
+            <Input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                void file.text().then((txt) => setImportCsvText(txt));
+              }}
+            />
+            <Textarea
+              rows={7}
+              value={importCsvText}
+              onChange={(e) => setImportCsvText(e.target.value)}
+              placeholder={"name,phone,email,company,tags\nBudi Santoso,08123456789,budi@example.com,KaryaWood,vip;teak"}
+              className="font-mono text-xs"
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setImportOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={importing || !importCsvText.trim()}>
+                {importing ? "Importing..." : "Import Contacts"}
               </Button>
             </DialogFooter>
           </form>

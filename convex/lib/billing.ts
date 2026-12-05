@@ -98,3 +98,15 @@ export async function consumeMessage(ctx: MutationCtx, workspaceId: Id<"workspac
     throw new ConvexError({ code: "BAD_REQUEST", message: limitMessage(plan, "messagesPerMonth") });
   }
 }
+
+/** Refunds one AI reply to the monthly usage counter when a run fails before responding. */
+export async function refundMessage(ctx: MutationCtx, workspaceId: Id<"workspaces">): Promise<void> {
+  const month = monthKey();
+  const counter = await ctx.db
+    .query("usageCounters")
+    .withIndex("by_workspace_and_month", (q) => q.eq("workspaceId", workspaceId).eq("month", month))
+    .unique();
+  if (counter && counter.messages > 0) {
+    await ctx.db.patch("usageCounters", counter._id, { messages: counter.messages - 1 });
+  }
+}

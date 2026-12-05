@@ -204,13 +204,25 @@ function buildFloatingEmbedSnippet(
   allow="clipboard-write"
 ></iframe>
 <script>
-  window.addEventListener("message", function (e) {
-    if (!e.data || e.data.type !== "omni-rotator-toggle" || e.data.slug !== "${slug}") return;
+  (function () {
     var el = document.getElementById("omni-wa-bubble-${slug}");
-    if (!el) return;
-    el.style.width = (e.data.width || (e.data.open ? 360 : 76)) + "px";
-    el.style.height = (e.data.height || (e.data.open ? 420 : 76)) + "px";
-  });
+    if (el && window.location.search) {
+      var p = new URLSearchParams(window.location.search);
+      var u = new URL(el.src);
+      ["utm_source", "utm_medium", "utm_campaign", "fbclid", "gclid"].forEach(function (k) {
+        var v = p.get(k);
+        if (v) u.searchParams.set(k, v);
+      });
+      el.src = u.toString();
+    }
+    window.addEventListener("message", function (e) {
+      if (!e.data || e.data.type !== "omni-rotator-toggle" || e.data.slug !== "${slug}") return;
+      var f = document.getElementById("omni-wa-bubble-${slug}");
+      if (!f) return;
+      f.style.width = (e.data.width || (e.data.open ? 360 : 76)) + "px";
+      f.style.height = (e.data.height || (e.data.open ? 420 : 76)) + "px";
+    });
+  })();
 </script>`;
 }
 
@@ -222,11 +234,23 @@ function buildInlineEmbedSnippet(origin: string, slug: string): string {
   allow="clipboard-write"
 ></iframe>
 <script>
-  window.addEventListener("message", function (e) {
-    if (!e.data || e.data.type !== "omni-rotator-resize" || e.data.slug !== "${slug}") return;
+  (function () {
     var el = document.getElementById("omni-wa-inline-${slug}");
-    if (el && e.data.height) el.style.height = e.data.height + "px";
-  });
+    if (el && window.location.search) {
+      var p = new URLSearchParams(window.location.search);
+      var u = new URL(el.src);
+      ["utm_source", "utm_medium", "utm_campaign", "fbclid", "gclid"].forEach(function (k) {
+        var v = p.get(k);
+        if (v) u.searchParams.set(k, v);
+      });
+      el.src = u.toString();
+    }
+    window.addEventListener("message", function (e) {
+      if (!e.data || e.data.type !== "omni-rotator-resize" || e.data.slug !== "${slug}") return;
+      var f = document.getElementById("omni-wa-inline-${slug}");
+      if (f && e.data.height) f.style.height = e.data.height + "px";
+    });
+  })();
 </script>`;
 }
 
@@ -955,7 +979,7 @@ export default function LinksTab({
                       </div>
 
                       <div className="space-y-1.5">
-                        <Label htmlFor="rotator-slug">Slug</Label>
+                        <Label htmlFor="rotator-slug">Link URL</Label>
                         <div className="flex items-center rounded-md border bg-muted/40 pl-2.5">
                           <span className="text-xs text-muted-foreground">
                             /wa/
@@ -1173,7 +1197,7 @@ export default function LinksTab({
                                 </SelectContent>
                               </Select>
                             )}
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_76px_auto]">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(140px,1.2fr)_minmax(150px,1.2fr)_88px_auto]">
                               <Input
                                 value={op.name}
                                 onChange={(e) =>
@@ -1181,7 +1205,7 @@ export default function LinksTab({
                                     name: e.target.value,
                                   })
                                 }
-                                placeholder="Rep / Owner name"
+                                placeholder="Sales rep or owner name"
                                 required
                               />
                               <Input
@@ -1191,7 +1215,7 @@ export default function LinksTab({
                                     phone: e.target.value,
                                   })
                                 }
-                                placeholder="Alert WhatsApp #"
+                                placeholder="WhatsApp # (e.g. 62812...)"
                                 required
                               />
                               <Input
@@ -1977,11 +2001,13 @@ export default function LinksTab({
                     <CardHeader className="min-w-0 pb-3">
                       <div className="flex min-w-0 items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-1">
-                          <CardTitle className="truncate text-base">
+                          <CardTitle className="break-words text-base leading-snug">
                             {link.name}
                           </CardTitle>
                           <CardDescription className="flex min-w-0 items-center gap-1.5 font-mono text-xs">
-                            <span className="truncate">/wa/{link.slug}</span>
+                            <span className="truncate" title={`/wa/${link.slug}`}>
+                              /wa/{link.slug}
+                            </span>
                           </CardDescription>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">

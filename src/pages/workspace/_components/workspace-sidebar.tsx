@@ -4,19 +4,20 @@ import { Link, NavLink, useParams } from "react-router-dom";
 import { api } from "@/convex/_generated/api.js";
 import {
   Bot,
-  Boxes,
   Brain,
+  Briefcase,
   ChevronDown,
   Coffee,
   CreditCard,
   FileText,
   FolderKanban,
+  Megaphone,
   Plus,
   Presentation,
+  Receipt,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
-  TrendingUp,
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
@@ -73,8 +74,9 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: "The Workspace",
     links: [
-      { to: "/omni-growth", label: "Omni-Growth", icon: TrendingUp },
-      { to: "/omni-erp", label: "Omni-ERP", icon: Boxes, badge: "Soon" },
+      { to: "/marketing", label: "Marketing", icon: Megaphone },
+      { to: "/sales-ops", label: "Sales & Operations", icon: Briefcase },
+      { to: "/back-office", label: "Back Office", icon: Receipt, badge: "Soon" },
     ],
   },
   {
@@ -213,6 +215,7 @@ export default function WorkspaceSidebar() {
                               ? `/w/${wsId}/rooms/${rId}/agents/${agentId}/${item.slug}`
                               : `/w/${wsId}/agents/${agentId}/${item.slug}`
                           }
+                          className="block w-full"
                           onClick={closeMobile}
                         >
                           {({ isActive }) => (
@@ -253,7 +256,12 @@ export default function WorkspaceSidebar() {
                 <SidebarMenu>
                   {group.links.map((link) => (
                     <SidebarMenuItem key={link.to}>
-                      <NavLink to={`/w/${wsId}${link.to}`} end={link.to === ""} onClick={closeMobile}>
+                      <NavLink
+                        to={`/w/${wsId}${link.to}`}
+                        end={link.to === ""}
+                        className="block w-full"
+                        onClick={closeMobile}
+                      >
                         {({ isActive }) => (
                           <SidebarMenuButton isActive={isActive} className="cursor-pointer" asChild>
                             <span className="flex w-full items-center gap-2">

@@ -64,7 +64,11 @@ export const agentTables = {
     name: v.string(),
     color: v.string(),
     systemRole: v.optional(
-      v.union(v.literal("chief_of_staff"), v.literal("lounge_bartender")),
+      v.union(
+        v.literal("chief_of_staff"),
+        v.literal("lounge_bartender"),
+        v.literal("marketing_strategist"),
+      ),
     ),
     scope: v.optional(agentScope),
     projectRoomId: v.optional(v.id("rooms")),

@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/card.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
+import { cn } from "@/lib/utils.ts";
 
 type SubmitResult = {
   afterSubmitAction: "message" | "redirect" | "whatsapp";
@@ -28,6 +29,8 @@ type SubmitResult = {
   redirectUrl?: string;
   waUrl?: string;
   estimateText?: string;
+  dealValue?: number;
+  currency?: string;
 };
 
 function getSafeHttpUrl(raw: string | undefined): string | null {
@@ -48,6 +51,7 @@ export default function PublicLeadFormPage() {
   const [searchParams] = useSearchParams();
   const isEmbed = searchParams.get("embed") === "1";
   const utmSource = searchParams.get("utm_source") ?? undefined;
+  const utmMedium = searchParams.get("utm_medium") ?? undefined;
   const utmCampaign = searchParams.get("utm_campaign") ?? undefined;
 
   const form = useQuery(
@@ -88,6 +92,35 @@ export default function PublicLeadFormPage() {
     if (!slug || !form) return;
 
     setSubmitError(null);
+    for (const field of form.fields) {
+      const raw = (
+        values[field.id] ??
+        (field.defaultValue !== undefined ? String(field.defaultValue) : "")
+      ).trim();
+      if (!raw) continue;
+      if ((field.type === "phone" || field.mapTo === "phone") && raw.replace(/\D/g, "").length < 6) {
+        setSubmitError(`${field.label} must contain at least 6 digits.`);
+        return;
+      }
+      if (field.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
+        setSubmitError(`Please enter a valid email address for ${field.label}.`);
+        return;
+      }
+      if (field.type === "url") {
+        const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+        try {
+          const parsed = new URL(candidate);
+          if (!parsed.hostname.includes(".")) {
+            setSubmitError(`Please enter a valid website URL for ${field.label}.`);
+            return;
+          }
+        } catch {
+          setSubmitError(`Please enter a valid website URL for ${field.label}.`);
+          return;
+        }
+      }
+    }
+
     setSubmitting(true);
     try {
       const payloadValues: Record<string, string | number | boolean> = {};
@@ -107,10 +140,28 @@ export default function PublicLeadFormPage() {
         slug,
         values: payloadValues,
         utmSource,
+        utmMedium,
         utmCampaign,
       });
 
       setSubmitResult(result);
+
+      if (typeof window !== "undefined") {
+        const w = window as unknown as {
+          fbq?: (...a: unknown[]) => void;
+          gtag?: (...a: unknown[]) => void;
+          ttq?: { track?: (...a: unknown[]) => void };
+        };
+        if (form.pixels?.metaPixelId && typeof w.fbq === "function") {
+          w.fbq("track", "Lead", { content_name: form.name });
+        }
+        if (form.pixels?.ga4MeasurementId && typeof w.gtag === "function") {
+          w.gtag("event", "generate_lead", { form_name: form.name });
+        }
+        if (form.pixels?.tiktokPixelId && typeof w.ttq?.track === "function") {
+          w.ttq.track("SubmitForm", { content_name: form.name });
+        }
+      }
 
       if (result.afterSubmitAction === "redirect") {
         const safeUrl = getSafeHttpUrl(result.redirectUrl);
@@ -125,15 +176,30 @@ export default function PublicLeadFormPage() {
     }
   };
 
+  const tone = form?.design?.surfaceTone ?? "light";
   const wrapperClass = isEmbed
     ? "w-full bg-transparent p-2"
-    : "flex min-h-screen items-center justify-center bg-muted/30 p-4";
+    : cn(
+        "flex min-h-screen items-center justify-center p-4",
+        tone === "dark"
+          ? "bg-slate-950"
+          : tone === "warm"
+            ? "bg-stone-100"
+            : "bg-slate-100",
+      );
+
+  const cardToneClass =
+    tone === "dark"
+      ? "border-slate-800 bg-slate-900 text-slate-100"
+      : tone === "warm"
+        ? "border-amber-200/80 bg-[#fffcf7] text-stone-900"
+        : "border-slate-200 bg-white text-slate-900";
 
   const cardClass = isEmbed
-    ? "w-full border-0 shadow-none bg-background"
+    ? cn("w-full border-0 shadow-none", tone === "dark" ? "bg-slate-900 text-slate-100" : tone === "warm" ? "bg-[#fffcf7] text-stone-900" : "bg-white text-slate-900")
     : form?.design?.layout === "split_hero"
-      ? "w-full max-w-2xl"
-      : "w-full max-w-lg";
+      ? cn("w-full max-w-2xl", cardToneClass)
+      : cn("w-full max-w-lg", cardToneClass);
 
   const renderContent = () => {
     if (!slug || form === null) {
@@ -194,17 +260,37 @@ export default function PublicLeadFormPage() {
             <div className="mx-auto mb-2 flex size-10 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600">
               <CheckCircle2 className="size-5" />
             </div>
-            <CardTitle className="text-xl">{form.title}</CardTitle>
-            <CardDescription className="text-base text-foreground/80">
+            <CardTitle className="text-xl">Request Received!</CardTitle>
+            <CardDescription
+              className={cn(
+                "text-base",
+                tone === "dark" ? "text-slate-300" : "text-slate-600",
+              )}
+            >
               {submitResult.successMessage}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col items-center gap-3">
             {submitResult.estimateText && (
-              <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
-                {form.design?.estimateLabel?.trim() || "Estimated Quote"}:{" "}
-                {submitResult.estimateText}
-              </p>
+              <div className="space-y-1 text-center">
+                <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                  {form.design?.estimateLabel?.trim() || "Estimated Quote"}:{" "}
+                  {submitResult.estimateText}
+                </p>
+                {typeof form.design?.depositPercent === "number" &&
+                  form.design.depositPercent > 0 &&
+                  typeof submitResult.dealValue === "number" && (
+                    <p className="text-xs text-slate-600">
+                      Estimated {form.design.depositPercent}% Deposit:{" "}
+                      <span className="font-semibold text-slate-900">
+                        {submitResult.currency ?? form.design?.currency ?? "IDR"}{" "}
+                        {Math.round(
+                          (submitResult.dealValue * form.design.depositPercent) / 100,
+                        ).toLocaleString()}
+                      </span>
+                    </p>
+                  )}
+              </div>
             )}
             {submitResult.afterSubmitAction === "whatsapp" && submitResult.waUrl && (
               <Button

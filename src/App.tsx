@@ -16,6 +16,7 @@ import { PersonalSettingsPage } from "./pages/workspace/company/_components/work
 import PricingPage from "./pages/pricing/page.tsx";
 import PublicRotatorRedirectPage from "./pages/public/wa-rotator-page.tsx";
 import PublicLeadFormPage from "./pages/public/lead-form-page.tsx";
+import PublicBookingPage from "./pages/public/booking-page.tsx";
 import SaasAdminPortal from "./saas/components/admin-portal.tsx";
 import { ALL_SECTIONS } from "./lib/company-nav.ts";
 
@@ -30,6 +31,7 @@ export default function App() {
           <Route path="/pricing" element={<PricingPage />} />
           <Route path="/wa/:slug" element={<PublicRotatorRedirectPage />} />
           <Route path="/f/:slug" element={<PublicLeadFormPage />} />
+          <Route path="/book/:slug" element={<PublicBookingPage />} />
           <Route path="/admin" element={<SaasAdminPortal />} />
           <Route path="/w/:workspaceId" element={<WorkspaceLayout />}>
             <Route index element={<WorkspaceHome />} />

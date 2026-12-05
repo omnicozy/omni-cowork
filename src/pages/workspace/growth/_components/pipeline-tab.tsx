@@ -124,6 +124,10 @@ export default function PipelineTab({
   const createContact = useMutation(api.crm.createContact);
   const moveContactStage = useMutation(api.crm.moveContactStage);
   const createTask = useMutation(api.crm.createTask);
+  const upsertPipeline = useMutation(api.crm.upsertPipeline);
+  const [newPipelineOpen, setNewPipelineOpen] = useState(false);
+  const [newPipelineName, setNewPipelineName] = useState("");
+  const [savingPipeline, setSavingPipeline] = useState(false);
   const resolveStageSuggestion = useMutation(api.crm.resolveStageSuggestion);
   const scanStageSuggestions = useAction(api.crm_ai.scanStageSuggestions);
 
@@ -348,24 +352,37 @@ export default function PipelineTab({
       {/* Toolbar & Summary Badges */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-background px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
-          {pipelines.length > 1 && activePipeline && (
-            <Select
-              value={activePipeline._id}
-              onValueChange={(val) =>
-                setSelectedPipelineId(val as Id<"crmPipelines">)
-              }
-            >
-              <SelectTrigger className="h-8 w-[180px] text-xs font-medium">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {pipelines.map((p) => (
-                  <SelectItem key={p._id} value={p._id}>
-                    {p.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          {pipelines.length >= 1 && activePipeline && (
+            <div className="flex items-center gap-1.5">
+              <Select
+                value={activePipeline._id}
+                onValueChange={(val) =>
+                  setSelectedPipelineId(val as Id<"crmPipelines">)
+                }
+              >
+                <SelectTrigger className="h-8 w-[180px] text-xs font-medium">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {pipelines.map((p) => (
+                    <SelectItem key={p._id} value={p._id}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setNewPipelineOpen(true)}
+                className="h-8 cursor-pointer gap-1 px-2 text-xs"
+                title="Create a separate pipeline for another brand or client"
+              >
+                <Plus className="size-3.5" />
+                <span className="hidden sm:inline">Pipeline</span>
+              </Button>
+            </div>
           )}
 
           <div className="relative w-56">
@@ -618,6 +635,11 @@ export default function PipelineTab({
                                     ]
                                       .filter(Boolean)
                                       .join(" · ")}
+                                  </p>
+                                )}
+                                {contact.notes && (
+                                  <p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground/90">
+                                    {contact.notes}
                                   </p>
                                 )}
                               </div>
@@ -920,10 +942,10 @@ export default function PipelineTab({
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="quick-task-due">Due Date (optional)</Label>
+              <Label htmlFor="quick-task-due">Due Date &amp; Time (optional)</Label>
               <Input
                 id="quick-task-due"
-                type="date"
+                type="datetime-local"
                 value={quickTaskDue}
                 onChange={(e) => setQuickTaskDue(e.target.value)}
               />
@@ -941,6 +963,67 @@ export default function PipelineTab({
                 disabled={savingTask || !quickTaskTitle.trim()}
               >
                 {savingTask ? "Adding..." : "Add Task"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Create New Pipeline Dialog */}
+      <Dialog open={newPipelineOpen} onOpenChange={setNewPipelineOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>New Pipeline</DialogTitle>
+            <DialogDescription>
+              Create a separate funnel for a different client, property cluster, or product line.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newPipelineName.trim()) return;
+              setSavingPipeline(true);
+              try {
+                const newId = await upsertPipeline({
+                  workspaceId,
+                  name: newPipelineName.trim(),
+                  stages: [
+                    { id: "new_lead", name: "New Lead", color: "#6366f1", order: 0 },
+                    { id: "contacted", name: "Contacted", color: "#0ea5e9", order: 1 },
+                    { id: "qualified", name: "Qualified", color: "#f59e0b", order: 2 },
+                    { id: "proposal", name: "Proposal / Quote", color: "#8b5cf6", order: 3 },
+                    { id: "won", name: "Won", color: "#10b981", order: 4 },
+                    { id: "lost", name: "Lost", color: "#64748b", order: 5 },
+                  ],
+                });
+                setSelectedPipelineId(newId);
+                setNewPipelineName("");
+                setNewPipelineOpen(false);
+                toast.success("Pipeline created");
+              } catch (error) {
+                toast.error(getErrorMessage(error, "Could not create pipeline"));
+              } finally {
+                setSavingPipeline(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="new-pipeline-name">Pipeline Name</Label>
+              <Input
+                id="new-pipeline-name"
+                required
+                placeholder="e.g. Cluster Emerald / Client B"
+                value={newPipelineName}
+                onChange={(e) => setNewPipelineName(e.target.value)}
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setNewPipelineOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingPipeline || !newPipelineName.trim()}>
+                {savingPipeline ? "Creating..." : "Create Pipeline"}
               </Button>
             </DialogFooter>
           </form>

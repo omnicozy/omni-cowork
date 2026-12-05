@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { KNOWLEDGE_LIMITS } from "@/convex/lib/knowledge.ts";
+import { PLANS } from "@/convex/lib/plans.ts";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -36,6 +37,10 @@ import { useKnowledgeSettings } from "./use-knowledge-settings.ts";
 
 export default function DocumentsTab({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
   const docs = useQuery(api.knowledge.listDocs, { workspaceId });
+  const billing = useQuery(api.billing.get, { workspaceId });
+  const maxDocs = billing
+    ? (PLANS[billing.plan].limits.knowledgeDocs ?? KNOWLEDGE_LIMITS.maxDocs)
+    : KNOWLEDGE_LIMITS.maxDocs;
   const addDoc = useMutation(api.knowledge.addDoc);
   const removeDoc = useMutation(api.knowledge.removeDoc);
   const setDocVisibility = useMutation(api.knowledge.setDocVisibility);
@@ -64,7 +69,7 @@ export default function DocumentsTab({ workspaceId }: { workspaceId: Id<"workspa
         <div className="flex items-start justify-between gap-4">
           <div>
             <Label htmlFor="rag-enabled" className="text-sm font-semibold">
-              Document search (RAG)
+              Smart Document Search
             </Label>
             <p className="pt-1 text-sm text-muted-foreground">
               Agents look up your documents when a question needs company information, and cite what they used.
@@ -80,7 +85,7 @@ export default function DocumentsTab({ workspaceId }: { workspaceId: Id<"workspa
         </div>
         <div className="flex items-center gap-3">
           <Label htmlFor="top-k" className="text-sm">
-            Passages per search
+            Snippets per search
           </Label>
           <Select
             value={String(settings?.topK ?? 4)}
@@ -104,7 +109,7 @@ export default function DocumentsTab({ workspaceId }: { workspaceId: Id<"workspa
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold">
-            Documents{docs ? ` (${docs.length}/${KNOWLEDGE_LIMITS.maxDocs})` : ""}
+            Documents{docs ? ` (${docs.length}/${maxDocs})` : ""}
           </h2>
           <Button size="sm" className="cursor-pointer" onClick={() => setAdding(true)}>
             <Plus className="size-4" /> Add document

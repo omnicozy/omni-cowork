@@ -68,7 +68,8 @@ describe("plan enforcement", () => {
         updatedAt: new Date().toISOString(),
       });
     });
-    for (let i = 0; i < 5; i++) {
+    const overFreeLimit = (PLANS.free.limits.agents ?? 0) + 1;
+    for (let i = 0; i < overFreeLimit; i++) {
       await owner.mutation(api.agents.create, { workspaceId, name: `A${i}`, description: "" });
     }
     await expect(

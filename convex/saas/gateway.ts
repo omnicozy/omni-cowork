@@ -40,7 +40,8 @@ export const startOnlineCheckout = action({
     if (provider === "none" || !secret) {
       throw new ConvexError({
         code: "FAILED_PRECONDITION",
-        message: "Online payment gateway is not configured yet. Add a key in /admin -> Platform Config.",
+        message:
+          "Online card & e-wallet checkout is currently unavailable. Please use Manual Bank Transfer or contact support.",
       });
     }
 

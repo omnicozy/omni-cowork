@@ -180,12 +180,12 @@ export default function Index() {
             <Skeleton className="h-40 w-full" />
           </AuthLoading>
           <Unauthenticated>
-            <div className="space-y-4 rounded-xl border bg-card p-6">
-              <p className="font-serif text-xl font-semibold">Get started</p>
+            <div className="space-y-4 rounded-xl border border-border bg-card p-6 text-card-foreground shadow-sm">
+              <p className="font-serif text-xl font-semibold text-foreground">Get started</p>
               <p className="text-sm text-muted-foreground">
                 Sign in to set up your company account and build your first AI specialist.
               </p>
-              <SignInButton className="w-full" />
+              <SignInButton variant="default" className="w-full" />
             </div>
           </Unauthenticated>
           <Authenticated>

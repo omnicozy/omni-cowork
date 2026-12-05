@@ -365,7 +365,14 @@ export const ensureDefaults = mutation({
 export const listPipelines = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
     const pipelines = await ctx.db
       .query("crmPipelines")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
@@ -512,7 +519,14 @@ export const listContacts = query({
     search: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
 
     let contacts: Doc<"crmContacts">[];
     if (args.pipelineId && args.stageId) {
@@ -538,6 +552,10 @@ export const listContacts = query({
       if (args.stageId) {
         contacts = contacts.filter((c) => c.stageId === args.stageId);
       }
+    }
+
+    if (isRestrictedRep) {
+      contacts = contacts.filter((c) => c.assignedTo === membership.userId);
     }
 
     const term = args.search?.trim().toLowerCase();
@@ -929,6 +947,214 @@ export const deleteContact = mutation({
   },
 });
 
+function normalizeImportPhone(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  let digits = raw.replace(/\D/g, "").slice(0, 24);
+  if (!digits) return undefined;
+  if (digits.startsWith("0") && digits.length >= 8) {
+    digits = `62${digits.slice(1)}`.slice(0, 24);
+  }
+  return digits.length >= 6 ? digits : undefined;
+}
+
+export const bulkImportContacts = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    rows: v.array(
+      v.object({
+        name: v.string(),
+        phone: v.optional(v.string()),
+        email: v.optional(v.string()),
+        company: v.optional(v.string()),
+        tags: v.optional(v.array(v.string())),
+        notes: v.optional(v.string()),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+    if (args.rows.length > 200) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Import up to 200 contacts per batch",
+      });
+    }
+
+    let pipeline = await resolveContactPipeline(ctx, args.workspaceId, undefined);
+    if (!pipeline) {
+      const defaults = await ensureWorkspaceDefaults(ctx, args.workspaceId);
+      pipeline = defaults.pipeline;
+    }
+    const defaultStageId = pipeline.stages[0]?.id ?? "new_lead";
+    const nowIso = new Date().toISOString();
+
+    let created = 0;
+    let skipped = 0;
+    for (const row of args.rows) {
+      const name = row.name.trim().slice(0, 120);
+      if (!name) {
+        skipped += 1;
+        continue;
+      }
+      const phone = normalizeImportPhone(row.phone);
+      if (phone) {
+        const existing = await ctx.db
+          .query("crmContacts")
+          .withIndex("by_workspace_and_phone", (q) =>
+            q.eq("workspaceId", args.workspaceId).eq("phone", phone),
+          )
+          .first();
+        if (existing) {
+          skipped += 1;
+          continue;
+        }
+      }
+      const tags = (row.tags ?? [])
+        .map((t) => t.trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 12);
+      await ctx.db.insert("crmContacts", {
+        workspaceId: args.workspaceId,
+        name,
+        phone,
+        email: row.email?.trim().slice(0, 160) || undefined,
+        company: row.company?.trim().slice(0, 120) || undefined,
+        pipelineId: pipeline._id,
+        stageId: defaultStageId,
+        tags,
+        notes: row.notes?.trim().slice(0, 2000) || undefined,
+        source: "manual",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      created += 1;
+    }
+    return { created, skipped };
+  },
+});
+
+export const bulkUpdateContacts = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    contactIds: v.array(v.id("crmContacts")),
+    action: v.union(v.literal("add_tag"), v.literal("move_stage"), v.literal("delete")),
+    tag: v.optional(v.string()),
+    stageId: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+    const nowIso = new Date().toISOString();
+    let updated = 0;
+
+    for (const contactId of args.contactIds.slice(0, 100)) {
+      const contact = await ctx.db.get("crmContacts", contactId);
+      if (!contact || contact.workspaceId !== args.workspaceId) continue;
+
+      if (args.action === "delete") {
+        const [tasks, conversations, suggestions] = await Promise.all([
+          ctx.db.query("crmTasks").withIndex("by_contact", (q) => q.eq("contactId", contact._id)).collect(),
+          ctx.db.query("crmConversations").withIndex("by_contact", (q) => q.eq("contactId", contact._id)).collect(),
+          ctx.db.query("crmStageSuggestions").withIndex("by_contact", (q) => q.eq("contactId", contact._id)).collect(),
+        ]);
+        for (const conv of conversations) {
+          const msgs = await ctx.db.query("crmMessages").withIndex("by_conversation", (q) => q.eq("conversationId", conv._id)).collect();
+          await Promise.all(msgs.map((m) => ctx.db.delete("crmMessages", m._id)));
+          await ctx.db.delete("crmConversations", conv._id);
+        }
+        await Promise.all([
+          ...tasks.map((t) => ctx.db.delete("crmTasks", t._id)),
+          ...suggestions.map((s) => ctx.db.delete("crmStageSuggestions", s._id)),
+        ]);
+        await ctx.db.delete("crmContacts", contact._id);
+        updated += 1;
+      } else if (args.action === "add_tag" && args.tag?.trim()) {
+        const nextTag = args.tag.trim().slice(0, 40);
+        if (!contact.tags.includes(nextTag)) {
+          await ctx.db.patch("crmContacts", contact._id, {
+            tags: [...contact.tags, nextTag].slice(0, 20),
+            updatedAt: nowIso,
+          });
+        }
+        updated += 1;
+      } else if (args.action === "move_stage" && args.stageId) {
+        await ctx.db.patch("crmContacts", contact._id, {
+          stageId: args.stageId,
+          ...(args.stageId === "won" && !contact.wonAt ? { wonAt: nowIso } : {}),
+          updatedAt: nowIso,
+        });
+        updated += 1;
+      }
+    }
+    return { updated };
+  },
+});
+
+export const mergeContacts = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    primaryId: v.id("crmContacts"),
+    secondaryIds: v.array(v.id("crmContacts")),
+  },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+    const primary = assertSameWorkspace(
+      await ctx.db.get("crmContacts", args.primaryId),
+      args.workspaceId,
+      "Primary contact",
+    );
+
+    const tagSet = new Set(primary.tags);
+    const noteParts = primary.notes ? [primary.notes] : [];
+    const customFields: Record<string, string> = { ...(primary.customFields ?? {}) };
+    let phone = primary.phone;
+    let email = primary.email;
+    let company = primary.company;
+
+    for (const secId of args.secondaryIds) {
+      if (secId === primary._id) continue;
+      const sec = await ctx.db.get("crmContacts", secId);
+      if (!sec || sec.workspaceId !== args.workspaceId) continue;
+
+      if (!phone && sec.phone) phone = sec.phone;
+      if (!email && sec.email) email = sec.email;
+      if (!company && sec.company) company = sec.company;
+      for (const t of sec.tags) tagSet.add(t);
+      if (sec.customFields) {
+        for (const [k, v] of Object.entries(sec.customFields)) {
+          if (!customFields[k]) customFields[k] = v;
+        }
+      }
+      if (sec.notes) noteParts.push(`[Merged from ${sec.name}]\n${sec.notes}`);
+
+      const [tasks, conversations, suggestions] = await Promise.all([
+        ctx.db.query("crmTasks").withIndex("by_contact", (q) => q.eq("contactId", sec._id)).collect(),
+        ctx.db.query("crmConversations").withIndex("by_contact", (q) => q.eq("contactId", sec._id)).collect(),
+        ctx.db.query("crmStageSuggestions").withIndex("by_contact", (q) => q.eq("contactId", sec._id)).collect(),
+      ]);
+      await Promise.all([
+        ...tasks.map((t) => ctx.db.patch("crmTasks", t._id, { contactId: primary._id })),
+        ...conversations.map((c) => ctx.db.patch("crmConversations", c._id, { contactId: primary._id })),
+        ...suggestions.map((s) => ctx.db.patch("crmStageSuggestions", s._id, { contactId: primary._id })),
+      ]);
+      await ctx.db.delete("crmContacts", sec._id);
+    }
+
+    await ctx.db.patch("crmContacts", primary._id, {
+      phone,
+      email,
+      company,
+      tags: Array.from(tagSet).slice(0, 20),
+      ...(Object.keys(customFields).length > 0 ? { customFields } : {}),
+      notes: noteParts.join("\n\n").slice(0, 4000) || undefined,
+      updatedAt: new Date().toISOString(),
+    });
+    return null;
+  },
+});
+
 export const listConversations = query({
   args: {
     workspaceId: v.id("workspaces"),
@@ -936,7 +1162,14 @@ export const listConversations = query({
     mode: v.optional(crmConversationMode),
   },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
     let conversations = await ctx.db
       .query("crmConversations")
       .withIndex("by_workspace_and_last_message", (q) =>
@@ -956,7 +1189,7 @@ export const listConversations = query({
       conversations.map((c) => ctx.db.get("crmContacts", c.contactId)),
     );
 
-    return conversations.map((conv, idx) => {
+    const mapped = conversations.map((conv, idx) => {
       const contact = contacts[idx];
       return {
         ...conv,
@@ -975,6 +1208,10 @@ export const listConversations = query({
           : null,
       };
     });
+    if (isRestrictedRep) {
+      return mapped.filter((c) => c.contact?.assignedTo === membership.userId);
+    }
+    return mapped;
   },
 });
 
@@ -1198,6 +1435,83 @@ export const addWhisperNote = mutation({
   },
 });
 
+export const startContactConversation = mutation({
+  args: {
+    contactId: v.id("crmContacts"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const contact = assertSameWorkspace(
+      await ctx.db.get("crmContacts", args.contactId),
+      args.workspaceId,
+      "Contact",
+    );
+    await requireEditorRole(ctx, contact.workspaceId);
+    await assertNotSuspended(ctx, contact.workspaceId);
+
+    const existing = await ctx.db
+      .query("crmConversations")
+      .withIndex("by_contact", (q) => q.eq("contactId", contact._id))
+      .first();
+    if (existing) return existing._id;
+
+    const nowIso = new Date().toISOString();
+    const channels = await ctx.db
+      .query("whatsappChannels")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", contact.workspaceId))
+      .take(10);
+    const preferredChannel =
+      channels.find((c) => c.status === "connected") ?? channels[0];
+
+    let channelId = preferredChannel?._id;
+    if (!channelId) {
+      channelId = await ctx.db.insert("whatsappChannels", {
+        workspaceId: contact.workspaceId,
+        scope: "workspace",
+        label: "Main WhatsApp",
+        status: "disconnected",
+        autoReplyEnabled: false,
+        ignoreGroups: true,
+        dailyLimitEnabled: true,
+        dailyLimitCount: 50,
+        dailySentCount: 0,
+        scheduleEnabled: false,
+        activeDays: [1, 2, 3, 4, 5, 6],
+        startHour: 9,
+        endHour: 18,
+        timezoneOffsetMinutes: 420,
+        updatedAt: nowIso,
+      });
+    }
+
+    const phoneDigits = normalizePhone(contact.phone);
+    const externalJid = phoneDigits
+      ? `${phoneDigits}@s.whatsapp.net`
+      : `contact:${contact._id}`;
+
+    return await ctx.db.insert("crmConversations", {
+      workspaceId: contact.workspaceId,
+      contactId: contact._id,
+      channelId,
+      externalJid,
+      mode: "manual",
+      status: "open",
+      ...(contact.assignedTo ? { assignedTo: contact.assignedTo } : {}),
+      ...(contact.assignedOperatorName
+        ? { assignedOperatorName: contact.assignedOperatorName }
+        : {}),
+      ...(contact.assignedOperatorPhone
+        ? { assignedOperatorPhone: contact.assignedOperatorPhone }
+        : {}),
+      unreadCount: 0,
+      lastMessageAt: nowIso,
+      lastMessagePreview: contact.notes?.slice(0, 120),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  },
+});
+
 export const listTasks = query({
   args: {
     workspaceId: v.id("workspaces"),
@@ -1205,7 +1519,14 @@ export const listTasks = query({
     includeCompleted: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
 
     let tasks: Doc<"crmTasks">[];
     if (args.contactId) {
@@ -1320,7 +1641,14 @@ export const deleteTask = mutation({
 export const getSettings = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
     const existing = await ctx.db
       .query("crmSettings")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
@@ -1349,6 +1677,12 @@ export const getSettings = query({
         broadcastDailySentCount: broadcastQuota.broadcastDailySentCount,
         broadcastSentDay: broadcastQuota.today,
         broadcastRemainingToday: broadcastQuota.broadcastRemainingToday,
+        restrictSalesToAssigned: false,
+        slaReassignMinutes: 0,
+        metaPixelId: "",
+        ga4MeasurementId: "",
+        tiktokPixelId: "",
+        webhookUrl: "",
         updatedAt: "",
       };
     }
@@ -1368,6 +1702,12 @@ export const getSettings = query({
       broadcastDailySentCount: broadcastQuota.broadcastDailySentCount,
       broadcastSentDay: broadcastQuota.today,
       broadcastRemainingToday: broadcastQuota.broadcastRemainingToday,
+      restrictSalesToAssigned: existing.restrictSalesToAssigned ?? false,
+      slaReassignMinutes: existing.slaReassignMinutes ?? 0,
+      metaPixelId: existing.metaPixelId ?? "",
+      ga4MeasurementId: existing.ga4MeasurementId ?? "",
+      tiktokPixelId: existing.tiktokPixelId ?? "",
+      webhookUrl: existing.webhookUrl ?? "",
     };
   },
 });
@@ -1386,6 +1726,12 @@ export const updateSettings = mutation({
     broadcastJitterEnabled: v.optional(v.boolean()),
     broadcastDailyLimitEnabled: v.optional(v.boolean()),
     broadcastDailyLimit: v.optional(v.number()),
+    restrictSalesToAssigned: v.optional(v.boolean()),
+    slaReassignMinutes: v.optional(v.number()),
+    metaPixelId: v.optional(v.string()),
+    ga4MeasurementId: v.optional(v.string()),
+    tiktokPixelId: v.optional(v.string()),
+    webhookUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireAdminRole(ctx, args.workspaceId);
@@ -1442,6 +1788,34 @@ export const updateSettings = mutation({
       5000,
       existing?.broadcastDailyLimit ?? DEFAULT_BROADCAST_DAILY_LIMIT,
     );
+    const restrictSalesToAssigned =
+      args.restrictSalesToAssigned ?? existing?.restrictSalesToAssigned ?? false;
+    const slaReassignMinutes =
+      args.slaReassignMinutes !== undefined
+        ? clampInt(args.slaReassignMinutes, 0, 1440, 0)
+        : (existing?.slaReassignMinutes ?? 0);
+    const metaPixelId =
+      args.metaPixelId !== undefined
+        ? args.metaPixelId.trim().slice(0, 64)
+        : (existing?.metaPixelId ?? "");
+    const ga4MeasurementId =
+      args.ga4MeasurementId !== undefined
+        ? args.ga4MeasurementId.trim().slice(0, 64)
+        : (existing?.ga4MeasurementId ?? "");
+    const tiktokPixelId =
+      args.tiktokPixelId !== undefined
+        ? args.tiktokPixelId.trim().slice(0, 64)
+        : (existing?.tiktokPixelId ?? "");
+    const rawWebhook =
+      args.webhookUrl !== undefined
+        ? args.webhookUrl.trim().slice(0, 500)
+        : (existing?.webhookUrl ?? "");
+    if (rawWebhook && !/^https?:\/\/.+/i.test(rawWebhook)) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Webhook URL must start with https:// or http://",
+      });
+    }
 
     if (existing) {
       await ctx.db.patch("crmSettings", existing._id, {
@@ -1456,6 +1830,12 @@ export const updateSettings = mutation({
         broadcastJitterEnabled,
         broadcastDailyLimitEnabled,
         broadcastDailyLimit,
+        restrictSalesToAssigned,
+        slaReassignMinutes,
+        metaPixelId,
+        ga4MeasurementId,
+        tiktokPixelId,
+        webhookUrl: rawWebhook,
         updatedAt: nowIso,
       });
       return existing._id;
@@ -1474,8 +1854,229 @@ export const updateSettings = mutation({
       broadcastJitterEnabled,
       broadcastDailyLimitEnabled,
       broadcastDailyLimit,
+      restrictSalesToAssigned,
+      slaReassignMinutes,
+      metaPixelId,
+      ga4MeasurementId,
+      tiktokPixelId,
+      webhookUrl: rawWebhook,
       updatedAt: nowIso,
     });
+  },
+});
+
+export const getCampaignAttributionStats = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const contacts = await ctx.db
+      .query("crmContacts")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(1000);
+
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        utmSource: string;
+        utmCampaign: string;
+        leads: number;
+        wonCount: number;
+        pipelineValue: number;
+        wonRevenue: number;
+      }
+    >();
+
+    for (const c of contacts) {
+      const noteSrc = c.notes?.match(/UTM Source:\s*([^\n]+)/i)?.[1]?.trim();
+      const noteCamp = c.notes?.match(/UTM Campaign:\s*([^\n]+)/i)?.[1]?.trim();
+      const src =
+        c.utmSource?.trim() ||
+        noteSrc ||
+        (c.sourceFormName ? `form:${c.sourceFormName}` : c.source);
+      const camp = c.utmCampaign?.trim() || noteCamp || "—";
+      const key = `${src}::${camp}`;
+      const row = groups.get(key) ?? {
+        key,
+        utmSource: src,
+        utmCampaign: camp,
+        leads: 0,
+        wonCount: 0,
+        pipelineValue: 0,
+        wonRevenue: 0,
+      };
+      row.leads += 1;
+      const val = c.dealValue ?? 0;
+      row.pipelineValue += val;
+      if (c.stageId === "won") {
+        row.wonCount += 1;
+        row.wonRevenue += val;
+      }
+      groups.set(key, row);
+    }
+
+    return Array.from(groups.values())
+      .sort((a, b) => b.wonRevenue - a.wonRevenue || b.leads - a.leads)
+      .slice(0, 20);
+  },
+});
+
+export const listCatalogItems = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    return await ctx.db
+      .query("crmCatalogItems")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(200);
+  },
+});
+
+export const saveCatalogItem = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    itemId: v.optional(v.id("crmCatalogItems")),
+    name: v.string(),
+    category: v.optional(v.string()),
+    price: v.number(),
+    currency: v.string(),
+    depositPercent: v.optional(v.number()),
+    description: v.optional(v.string()),
+    brochureUrl: v.optional(v.string()),
+    active: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+    const name = cleanText(args.name, "Item name", { min: 1, max: 120 });
+    const price = Math.max(0, Math.round(args.price));
+    const currency = cleanText(args.currency || "IDR", "Currency", { min: 1, max: 10 }).toUpperCase();
+    const depositPercent =
+      args.depositPercent !== undefined
+        ? Math.min(100, Math.max(0, Math.round(args.depositPercent)))
+        : undefined;
+    const brochureUrl = args.brochureUrl?.trim().slice(0, 500) || undefined;
+    if (brochureUrl && !/^https?:\/\/.+/i.test(brochureUrl)) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Brochure URL must start with https:// or http://",
+      });
+    }
+    const nowIso = new Date().toISOString();
+
+    if (args.itemId) {
+      const existing = assertSameWorkspace(
+        await ctx.db.get("crmCatalogItems", args.itemId),
+        args.workspaceId,
+        "Catalog item",
+      );
+      await ctx.db.patch("crmCatalogItems", existing._id, {
+        name,
+        category: args.category?.trim().slice(0, 60) || undefined,
+        price,
+        currency,
+        depositPercent,
+        description: args.description?.trim().slice(0, 1000) || undefined,
+        brochureUrl,
+        active: args.active ?? existing.active,
+        updatedAt: nowIso,
+      });
+      return existing._id;
+    }
+
+    return await ctx.db.insert("crmCatalogItems", {
+      workspaceId: args.workspaceId,
+      name,
+      category: args.category?.trim().slice(0, 60) || undefined,
+      price,
+      currency,
+      depositPercent,
+      description: args.description?.trim().slice(0, 1000) || undefined,
+      brochureUrl,
+      active: args.active ?? true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  },
+});
+
+export const deleteCatalogItem = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    itemId: v.id("crmCatalogItems"),
+  },
+  handler: async (ctx, args) => {
+    const item = assertSameWorkspace(
+      await ctx.db.get("crmCatalogItems", args.itemId),
+      args.workspaceId,
+      "Catalog item",
+    );
+    await requireEditorRole(ctx, item.workspaceId);
+    await assertNotSuspended(ctx, item.workspaceId);
+    await ctx.db.delete("crmCatalogItems", item._id);
+    return null;
+  },
+});
+
+export const runSlaReassignment = mutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireAdminRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const slaMinutes = settings?.slaReassignMinutes ?? 0;
+    if (slaMinutes <= 0) {
+      return { reassigned: 0 };
+    }
+
+    const members = await ctx.db
+      .query("workspaceMembers")
+      .withIndex("by_workspace_and_user", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(100);
+    const eligible = members.filter((m) => m.role !== "viewer");
+    if (eligible.length === 0) return { reassigned: 0 };
+
+    const cutoffMs = Date.now() - slaMinutes * 60_000;
+    const contacts = await ctx.db
+      .query("crmContacts")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(500);
+
+    let reassigned = 0;
+    let cursor = 0;
+    const nowIso = new Date().toISOString();
+
+    for (const contact of contacts) {
+      if (contact.stageId !== "new_lead") continue;
+      const updatedMs = Date.parse(contact.updatedAt);
+      if (!Number.isFinite(updatedMs) || updatedMs > cutoffMs) continue;
+
+      let nextMember = eligible[cursor % eligible.length]!;
+      if (eligible.length > 1 && nextMember.userId === contact.assignedTo) {
+        cursor += 1;
+        nextMember = eligible[cursor % eligible.length]!;
+      }
+      cursor += 1;
+
+      await ctx.db.patch("crmContacts", contact._id, {
+        assignedTo: nextMember.userId,
+        notes: [
+          contact.notes,
+          `[SLA ${slaMinutes}m] Auto-reassigned for speed-to-lead follow-up.`,
+        ]
+          .filter(Boolean)
+          .join("\n\n")
+          .slice(0, 4000),
+        updatedAt: nowIso,
+      });
+      reassigned += 1;
+    }
+
+    return { reassigned };
   },
 });
 
@@ -1486,6 +2087,12 @@ export const updateBroadcastSettings = mutation({
     broadcastJitterEnabled: v.optional(v.boolean()),
     broadcastDailyLimitEnabled: v.optional(v.boolean()),
     broadcastDailyLimit: v.optional(v.number()),
+    restrictSalesToAssigned: v.optional(v.boolean()),
+    slaReassignMinutes: v.optional(v.number()),
+    metaPixelId: v.optional(v.string()),
+    ga4MeasurementId: v.optional(v.string()),
+    tiktokPixelId: v.optional(v.string()),
+    webhookUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireAdminRole(ctx, args.workspaceId);
@@ -2642,7 +3249,14 @@ async function seedDemoDataForWorkspace(
 export const getDemoStatus = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
     const [contacts, conversations, tasks, suggestions, links, forms, broadcasts] =
       await Promise.all([
         ctx.db.query("crmContacts").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(200),
@@ -2795,7 +3409,14 @@ export const listStageSuggestions = query({
     status: v.optional(crmStageSuggestionStatus),
   },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
     const suggestions = args.status
       ? await ctx.db
           .query("crmStageSuggestions")
@@ -3065,7 +3686,14 @@ export const saveStageSuggestionsInternal = internalMutation({
 export const listBroadcasts = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
     return await ctx.db
       .query("crmBroadcasts")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
@@ -3596,7 +4224,14 @@ export const updateMessageDeliveryStatus = internalMutation({
 export const listTemplates = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
     const items = await ctx.db
       .query("crmTemplates")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
@@ -3774,7 +4409,14 @@ export const syncTemplates = mutation({
 export const listSequenceEnrollments = query({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
-    await requireMember(ctx, args.workspaceId);
+    const { membership } = await requireMember(ctx, args.workspaceId);
+    const settings = await ctx.db
+      .query("crmSettings")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .unique();
+    const isRestrictedRep =
+      Boolean(settings?.restrictSalesToAssigned) &&
+      (membership.role === "member" || membership.role === "viewer");
     return await ctx.db
       .query("crmSequenceEnrollments")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))

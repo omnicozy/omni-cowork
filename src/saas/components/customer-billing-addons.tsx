@@ -339,7 +339,7 @@ export default function CustomerBillingAddons({
                 </div>
               ) : (
                 <p className="rounded-lg border border-dashed p-3 text-muted-foreground">
-                  No bank account configured yet in Platform Config — you can still upload a receipt to test the approval flow.
+                  Bank account details are being finalized. You can still upload your transfer receipt here to submit your order, or contact support for transfer instructions.
                 </p>
               )}
 

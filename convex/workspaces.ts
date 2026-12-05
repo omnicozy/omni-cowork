@@ -124,7 +124,14 @@ export const get = query({
     const { membership } = await requireMember(ctx, args.workspaceId);
     const ws = await ctx.db.get("workspaces", args.workspaceId);
     if (!ws) return null;
-    return { _id: ws._id, name: ws.name, role: membership.role };
+    return {
+      _id: ws._id,
+      name: ws.name,
+      role: membership.role,
+      industry: ws.industry ?? "agency",
+      customerType: ws.customerType ?? "both",
+      enabledModules: ws.enabledModules,
+    };
   },
 });
 
@@ -132,6 +139,7 @@ export const create = mutation({
   args: {
     name: v.string(),
     templateId: v.optional(v.string()),
+    customerType: v.optional(v.union(v.literal("b2c"), v.literal("b2b"), v.literal("both"))),
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
@@ -139,6 +147,8 @@ export const create = mutation({
     const workspaceId = await ctx.db.insert("workspaces", {
       name,
       ownerId: user._id,
+      industry: args.templateId ?? "blank",
+      customerType: args.customerType ?? "both",
     });
     await ctx.db.insert("workspaceMembers", {
       workspaceId,
@@ -150,6 +160,24 @@ export const create = mutation({
       await seedCompanyTemplate(ctx, { workspaceId, templateId: args.templateId });
     }
     return workspaceId;
+  },
+});
+
+export const updateProfile = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    industry: v.optional(v.string()),
+    customerType: v.optional(v.union(v.literal("b2c"), v.literal("b2b"), v.literal("both"))),
+    enabledModules: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    await requireAdminRole(ctx, args.workspaceId);
+    await ctx.db.patch("workspaces", args.workspaceId, {
+      ...(args.industry !== undefined ? { industry: args.industry } : {}),
+      ...(args.customerType !== undefined ? { customerType: args.customerType } : {}),
+      ...(args.enabledModules !== undefined ? { enabledModules: args.enabledModules } : {}),
+    });
+    return null;
   },
 });
 
