@@ -67,6 +67,10 @@ export const crmRotatorWidgetDesignValidator = v.object({
   showOnlineDot: v.optional(v.boolean()),
   showOperatorAvatars: v.optional(v.boolean()),
   designNotes: v.optional(v.string()),
+  useCustomCode: v.optional(v.boolean()),
+  customBubbleHtml: v.optional(v.string()),
+  customHtml: v.optional(v.string()),
+  customCss: v.optional(v.string()),
 });
 
 export const crmFormFieldType = v.union(

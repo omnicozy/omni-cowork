@@ -179,6 +179,10 @@ export function sanitizeRotatorWidgetDesign(raw: unknown):
       showOnlineDot?: boolean;
       showOperatorAvatars?: boolean;
       designNotes?: string;
+      useCustomCode?: boolean;
+      customBubbleHtml?: string;
+      customHtml?: string;
+      customCss?: string;
     }
   | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -258,6 +262,20 @@ export function sanitizeRotatorWidgetDesign(raw: unknown):
     typeof input.showOnlineDot === "boolean" ? input.showOnlineDot : undefined;
   const showOperatorAvatars =
     typeof input.showOperatorAvatars === "boolean" ? input.showOperatorAvatars : undefined;
+  const useCustomCode =
+    typeof input.useCustomCode === "boolean" ? input.useCustomCode : undefined;
+  const customBubbleHtml =
+    typeof input.customBubbleHtml === "string"
+      ? input.customBubbleHtml.trim().slice(0, 8000) || undefined
+      : undefined;
+  const customHtml =
+    typeof input.customHtml === "string"
+      ? input.customHtml.trim().slice(0, 12000) || undefined
+      : undefined;
+  const customCss =
+    typeof input.customCss === "string"
+      ? input.customCss.trim().slice(0, 8000) || undefined
+      : undefined;
 
   const result = {
     ...(embedStyle !== undefined ? { embedStyle } : {}),
@@ -274,6 +292,10 @@ export function sanitizeRotatorWidgetDesign(raw: unknown):
     ...(showOnlineDot !== undefined ? { showOnlineDot } : {}),
     ...(showOperatorAvatars !== undefined ? { showOperatorAvatars } : {}),
     ...(designNotes !== undefined ? { designNotes } : {}),
+    ...(useCustomCode !== undefined ? { useCustomCode } : {}),
+    ...(customBubbleHtml !== undefined ? { customBubbleHtml } : {}),
+    ...(customHtml !== undefined ? { customHtml } : {}),
+    ...(customCss !== undefined ? { customCss } : {}),
   };
 
   return Object.keys(result).length > 0 ? result : undefined;

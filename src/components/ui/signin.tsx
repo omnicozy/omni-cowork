@@ -54,38 +54,6 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
     const [submitting, setSubmitting] = useState(false);
     const [formError, setFormError] = useState<string | null>(null);
 
-    const quickSignIn = async (userEmail: string) => {
-      setFormError(null);
-      setEmail(userEmail);
-      setPassword("RightAgent2026!");
-      try {
-        setSubmitting(true);
-        const formData = new FormData();
-        formData.set("email", userEmail.trim().toLowerCase());
-        formData.set("password", "RightAgent2026!");
-        formData.set("flow", "signIn");
-        await signIn("password", formData);
-        setOpen(false);
-        setPassword("");
-        toast.success("Signed in!");
-      } catch (err) {
-        try {
-          const formData = new FormData();
-          formData.set("email", userEmail.trim().toLowerCase());
-          formData.set("password", "RightAgent2026!");
-          formData.set("flow", "signUp");
-          await signIn("password", formData);
-          setOpen(false);
-          setPassword("");
-          toast.success("Signed in!");
-        } catch {
-          setFormError(err instanceof Error ? err.message : "Failed to sign in");
-        }
-      } finally {
-        setSubmitting(false);
-      }
-    };
-
     const handleClick = useCallback(
       async (event: React.MouseEvent<HTMLButtonElement>) => {
         onClick?.(event);
@@ -305,36 +273,6 @@ export const SignInButton = forwardRef<HTMLButtonElement, SignInButtonProps>(
                   </>
                 )}
               </div>
-
-              {import.meta.env.DEV && (
-                <div className="mt-4 border-t pt-3 space-y-2">
-                  <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground text-center">
-                    ⚡ One-Click Dev Sign-In
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={submitting}
-                      onClick={() => void quickSignIn("papanyajenta@gmail.com")}
-                      className="text-xs cursor-pointer"
-                    >
-                      Sign in as Nico
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={submitting}
-                      onClick={() => void quickSignIn("admin@polarisconsulting.co.id")}
-                      className="text-xs cursor-pointer"
-                    >
-                      Sign in as Admin
-                    </Button>
-                  </div>
-                </div>
-              )}
             </form>
           </DialogContent>
         </Dialog>

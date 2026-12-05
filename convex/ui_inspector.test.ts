@@ -22,7 +22,16 @@ async function setupRoom() {
   await outsider.mutation(api.users.updateCurrentUser, {});
 
   const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
-  await owner.mutation(api.billing.changePlan, { workspaceId, plan: "team", interval: "monthly" });
+  await t.run(async (ctx) => {
+    await ctx.db.insert("workspaceBilling", {
+      workspaceId,
+      plan: "team",
+      interval: "monthly",
+      cancelAtPeriodEnd: false,
+      source: "admin",
+      updatedAt: new Date().toISOString(),
+    });
+  });
   await t.run(async (ctx) => {
     await ctx.db.insert("workspaceMembers", {
       workspaceId,

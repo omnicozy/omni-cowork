@@ -26,20 +26,6 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
         typeof args.profile.email === "string"
           ? args.profile.email.trim().toLowerCase()
           : undefined;
-      if (email) {
-        // Automatically link existing imported users by email so they keep their workspaces
-        const recentUsers = await ctx.db.query("users").take(500);
-        const matched =
-          recentUsers.find((u) => u.email === email) ??
-          recentUsers.find(
-            (u) =>
-              typeof u.email === "string" &&
-              u.email.trim().toLowerCase() === email,
-          );
-        if (matched) {
-          return matched._id;
-        }
-      }
       return await ctx.db.insert("users", {
         email,
         name:

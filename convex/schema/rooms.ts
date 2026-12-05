@@ -218,6 +218,28 @@ export const roomTables = {
             messageTemplate: v.optional(v.string()),
           }),
         ),
+        rotatorDesignDraft: v.optional(
+          v.object({
+            useCustomCode: v.optional(v.boolean()),
+            customBubbleHtml: v.optional(v.string()),
+            customHtml: v.optional(v.string()),
+            customCss: v.optional(v.string()),
+            embedStyle: v.optional(
+              v.union(v.literal("floating_bubble"), v.literal("inline_card")),
+            ),
+            position: v.optional(
+              v.union(v.literal("bottom_right"), v.literal("bottom_left")),
+            ),
+            brandName: v.optional(v.string()),
+            greetingTitle: v.optional(v.string()),
+            greetingMessage: v.optional(v.string()),
+            ctaLabel: v.optional(v.string()),
+            accentColor: v.optional(v.string()),
+            surfaceTone: v.optional(
+              v.union(v.literal("light"), v.literal("dark"), v.literal("warm")),
+            ),
+          }),
+        ),
         status: v.union(v.literal("pending"), v.literal("applied")),
       }),
     ),

@@ -51,6 +51,20 @@ export type CrmFollowDirectiveItem = {
     targetTag?: string;
     messageTemplate?: string;
   };
+  rotatorDesignDraft?: {
+    useCustomCode?: boolean;
+    customBubbleHtml?: string;
+    customHtml?: string;
+    customCss?: string;
+    embedStyle?: "floating_bubble" | "inline_card";
+    position?: "bottom_right" | "bottom_left";
+    brandName?: string;
+    greetingTitle?: string;
+    greetingMessage?: string;
+    ctaLabel?: string;
+    accentColor?: string;
+    surfaceTone?: "light" | "dark" | "warm";
+  };
   status: "pending" | "applied";
 };
 

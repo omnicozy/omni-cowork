@@ -42,8 +42,8 @@ export const get = query({
 });
 
 /**
- * Stub checkout: switches the plan without taking payment. A payment provider replaces this call later.
- * Downgrades are refused while the workspace is above the new plan's limits.
+ * Switches a workspace back to the Free plan (downgrade).
+ * Paid plan upgrades must go through a verified SaaS payment order (`saas/orders.ts`).
  */
 export const changePlan = mutation({
   args: { workspaceId: v.id("workspaces"), plan: planIdValidator, interval: intervalValidator },
@@ -51,6 +51,12 @@ export const changePlan = mutation({
     await requireOwner(ctx, args.workspaceId);
     if (args.plan === "enterprise") {
       throw new ConvexError({ code: "BAD_REQUEST", message: "Enterprise plans are set up with our sales team" });
+    }
+    if (args.plan !== "free") {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Paid plan upgrades require a verified payment order in Billing & Plan.",
+      });
     }
     const [agents, members, docs] = await Promise.all([
       ctx.db.query("agents").withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId)).take(COUNT_CAP),

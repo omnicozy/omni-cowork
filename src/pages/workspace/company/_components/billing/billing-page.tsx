@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { CreditCard, Receipt } from "lucide-react";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
-import { Alert, AlertDescription } from "@/components/ui/alert.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card.tsx";
@@ -76,13 +75,6 @@ export default function BillingPage() {
             <h1 className="font-serif text-3xl font-semibold tracking-tight">Billing & Plan</h1>
             <p className="pt-1 text-sm text-muted-foreground">Your plan, how much of it you have used, and how you pay.</p>
           </div>
-
-          <Alert>
-            <CreditCard className="size-4" />
-            <AlertDescription>
-              Preview: payments are not connected yet. Plan changes apply instantly and nothing is charged.
-            </AlertDescription>
-          </Alert>
 
           <Card>
             <CardHeader className="flex-row items-start justify-between gap-4">

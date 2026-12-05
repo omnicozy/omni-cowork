@@ -68,7 +68,23 @@ export async function tryConsumeMessage(ctx: MutationCtx, workspaceId: Id<"works
     .withIndex("by_workspace_and_month", (q) => q.eq("workspaceId", workspaceId).eq("month", month))
     .unique();
   const used = counter?.messages ?? 0;
-  if (limit !== null && used >= limit) return false;
+  if (limit !== null && used >= limit) {
+    // Fall back to the workspace's Universal AI Credit Wallet when monthly quota is full.
+    const wallet = await ctx.db
+      .query("saasCreditWallets")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+      .unique();
+    if (!wallet || wallet.balance <= 0) {
+      return false;
+    }
+    const now = new Date().toISOString();
+    await ctx.db.patch("saasCreditWallets", wallet._id, {
+      balance: wallet.balance - 1,
+      lifetimeSpent: wallet.lifetimeSpent + 1,
+      updatedAt: now,
+    });
+    return true;
+  }
   if (counter) await ctx.db.patch("usageCounters", counter._id, { messages: used + 1 });
   else await ctx.db.insert("usageCounters", { workspaceId, month, messages: 1 });
   return true;

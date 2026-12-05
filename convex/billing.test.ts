@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { modules } from "./test.setup";
+import { tryConsumeMessage } from "./lib/billing";
 import { PLANS, priceFor, yearlySavingsPercent } from "./lib/plans";
 
 async function signedIn(t: ReturnType<typeof convexTest>, sub: string) {
@@ -33,7 +34,20 @@ describe("plan enforcement", () => {
     await expect(
       owner.mutation(api.agents.create, { workspaceId, name: "Extra", description: "" }),
     ).rejects.toThrow(/Free plan includes up to/);
-    await owner.mutation(api.billing.changePlan, { workspaceId, plan: "pro", interval: "monthly" });
+    // Self-serve free upgrades are blocked; paid upgrades require verified SaaS orders.
+    await expect(
+      owner.mutation(api.billing.changePlan, { workspaceId, plan: "pro", interval: "monthly" }),
+    ).rejects.toThrow(/verified payment order/);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("workspaceBilling", {
+        workspaceId,
+        plan: "pro",
+        interval: "monthly",
+        cancelAtPeriodEnd: false,
+        source: "admin",
+        updatedAt: new Date().toISOString(),
+      });
+    });
     await owner.mutation(api.agents.create, { workspaceId, name: "Extra", description: "" });
     const billing = await owner.query(api.billing.get, { workspaceId });
     expect(billing.plan).toBe("pro");
@@ -44,7 +58,16 @@ describe("plan enforcement", () => {
     const t = convexTest(schema, modules);
     const owner = await signedIn(t, "owner");
     const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
-    await owner.mutation(api.billing.changePlan, { workspaceId, plan: "pro", interval: "yearly" });
+    await t.run(async (ctx) => {
+      await ctx.db.insert("workspaceBilling", {
+        workspaceId,
+        plan: "pro",
+        interval: "yearly",
+        cancelAtPeriodEnd: false,
+        source: "admin",
+        updatedAt: new Date().toISOString(),
+      });
+    });
     for (let i = 0; i < 5; i++) {
       await owner.mutation(api.agents.create, { workspaceId, name: `A${i}`, description: "" });
     }
@@ -59,7 +82,42 @@ describe("plan enforcement", () => {
     const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
     const outsider = await signedIn(t, "outsider");
     await expect(
-      outsider.mutation(api.billing.changePlan, { workspaceId, plan: "team", interval: "monthly" }),
+      outsider.mutation(api.billing.changePlan, { workspaceId, plan: "free", interval: "monthly" }),
     ).rejects.toThrow(/access/);
+  });
+
+  it("falls back to saasCreditWallets when monthly message quota is exhausted", async () => {
+    const t = convexTest(schema, modules);
+    const owner = await signedIn(t, "owner-credits");
+    const workspaceId = await owner.mutation(api.workspaces.create, { name: "Credits Co" });
+    const freeMsgLimit = PLANS.free.limits.messagesPerMonth ?? 0;
+
+    await t.run(async (ctx) => {
+      const month = new Date().toISOString().slice(0, 7);
+      await ctx.db.insert("usageCounters", {
+        workspaceId,
+        month,
+        messages: freeMsgLimit,
+      });
+      // Without credits, consumption is blocked
+      expect(await tryConsumeMessage(ctx, workspaceId)).toBe(false);
+
+      // With SaaS credit wallet balance, consumption succeeds and deducts 1 credit
+      await ctx.db.insert("saasCreditWallets", {
+        workspaceId,
+        balance: 5,
+        monthlyAllowance: 100,
+        lifetimePurchased: 0,
+        lifetimeSpent: 0,
+        updatedAt: new Date().toISOString(),
+      });
+      expect(await tryConsumeMessage(ctx, workspaceId)).toBe(true);
+      const wallet = await ctx.db
+        .query("saasCreditWallets")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+        .unique();
+      expect(wallet?.balance).toBe(4);
+      expect(wallet?.lifetimeSpent).toBe(1);
+    });
   });
 });

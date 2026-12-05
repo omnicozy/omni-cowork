@@ -1055,6 +1055,68 @@ export const run = internalAction({
                       : {}),
                   }
                 : undefined;
+              const rotatorDesignRaw =
+                parsed.rotatorDesignDraft &&
+                typeof parsed.rotatorDesignDraft === "object"
+                  ? (parsed.rotatorDesignDraft as Record<string, unknown>)
+                  : null;
+              const rotatorDesignDraft = rotatorDesignRaw
+                ? {
+                    ...(typeof rotatorDesignRaw.useCustomCode === "boolean"
+                      ? { useCustomCode: rotatorDesignRaw.useCustomCode }
+                      : {}),
+                    ...(typeof rotatorDesignRaw.customBubbleHtml === "string"
+                      ? { customBubbleHtml: rotatorDesignRaw.customBubbleHtml.slice(0, 8000) }
+                      : {}),
+                    ...(typeof rotatorDesignRaw.customHtml === "string"
+                      ? { customHtml: rotatorDesignRaw.customHtml.slice(0, 12000) }
+                      : {}),
+                    ...(typeof rotatorDesignRaw.customCss === "string"
+                      ? { customCss: rotatorDesignRaw.customCss.slice(0, 8000) }
+                      : {}),
+                    ...(rotatorDesignRaw.embedStyle === "floating_bubble" ||
+                    rotatorDesignRaw.embedStyle === "inline_card"
+                      ? {
+                          embedStyle: rotatorDesignRaw.embedStyle as
+                            | "floating_bubble"
+                            | "inline_card",
+                        }
+                      : {}),
+                    ...(rotatorDesignRaw.position === "bottom_right" ||
+                    rotatorDesignRaw.position === "bottom_left"
+                      ? {
+                          position: rotatorDesignRaw.position as
+                            | "bottom_right"
+                            | "bottom_left",
+                        }
+                      : {}),
+                    ...(typeof rotatorDesignRaw.brandName === "string"
+                      ? { brandName: rotatorDesignRaw.brandName.slice(0, 80) }
+                      : {}),
+                    ...(typeof rotatorDesignRaw.greetingTitle === "string"
+                      ? { greetingTitle: rotatorDesignRaw.greetingTitle.slice(0, 100) }
+                      : {}),
+                    ...(typeof rotatorDesignRaw.greetingMessage === "string"
+                      ? { greetingMessage: rotatorDesignRaw.greetingMessage.slice(0, 300) }
+                      : {}),
+                    ...(typeof rotatorDesignRaw.ctaLabel === "string"
+                      ? { ctaLabel: rotatorDesignRaw.ctaLabel.slice(0, 40) }
+                      : {}),
+                    ...(typeof rotatorDesignRaw.accentColor === "string"
+                      ? { accentColor: rotatorDesignRaw.accentColor.slice(0, 16) }
+                      : {}),
+                    ...(rotatorDesignRaw.surfaceTone === "light" ||
+                    rotatorDesignRaw.surfaceTone === "dark" ||
+                    rotatorDesignRaw.surfaceTone === "warm"
+                      ? {
+                          surfaceTone: rotatorDesignRaw.surfaceTone as
+                            | "light"
+                            | "dark"
+                            | "warm",
+                        }
+                      : {}),
+                  }
+                : undefined;
               const res = await ctx.runMutation(internal.crm_copilot.setFollowDirectiveInternal, {
                 messageId: args.messageId,
                 workspaceId: boardContext.workspaceId,
@@ -1069,6 +1131,7 @@ export const run = internalAction({
                   : {}),
                 ...(typeof parsed.draftReply === "string" ? { draftReply: parsed.draftReply } : {}),
                 ...(broadcastDraft ? { broadcastDraft } : {}),
+                ...(rotatorDesignDraft ? { rotatorDesignDraft } : {}),
                 ...(typeof parsed.stepSummary === "string"
                   ? { stepSummary: parsed.stepSummary }
                   : {}),

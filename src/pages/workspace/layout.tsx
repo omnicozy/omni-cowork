@@ -1,12 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Navigate, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Authenticated, AuthLoading, Unauthenticated, useMutation, useQuery } from "convex/react";
-import { useAuthActions } from "@convex-dev/auth/react";
-import { toast } from "sonner";
 import { api } from "@/convex/_generated/api.js";
 import type { Id } from "@/convex/_generated/dataModel.d.ts";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar.tsx";
-import { Button } from "@/components/ui/button.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { SignInButton } from "@/components/ui/signin.tsx";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet.tsx";
@@ -159,74 +156,6 @@ function WorkspaceShell() {
   );
 }
 
-function DevQuickSignIn() {
-  const { signIn } = useAuthActions();
-  const [loadingEmail, setLoadingEmail] = useState<string | null>(null);
-
-  const handleQuick = async (email: string) => {
-    setLoadingEmail(email);
-    try {
-      const formData = new FormData();
-      formData.set("email", email);
-      formData.set("password", "RightAgent2026!");
-      formData.set("flow", "signIn");
-      await signIn("password", formData);
-    } catch (err) {
-      try {
-        const formData = new FormData();
-        formData.set("email", email);
-        formData.set("password", "RightAgent2026!");
-        formData.set("flow", "signUp");
-        await signIn("password", formData);
-      } catch (signUpErr) {
-        const msg =
-          signUpErr instanceof Error
-            ? signUpErr.message
-            : err instanceof Error
-              ? err.message
-              : "Could not sign in";
-        toast.error(msg);
-      }
-    } finally {
-      setLoadingEmail(null);
-    }
-  };
-
-  if (!import.meta.env.DEV) return null;
-
-  return (
-    <div className="flex flex-col items-center gap-2 pt-2">
-      <div className="flex items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={loadingEmail !== null}
-          onClick={() => void handleQuick("admin@polarisconsulting.co.id")}
-          className="text-xs cursor-pointer border-primary/50 text-primary hover:bg-primary/10"
-        >
-          {loadingEmail === "admin@polarisconsulting.co.id"
-            ? "Signing in..."
-            : "⚡ Instant Sign In (Admin / Polaris)"}
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={loadingEmail !== null}
-          onClick={() => void handleQuick("papanyajenta@gmail.com")}
-          className="text-xs cursor-pointer border-primary/50 text-primary hover:bg-primary/10"
-        >
-          {loadingEmail === "papanyajenta@gmail.com"
-            ? "Signing in..."
-            : "⚡ Instant Sign In (Om Nico)"}
-        </Button>
-      </div>
-      <p className="text-[11px] text-muted-foreground">
-        Password in dev is <code className="rounded bg-muted px-1 py-0.5 font-mono">RightAgent2026!</code>
-      </p>
-    </div>
-  );
-}
-
 export default function WorkspaceLayout() {
   return (
     <>
@@ -247,7 +176,6 @@ export default function WorkspaceLayout() {
           </p>
           <div className="flex flex-col items-center gap-3">
             <SignInButton />
-            <DevQuickSignIn />
           </div>
         </div>
       </Unauthenticated>

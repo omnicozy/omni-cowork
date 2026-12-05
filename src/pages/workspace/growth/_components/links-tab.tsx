@@ -97,6 +97,26 @@ type EditableWidgetDesign = {
   surfaceTone: RotatorSurfaceTone;
   showOnlineDot: boolean;
   showOperatorAvatars: boolean;
+  useCustomCode: boolean;
+  customBubbleHtml: string;
+  customHtml: string;
+  customCss: string;
+};
+
+export type RotatorDesignCopilotDraft = {
+  id: string;
+  useCustomCode?: boolean;
+  customBubbleHtml?: string;
+  customHtml?: string;
+  customCss?: string;
+  embedStyle?: RotatorEmbedStyle;
+  position?: RotatorPosition;
+  brandName?: string;
+  greetingTitle?: string;
+  greetingMessage?: string;
+  ctaLabel?: string;
+  accentColor?: string;
+  surfaceTone?: RotatorSurfaceTone;
 };
 
 type RotatorFormState = {
@@ -164,6 +184,10 @@ function createDefaultWidgetDesign(): EditableWidgetDesign {
     surfaceTone: DEFAULT_ROTATOR_WIDGET_DESIGN.surfaceTone,
     showOnlineDot: DEFAULT_ROTATOR_WIDGET_DESIGN.showOnlineDot,
     showOperatorAvatars: DEFAULT_ROTATOR_WIDGET_DESIGN.showOperatorAvatars,
+    useCustomCode: false,
+    customBubbleHtml: "",
+    customHtml: "",
+    customCss: "",
   };
 }
 
@@ -223,6 +247,10 @@ function extractWidgetDesign(link: {
     surfaceTone?: RotatorSurfaceTone;
     showOnlineDot?: boolean;
     showOperatorAvatars?: boolean;
+    useCustomCode?: boolean;
+    customBubbleHtml?: string;
+    customHtml?: string;
+    customCss?: string;
   };
 }): EditableWidgetDesign {
   const wd = link.widgetDesign;
@@ -250,17 +278,23 @@ function extractWidgetDesign(link: {
     showOperatorAvatars:
       wd?.showOperatorAvatars ??
       DEFAULT_ROTATOR_WIDGET_DESIGN.showOperatorAvatars,
+    useCustomCode: Boolean(wd?.useCustomCode),
+    customBubbleHtml: wd?.customBubbleHtml ?? "",
+    customHtml: wd?.customHtml ?? "",
+    customCss: wd?.customCss ?? "",
   };
 }
 
 export default function LinksTab({
   workspaceId,
   highlightLabel,
+  copilotDesignDraft,
   onStudioContextChange,
   onFocusCopilot,
 }: {
   workspaceId: Id<"workspaces">;
   highlightLabel?: string | null;
+  copilotDesignDraft?: RotatorDesignCopilotDraft | null;
   onStudioContextChange?: (summary: string | undefined) => void;
   onFocusCopilot?: () => void;
 }) {
@@ -351,10 +385,64 @@ export default function LinksTab({
   const [uploadingOpIndex, setUploadingOpIndex] = useState<number | null>(null);
   const [embedLink, setEmbedLink] = useState<RotatorLinkItem | null>(null);
   const [embedTab, setEmbedTab] = useState<"floating" | "inline">("floating");
+  const [showCustomCodeDrawer, setShowCustomCodeDrawer] = useState(false);
 
   const templateRef = useRef<HTMLTextAreaElement | null>(null);
   const brandAvatarInputRef = useRef<HTMLInputElement | null>(null);
   const lastSyncedWidgetJsonRef = useRef<string>("");
+  const lastAppliedDesignDraftIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!copilotDesignDraft || lastAppliedDesignDraftIdRef.current === copilotDesignDraft.id) {
+      return;
+    }
+    lastAppliedDesignDraftIdRef.current = copilotDesignDraft.id;
+    setStudioOpen(true);
+    setEditorTab("widget");
+    setWidgetDesignDirty(true);
+    setFormState((prev) => ({
+      ...prev,
+      widgetDesign: {
+        ...prev.widgetDesign,
+        ...(copilotDesignDraft.useCustomCode !== undefined
+          ? { useCustomCode: copilotDesignDraft.useCustomCode }
+          : {}),
+        ...(copilotDesignDraft.customBubbleHtml !== undefined
+          ? { customBubbleHtml: copilotDesignDraft.customBubbleHtml }
+          : {}),
+        ...(copilotDesignDraft.customHtml !== undefined
+          ? { customHtml: copilotDesignDraft.customHtml }
+          : {}),
+        ...(copilotDesignDraft.customCss !== undefined
+          ? { customCss: copilotDesignDraft.customCss }
+          : {}),
+        ...(copilotDesignDraft.embedStyle !== undefined
+          ? { embedStyle: copilotDesignDraft.embedStyle }
+          : {}),
+        ...(copilotDesignDraft.position !== undefined
+          ? { position: copilotDesignDraft.position }
+          : {}),
+        ...(copilotDesignDraft.brandName !== undefined
+          ? { brandName: copilotDesignDraft.brandName }
+          : {}),
+        ...(copilotDesignDraft.greetingTitle !== undefined
+          ? { greetingTitle: copilotDesignDraft.greetingTitle }
+          : {}),
+        ...(copilotDesignDraft.greetingMessage !== undefined
+          ? { greetingMessage: copilotDesignDraft.greetingMessage }
+          : {}),
+        ...(copilotDesignDraft.ctaLabel !== undefined
+          ? { ctaLabel: copilotDesignDraft.ctaLabel }
+          : {}),
+        ...(copilotDesignDraft.accentColor !== undefined
+          ? { accentColor: copilotDesignDraft.accentColor }
+          : {}),
+        ...(copilotDesignDraft.surfaceTone !== undefined
+          ? { surfaceTone: copilotDesignDraft.surfaceTone }
+          : {}),
+      },
+    }));
+  }, [copilotDesignDraft]);
 
   const openCreateStudio = () => {
     setEditingLink(null);
@@ -601,6 +689,10 @@ export default function LinksTab({
       surfaceTone: formState.widgetDesign.surfaceTone,
       showOnlineDot: formState.widgetDesign.showOnlineDot,
       showOperatorAvatars: formState.widgetDesign.showOperatorAvatars,
+      useCustomCode: formState.widgetDesign.useCustomCode,
+      customBubbleHtml: formState.widgetDesign.customBubbleHtml,
+      customHtml: formState.widgetDesign.customHtml,
+      customCss: formState.widgetDesign.customCss,
     }),
     [formState.widgetDesign],
   );
@@ -662,6 +754,12 @@ export default function LinksTab({
           surfaceTone: wd.surfaceTone,
           showOnlineDot: wd.showOnlineDot,
           showOperatorAvatars: wd.showOperatorAvatars,
+          useCustomCode: wd.useCustomCode,
+          ...(wd.customBubbleHtml.trim()
+            ? { customBubbleHtml: wd.customBubbleHtml.trim() }
+            : {}),
+          ...(wd.customHtml.trim() ? { customHtml: wd.customHtml.trim() } : {}),
+          ...(wd.customCss.trim() ? { customCss: wd.customCss.trim() } : {}),
         },
       });
       toast.success(editingLink ? "Rotator link updated" : "Rotator link created");
@@ -708,8 +806,8 @@ export default function LinksTab({
       [
         `Active Screen: CRM Rotator & Widget Talk-to-Design Studio (${rotatorIdLine}).`,
         `Name: "${formState.name || "(untitled)"}" | Slug: "/wa/${formState.slug || "..."}"`,
-        `Widget Design: embedStyle="${wd.embedStyle}", avatarType="${wd.avatarType}", avatarPreset="${wd.avatarPreset}", brandName="${wd.brandName}", greetingTitle="${wd.greetingTitle}", accentColor="${wd.accentColor}", surfaceTone="${wd.surfaceTone}".`,
-        `Hint: Co-Pilot can update this rotator and its widgetDesign using crm_propose_action(actionType="upsert_rotator_link"${editingLink?._id ? `, rotatorId="${editingLink._id}"` : ""}).`,
+        `Widget Design: embedStyle="${wd.embedStyle}", useCustomCode=${wd.useCustomCode}, avatarType="${wd.avatarType}", avatarPreset="${wd.avatarPreset}", brandName="${wd.brandName}", greetingTitle="${wd.greetingTitle}", accentColor="${wd.accentColor}", surfaceTone="${wd.surfaceTone}".`,
+        `Talk-to-Design Capability: You can write custom HTML/SVG + CSS (including @keyframes animations!) directly into the widget! Use follow_me_crm_navigate(tab="links", rotatorDesignDraft={ useCustomCode: true, customBubbleHtml, customHtml, customCss }) for instant live preview, and crm_propose_action(actionType="upsert_rotator_link"${editingLink?._id ? `, rotatorId="${editingLink._id}"` : ""}, widgetDesign={ useCustomCode: true, customBubbleHtml, customHtml, customCss }) so the user can approve & save. Never use <script> tags; use data-wa-action="open", "close", or "chat" on interactive elements.`,
       ].join("\n"),
     );
   }, [
@@ -1624,24 +1722,47 @@ export default function LinksTab({
                       <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                         Live Widget Preview
                       </p>
-                      <p className="text-[11px] text-muted-foreground">
-                        {formState.widgetDesign.embedStyle === "inline_card"
-                          ? "Inline Card"
-                          : "Floating Bubble"}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-[11px] text-muted-foreground">
+                          {formState.widgetDesign.embedStyle === "inline_card"
+                            ? "Inline Card"
+                            : "Floating Bubble"}
+                        </p>
+                        {formState.widgetDesign.useCustomCode && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Custom AI HTML/CSS
+                          </Badge>
+                        )}
+                      </div>
                     </div>
-                    {formState.widgetDesign.embedStyle ===
-                      "floating_bubble" && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-7 cursor-pointer text-xs"
-                        onClick={() => setPreviewBubbleOpen((prev) => !prev)}
-                      >
-                        {previewBubbleOpen ? "Show Bubble" : "Show Card"}
-                      </Button>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                      {formState.widgetDesign.useCustomCode && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 cursor-pointer px-2 text-xs text-muted-foreground hover:text-foreground"
+                          onClick={() => {
+                            handleWidgetDesignChange({ useCustomCode: false });
+                            toast.info("Reset to standard widget controls");
+                          }}
+                        >
+                          Reset to Standard
+                        </Button>
+                      )}
+                      {formState.widgetDesign.embedStyle ===
+                        "floating_bubble" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 cursor-pointer text-xs"
+                          onClick={() => setPreviewBubbleOpen((prev) => !prev)}
+                        >
+                          {previewBubbleOpen ? "Show Bubble" : "Show Card"}
+                        </Button>
+                      )}
+                    </div>
                   </div>
 
                   <div
@@ -1680,10 +1801,87 @@ export default function LinksTab({
                   </div>
                 </div>
 
-                <p className="mt-3 text-[11px] text-muted-foreground">
-                  Operator phone numbers are never exposed in the public widget.
-                  Visitors always connect to your Company WhatsApp Inbox.
-                </p>
+                <div className="mt-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] text-muted-foreground">
+                      Operator phone numbers are never exposed in the public widget.
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 cursor-pointer px-2 text-[11px]"
+                      onClick={() => setShowCustomCodeDrawer((prev) => !prev)}
+                    >
+                      {showCustomCodeDrawer ? "Hide HTML/CSS" : "Custom HTML/CSS"}
+                    </Button>
+                  </div>
+
+                  {showCustomCodeDrawer && (
+                    <div className="space-y-2 rounded-lg border bg-background p-3 text-xs">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs font-medium">
+                          Custom Bubble HTML (SVG / Animation)
+                        </Label>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={formState.widgetDesign.useCustomCode ? "default" : "outline"}
+                          className="h-6 cursor-pointer px-2 text-[10px]"
+                          onClick={() =>
+                            handleWidgetDesignChange({
+                              useCustomCode: !formState.widgetDesign.useCustomCode,
+                            })
+                          }
+                        >
+                          {formState.widgetDesign.useCustomCode ? "Custom Active" : "Enable Custom"}
+                        </Button>
+                      </div>
+                      <Textarea
+                        rows={3}
+                        value={formState.widgetDesign.customBubbleHtml}
+                        onChange={(e) =>
+                          handleWidgetDesignChange({
+                            useCustomCode: true,
+                            customBubbleHtml: e.target.value,
+                          })
+                        }
+                        placeholder='<button data-wa-action="open" class="wa-bot">...</button>'
+                        className="font-mono text-[11px]"
+                      />
+                      <Label className="text-xs font-medium">
+                        Custom Card HTML
+                      </Label>
+                      <Textarea
+                        rows={3}
+                        value={formState.widgetDesign.customHtml}
+                        onChange={(e) =>
+                          handleWidgetDesignChange({
+                            useCustomCode: true,
+                            customHtml: e.target.value,
+                          })
+                        }
+                        placeholder='<div class="wa-card">...<button data-wa-action="chat">Chat Now</button></div>'
+                        className="font-mono text-[11px]"
+                      />
+                      <Label className="text-xs font-medium">
+                        Custom CSS (@keyframes, colors, layout)
+                      </Label>
+                      <Textarea
+                        rows={3}
+                        value={formState.widgetDesign.customCss}
+                        onChange={(e) =>
+                          handleWidgetDesignChange({
+                            useCustomCode: true,
+                            customCss: e.target.value,
+                          })
+                        }
+                        placeholder="@keyframes bounce { ... }"
+                        className="font-mono text-[11px]"
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
         </form>

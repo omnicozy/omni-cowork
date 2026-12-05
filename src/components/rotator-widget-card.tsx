@@ -10,6 +10,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Spinner } from "@/components/ui/spinner.tsx";
+import {
+  sanitizeWidgetCss,
+  sanitizeWidgetHtml,
+} from "@/lib/sanitize-widget-html.ts";
 import { cn } from "@/lib/utils.ts";
 
 export type RotatorEmbedStyle = "floating_bubble" | "inline_card";
@@ -38,6 +42,10 @@ export type RotatorWidgetDesign = {
   showOnlineDot?: boolean;
   showOperatorAvatars?: boolean;
   designNotes?: string;
+  useCustomCode?: boolean;
+  customBubbleHtml?: string;
+  customHtml?: string;
+  customCss?: string;
 };
 
 export type RotatorWidgetOperator = {
@@ -274,6 +282,72 @@ export function RotatorWidgetCard({
     }
     onCtaClick?.();
   };
+
+  const hasCustomDesign =
+    Boolean(design?.useCustomCode) &&
+    Boolean(design?.customBubbleHtml?.trim() || design?.customHtml?.trim());
+
+  if (hasCustomDesign) {
+    const safeCss = sanitizeWidgetCss(design?.customCss);
+    const isBubble = mode === "floating" && !open;
+    const rawHtml = isBubble
+      ? design?.customBubbleHtml || design?.customHtml || ""
+      : design?.customHtml || design?.customBubbleHtml || "";
+    const safeHtml = sanitizeWidgetHtml(rawHtml);
+
+    const handleCustomClick = (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      const actionEl = target?.closest<HTMLElement>("[data-wa-action]");
+      const action = actionEl?.getAttribute("data-wa-action")?.toLowerCase();
+      if (action === "close") {
+        e.preventDefault();
+        onOpenChange?.(false);
+        return;
+      }
+      if (action === "open" || action === "toggle") {
+        e.preventDefault();
+        onOpenChange?.(!open);
+        return;
+      }
+      if (action === "chat") {
+        e.preventDefault();
+        handleCtaPress();
+        return;
+      }
+      if (isBubble) {
+        onOpenChange?.(true);
+        return;
+      }
+      if (target?.closest("button, a")) {
+        e.preventDefault();
+        handleCtaPress();
+      }
+    };
+
+    return (
+      <div
+        className={cn(
+          "relative",
+          !isBubble && "w-full max-w-[360px]",
+          className,
+        )}
+        onClick={handleCustomClick}
+      >
+        {safeCss && <style>{safeCss}</style>}
+        <div dangerouslySetInnerHTML={{ __html: safeHtml }} />
+        {!isBubble && errorMsg && (
+          <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {errorMsg}
+          </div>
+        )}
+        {!isBubble && previewNotice && (
+          <p className="mt-2 text-center text-[11px] text-emerald-500">
+            {previewNotice}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   if (mode === "floating" && !open) {
     return (

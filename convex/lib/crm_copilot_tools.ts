@@ -138,6 +138,25 @@ export const CRM_COPILOT_TOOL_DEFINITIONS: ToolDefinition[] = [
               },
             },
           },
+          rotatorDesignDraft: {
+            type: "object",
+            description:
+              "Optional live Talk-to-Design preview update when switching to links tab. Supports custom HTML+CSS (no <script> tags; use data-wa-action='open'|'close'|'chat' on clickable elements).",
+            properties: {
+              useCustomCode: { type: "boolean" },
+              customBubbleHtml: { type: "string" },
+              customHtml: { type: "string" },
+              customCss: { type: "string" },
+              embedStyle: { type: "string", enum: ["floating_bubble", "inline_card"] },
+              position: { type: "string", enum: ["bottom_right", "bottom_left"] },
+              brandName: { type: "string" },
+              greetingTitle: { type: "string" },
+              greetingMessage: { type: "string" },
+              ctaLabel: { type: "string" },
+              accentColor: { type: "string" },
+              surfaceTone: { type: "string", enum: ["light", "dark", "warm"] },
+            },
+          },
           stepSummary: {
             type: "string",
             description: "Short 4-10 word action feed description (e.g. 'Opened Budi in Inbox with reply draft').",
@@ -253,6 +272,19 @@ export const CRM_COPILOT_TOOL_DEFINITIONS: ToolDefinition[] = [
               showOnlineDot: { type: "boolean" },
               showOperatorAvatars: { type: "boolean" },
               designNotes: { type: "string" },
+              useCustomCode: { type: "boolean" },
+              customBubbleHtml: {
+                type: "string",
+                description: "Custom HTML/SVG for the collapsed floating bubble (no <script>; use data-wa-action='open').",
+              },
+              customHtml: {
+                type: "string",
+                description: "Custom HTML/SVG for the expanded widget card (no <script>; use data-wa-action='close' and data-wa-action='chat').",
+              },
+              customCss: {
+                type: "string",
+                description: "Custom CSS including @keyframes animations for the widget.",
+              },
             },
           },
           operators: {

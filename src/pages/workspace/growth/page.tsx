@@ -36,7 +36,9 @@ import type { CrmFollowDirectiveItem } from "../rooms/_components/crm-copilot-ca
 import InboxTab, { type InboxCopilotCommand } from "./_components/inbox-tab.tsx";
 import PipelineTab from "./_components/pipeline-tab.tsx";
 import ContactsTab from "./_components/contacts-tab.tsx";
-import LinksTab from "./_components/links-tab.tsx";
+import LinksTab, {
+  type RotatorDesignCopilotDraft,
+} from "./_components/links-tab.tsx";
 import FormsTab from "./_components/forms-tab.tsx";
 import BroadcastsTab, {
   type BroadcastCopilotDraft,
@@ -136,6 +138,8 @@ export default function GrowthCrmPage() {
   } | null>(null);
   const [broadcastDraft, setBroadcastDraft] =
     useState<BroadcastCopilotDraft | null>(null);
+  const [rotatorDesignDraft, setRotatorDesignDraft] =
+    useState<RotatorDesignCopilotDraft | null>(null);
 
   const [automationView, setAutomationView] = useState<"overview" | "editor">(
     "overview",
@@ -289,6 +293,12 @@ export default function GrowthCrmPage() {
           id: directive.id,
           ...directive.broadcastDraft,
         });
+      } else if (directive.tab === "links" && directive.rotatorDesignDraft) {
+        setRotatorDesignDraft({
+          id: directive.id,
+          ...directive.rotatorDesignDraft,
+        });
+        toast.success("AI updated the live widget preview — click Save when happy!");
       }
     },
     [setSearchParams],
@@ -620,6 +630,7 @@ export default function GrowthCrmPage() {
             <LinksTab
               workspaceId={wsId}
               highlightLabel={highlightLabel}
+              copilotDesignDraft={rotatorDesignDraft}
               onStudioContextChange={setLinkStudioContext}
               onFocusCopilot={() => {
                 if (isMobileOrTablet) {

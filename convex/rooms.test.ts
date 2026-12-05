@@ -37,7 +37,16 @@ async function setup(agentNames: string[]) {
   await outsider.mutation(api.users.updateCurrentUser, {});
   const workspaceId = await owner.mutation(api.workspaces.create, { name: "Acme" });
   // Room tests use many agents and replies, so they run on a plan without those caps.
-  await owner.mutation(api.billing.changePlan, { workspaceId, plan: "team", interval: "monthly" });
+  await t.run(async (ctx) => {
+    await ctx.db.insert("workspaceBilling", {
+      workspaceId,
+      plan: "team",
+      interval: "monthly",
+      cancelAtPeriodEnd: false,
+      source: "admin",
+      updatedAt: new Date().toISOString(),
+    });
+  });
   const agentIds: Id<"agents">[] = [];
   for (const name of agentNames) {
     agentIds.push(await owner.mutation(api.agents.create, { workspaceId, name, description: "" }));
