@@ -1,0 +1,17 @@
+services:
+  convex-backend:
+    image: ghcr.io/get-convex/convex-backend:latest
+    container_name: omni-convex-backend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3210:3210"
+      - "127.0.0.1:3211:3211"
+    volumes:
+      - /opt/omni-convex-data:/convex/data
+    environment:
+      - INSTANCE_NAME=omni-cowork
+      - INSTANCE_SECRET=${CONVEX_INSTANCE_SECRET}
+      - CONVEX_CLOUD_ORIGIN=https://omni-api.growthteam.id
+      - CONVEX_SITE_ORIGIN=https://omni-site.growthteam.id
+      - DO_NOT_REQUIRE_SSL=true
+      - RUST_LOG=info

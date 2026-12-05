@@ -1,0 +1,14 @@
+[Unit]
+Description=OMNI-COWORK WhatsApp Gateway
+After=network.target docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/omni-cowork
+EnvironmentFile=/opt/omni-cowork/.env.wa
+ExecStart=/usr/bin/node /opt/omni-cowork/whatsapp-gateway/index.mjs
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
