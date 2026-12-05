@@ -1,4 +1,6 @@
 import { ConvexError } from "convex/values";
+import { internal } from "../_generated/api";
+import type { ActionCtx } from "../_generated/server";
 import type { AgentConfig } from "../schema/agents";
 
 export const GATEWAY_URL = "https://api.openai.com/v1/responses";
@@ -92,15 +94,28 @@ type ResponsesApiOutput = {
   }[];
 };
 
-export function requireApiKey(): string {
-  const apiKey = process.env.OPENAI_API_KEY;
+export function requireApiKey(overrideKey?: string | null): string {
+  const apiKey = overrideKey?.trim() || process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     throw new ConvexError({
       code: "EXTERNAL_SERVICE_ERROR",
-      message: "AI is not configured for this app (missing OPENAI_API_KEY)",
+      message:
+        "AI is not configured for this app (missing OPENAI_API_KEY — set it in /admin -> Platform Config or server env)",
     });
   }
   return apiKey;
+}
+
+/** Resolves OPENAI_API_KEY from server env first, then falls back to /admin Platform Vault. */
+export async function resolveOpenAiKey(ctx: {
+  runQuery: ActionCtx["runQuery"];
+}): Promise<string | undefined> {
+  const envKey = process.env.OPENAI_API_KEY?.trim();
+  if (envKey) return envKey;
+  const vaultKey = await ctx.runQuery(internal.saas.secrets.getResolvedSecret, {
+    key: "OPENAI_API_KEY",
+  });
+  return vaultKey?.trim() || undefined;
 }
 
 function buildResponsesInput(messages: ChatMessage[]): {
@@ -184,12 +199,14 @@ export async function createResponse({
   input,
   maxOutputTokens = 2000,
   jsonSchema,
+  apiKey,
 }: {
   modelSpec: string;
   instructions: string;
   input: string | ChatMessage[];
   maxOutputTokens?: number;
   jsonSchema?: { name: string; schema: Record<string, unknown> };
+  apiKey?: string;
 }): Promise<string> {
   const { model, reasoningEffort } = resolveModelConfig(modelSpec);
   const formattedInput = Array.isArray(input) ? buildResponsesInput(input).input : input;
@@ -197,7 +214,7 @@ export async function createResponse({
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${requireApiKey()}`,
+      Authorization: `Bearer ${requireApiKey(apiKey)}`,
     },
     body: JSON.stringify({
       model,
@@ -251,6 +268,7 @@ export async function* streamChat(
   modelSpec: string,
   messages: ChatMessage[],
   tools?: GatewayTool[],
+  apiKey?: string,
 ): AsyncGenerator<StreamChunk> {
   const { model, reasoningEffort } = resolveModelConfig(modelSpec);
   const { instructions, input } = buildResponsesInput(messages);
@@ -272,7 +290,7 @@ export async function* streamChat(
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${requireApiKey()}`,
+      Authorization: `Bearer ${requireApiKey(apiKey)}`,
     },
     body: JSON.stringify({
       model,

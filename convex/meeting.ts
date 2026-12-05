@@ -11,6 +11,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { requireEditorRole, requireMember } from "./lib/auth";
 import {
   MODEL_IDS,
+  resolveOpenAiKey,
   streamChat,
   type ChatMessage,
   type GatewayTool,
@@ -949,10 +950,11 @@ export const runAgentTurn = internalAction({
     let linkedBlockId: Id<"meetingBlocks"> | undefined;
 
     try {
+      const apiKey = await resolveOpenAiKey(ctx);
       let acc = "";
       const toolCalls: ToolCall[] = [];
 
-      for await (const chunk of streamChat(modelSpec, chatHistory, tools)) {
+      for await (const chunk of streamChat(modelSpec, chatHistory, tools, apiKey)) {
         const delta = chunk.choices?.[0]?.delta;
         if (delta?.content) {
           acc += delta.content;
@@ -1069,7 +1071,7 @@ export const runAgentTurn = internalAction({
             { role: "assistant", content: acc, tool_calls: toolCalls },
             ...toolResults,
           ];
-          for await (const chunk of streamChat(modelSpec, followUp)) {
+          for await (const chunk of streamChat(modelSpec, followUp, undefined, apiKey)) {
             const delta = chunk.choices?.[0]?.delta?.content;
             if (delta) {
               acc += delta;
@@ -1186,8 +1188,9 @@ export const refreshMeetingNotes = internalAction({
     ];
 
     try {
+      const apiKey = await resolveOpenAiKey(ctx);
       let notes = "";
-      for await (const chunk of streamChat(MODEL_IDS.lite, messages)) {
+      for await (const chunk of streamChat(MODEL_IDS.lite, messages, undefined, apiKey)) {
         const delta = chunk.choices?.[0]?.delta?.content;
         if (delta) notes += delta;
       }

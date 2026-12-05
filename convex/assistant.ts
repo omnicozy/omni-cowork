@@ -16,7 +16,7 @@ import {
 } from "./lib/assistant_prompt";
 import { resolveTraits } from "./lib/personality";
 import { consumeMessage } from "./lib/billing";
-import { MODEL_IDS, type ChatMessage } from "./lib/gateway";
+import { MODEL_IDS, resolveOpenAiKey, type ChatMessage } from "./lib/gateway";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { cleanText } from "./lib/validation";
 import { runWebTool, WEB_TOOL_DEFINITIONS, WEB_TOOL_NAMES } from "./lib/web_tools";
@@ -640,10 +640,12 @@ export const run = internalAction({
     ];
 
     try {
+      const apiKey = await resolveOpenAiKey(ctx);
       const completed = await streamReply({
         state,
         model: MODEL_IDS.lite,
         messages: [{ role: "system", content: runContext.systemPrompt }, ...runContext.context],
+        apiKey,
         knowledge: {
           definitions: toolDefinitions,
           run: async (name, rawArgs) => {

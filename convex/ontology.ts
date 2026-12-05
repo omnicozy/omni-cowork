@@ -8,7 +8,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { requireEditorRole, requireMember } from "./lib/auth";
-import { createResponse, MODEL_IDS } from "./lib/gateway";
+import { createResponse, MODEL_IDS, resolveOpenAiKey } from "./lib/gateway";
 import { memoryKind } from "./schema/knowledge";
 
 export type GraphNodeType =
@@ -396,8 +396,10 @@ export const extractAndLearnFromChat = internalAction({
   },
   handler: async (ctx, args): Promise<null> => {
     try {
+      const apiKey = await resolveOpenAiKey(ctx);
       const raw = await createResponse({
         modelSpec: MODEL_IDS.lite,
+        apiKey,
         instructions: [
           "Extract ONLY concrete, durable bonding preferences or facts from this single exchange.",
           "Return empty strings when nothing worth remembering was shared (e.g. generic greetings).",

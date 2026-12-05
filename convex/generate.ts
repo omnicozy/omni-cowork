@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireAgentAccess } from "./lib/auth";
-import { createResponse, MODEL_IDS } from "./lib/gateway";
+import { createResponse, MODEL_IDS, resolveOpenAiKey } from "./lib/gateway";
 
 const MODEL = MODEL_IDS.lite;
 
@@ -26,8 +26,10 @@ export const starterPrompts = action({
       await ctx.runQuery(internal.generate.getForGeneration, args);
     let content: string;
     try {
+      const apiKey = await resolveOpenAiKey(ctx);
       content = await createResponse({
         modelSpec: MODEL,
+        apiKey,
         instructions:
           "Write 4 short starter prompts (under 80 characters each) a user might send to this AI agent. Make them specific and actionable.",
         input: `Agent: ${agent.name}\nDescription: ${agent.description || "(none)"}\nInstructions: ${agent.instructions || "(none)"}`,

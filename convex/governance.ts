@@ -10,7 +10,7 @@ import { requireEditorRole, requireMember } from "./lib/auth";
 import { loadCompanyContextForRun } from "./lib/company_context";
 import { loadCompanyRules } from "./lib/company_rules";
 import { evaluateCompetencyAnswer } from "./lib/competency";
-import { MODEL_IDS } from "./lib/gateway";
+import { MODEL_IDS, resolveOpenAiKey } from "./lib/gateway";
 import { hasWeb } from "./lib/integrations";
 import { knowledgeTools } from "./lib/knowledge_runner";
 import { loadKnowledgeForRun } from "./lib/knowledge_store";
@@ -273,6 +273,7 @@ export const runCheck = action({
 
     const state = newStreamState();
     try {
+      const apiKey = await resolveOpenAiKey(ctx);
       await streamReply({
         state,
         model: data.trace.model,
@@ -280,6 +281,7 @@ export const runCheck = action({
           { role: "system", content: data.trace.systemPrompt },
           { role: "user", content: data.question },
         ],
+        apiKey,
         onFlush: async () => true,
         skills: data.trace.skills,
         webEnabled: data.trace.webEnabled,

@@ -19,7 +19,7 @@ import { consumeMessage } from "./lib/billing";
 import { isChiefOfStaff } from "./lib/chief_of_staff";
 import { loadCompanyContextForRun } from "./lib/company_context";
 import { loadCompanyRules } from "./lib/company_rules";
-import { MODEL_IDS, type ChatMessage } from "./lib/gateway";
+import { MODEL_IDS, resolveOpenAiKey, type ChatMessage } from "./lib/gateway";
 import { hasWeb } from "./lib/integrations";
 import { knowledgeTools } from "./lib/knowledge_runner";
 import { loadKnowledgeForRun } from "./lib/knowledge_store";
@@ -1144,6 +1144,7 @@ export const handleInboundMessage = internalAction({
 
     const state = newStreamState();
     try {
+      const apiKey = await resolveOpenAiKey(ctx);
       await streamReply({
         state,
         model: prepared.trace.model,
@@ -1151,6 +1152,7 @@ export const handleInboundMessage = internalAction({
           { role: "system", content: prepared.trace.systemPrompt },
           ...prepared.messages,
         ],
+        apiKey,
         skills: prepared.trace.skills,
         webEnabled: prepared.trace.webEnabled,
         knowledge: knowledgeTools(ctx, prepared.trace),

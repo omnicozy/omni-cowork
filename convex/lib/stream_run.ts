@@ -49,6 +49,7 @@ export async function streamReply({
   webEnabled = false,
   knowledge,
   integrations,
+  apiKey,
 }: {
   state: StreamState;
   model: string;
@@ -61,6 +62,7 @@ export async function streamReply({
   knowledge?: { definitions: ToolDefinition[]; run: (name: string, rawArguments: string) => Promise<string> };
   /** Workspace integration tools (Google, Growth CRM, Notion, Trello, GitHub). */
   integrations?: { definitions: ToolDefinition[]; run: (name: string, rawArguments: string) => Promise<string> };
+  apiKey?: string;
 }): Promise<boolean> {
   let lastFlush = 0;
   const toolList: GatewayTool[] = [
@@ -84,7 +86,7 @@ export async function streamReply({
     let roundText = "";
     // Withhold tools on the last round so the model must answer.
     const roundTools = round < MAX_SKILL_ROUNDS ? tools : undefined;
-    for await (const chunk of streamChat(model, conversation, roundTools)) {
+    for await (const chunk of streamChat(model, conversation, roundTools, apiKey)) {
       const delta = chunk.choices?.[0]?.delta?.content ?? "";
       const fragments = chunk.choices?.[0]?.delta?.tool_calls;
       if (fragments) collectToolCalls(toolCalls, fragments);

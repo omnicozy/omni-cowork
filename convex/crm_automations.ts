@@ -20,7 +20,7 @@ import {
   normalizeTeamPhones,
 } from "./lib/crm_automation_tools";
 import { wrapUntrustedCrmText } from "./lib/crm_copilot_tools";
-import { createResponse, MODEL_IDS } from "./lib/gateway";
+import { createResponse, MODEL_IDS, resolveOpenAiKey } from "./lib/gateway";
 import { cleanText } from "./lib/validation";
 import { utcDayString } from "./lib/whatsapp_rules";
 import {
@@ -2085,11 +2085,13 @@ async function runSingleAutomation(
   );
 
   try {
+    const apiKey = await resolveOpenAiKey(ctx);
     const modelKey: "lite" | "pro" =
       runCtx.agent?.model === "pro" ? "pro" : "lite";
     const modelSpec = MODEL_IDS[modelKey];
     const rawResponse = await createResponse({
       modelSpec,
+      apiKey,
       instructions: systemInstructions,
       input: inputPayload,
       maxOutputTokens: 1600,

@@ -13,7 +13,7 @@ import type { Id } from "./_generated/dataModel";
 import { cleanConfig, pickConfig } from "./lib/agent_config";
 import { requireAgentAccess, requireEditorRole } from "./lib/auth";
 import { CHIEF_OF_STAFF_CORE_INSTRUCTIONS, isChiefOfStaff } from "./lib/chief_of_staff";
-import { createResponse, MODEL_IDS } from "./lib/gateway";
+import { createResponse, MODEL_IDS, resolveOpenAiKey } from "./lib/gateway";
 
 export const getSettings = query({
   args: { agentId: v.id("agents") },
@@ -283,8 +283,10 @@ async function runAnalysisForAgent(
     .filter(Boolean)
     .join("\n\n");
 
+  const apiKey = await resolveOpenAiKey(ctx);
   const raw = await createResponse({
     modelSpec: MODEL_IDS.lite,
+    apiKey,
     instructions: [
       "You are reviewing an AI agent's recent performance, failed checks, and customer conversations.",
       "Propose 1 to 2 concrete, high-impact improvements (either a new Skill, a Guardrail, or a new Instruction block to append) to make the agent more accurate, natural, and better at bonding/retention.",

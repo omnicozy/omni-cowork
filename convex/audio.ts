@@ -1,7 +1,7 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
-import { extractResponseText, GATEWAY_URL, requireApiKey } from "./lib/gateway";
+import { extractResponseText, GATEWAY_URL, requireApiKey, resolveOpenAiKey } from "./lib/gateway";
 
 const GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
 const TRANSCRIPTION_URL = "https://api.openai.com/v1/audio/transcriptions";
@@ -275,7 +275,7 @@ export const transcribe = action({
       });
     }
 
-    const apiKey = requireApiKey();
+    const apiKey = requireApiKey(await resolveOpenAiKey(ctx));
     const bytes = decodeBase64ToBytes(cleanB64);
 
     for (const model of ["gpt-4o-mini-transcribe", "whisper-1", "gpt-4o-transcribe"]) {

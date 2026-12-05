@@ -19,7 +19,7 @@ import {
   buildDiscoveryInterviewPrompt,
   buildDiscoverySynthesisPrompt,
 } from "./lib/discovery_prompt";
-import { MODEL_IDS, streamChat, type ChatMessage } from "./lib/gateway";
+import { MODEL_IDS, resolveOpenAiKey, streamChat, type ChatMessage } from "./lib/gateway";
 import { KNOWLEDGE_LIMITS, chunkText } from "./lib/knowledge";
 import { CANVAS_LIMITS, PROJECT_LIMITS } from "./lib/project_context";
 import { cleanText } from "./lib/validation";
@@ -389,7 +389,8 @@ export const runInterviewTurn = internalAction({
     let full = "";
     let lastFlush = 0;
     try {
-      for await (const chunk of streamChat(MODEL_IDS.pro, messages)) {
+      const apiKey = await resolveOpenAiKey(ctx);
+      for await (const chunk of streamChat(MODEL_IDS.pro, messages, undefined, apiKey)) {
         const delta = chunk.choices?.[0]?.delta?.content ?? "";
         if (!delta) continue;
         full += delta;
@@ -457,7 +458,8 @@ export const runSynthesis = internalAction({
 
     let full = "";
     try {
-      for await (const chunk of streamChat(MODEL_IDS.pro, messages)) {
+      const apiKey = await resolveOpenAiKey(ctx);
+      for await (const chunk of streamChat(MODEL_IDS.pro, messages, undefined, apiKey)) {
         full += chunk.choices?.[0]?.delta?.content ?? "";
       }
       const markdown = full.trim().slice(0, DISCOVERY_LIMITS.markdown);

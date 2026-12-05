@@ -3,7 +3,7 @@ import { internalAction, internalMutation, internalQuery } from "./_generated/se
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { assertSameWorkspace } from "./lib/auth";
-import { MODEL_IDS, streamChat, type ChatMessage, type ToolDefinition } from "./lib/gateway";
+import { MODEL_IDS, resolveOpenAiKey, streamChat, type ChatMessage, type ToolDefinition } from "./lib/gateway";
 import { dispatchRuns } from "./lib/room_orchestrator";
 import { ROOM_LIMITS } from "./lib/room_limits";
 import { extractFirstCanvasImage } from "./lib/project_context";
@@ -1520,10 +1520,12 @@ export const run = internalAction({
       ]
         .filter(Boolean)
         .join("\n\n");
+      const apiKey = await resolveOpenAiKey(ctx);
       const completed = await streamReply({
         state,
         model: trace.model,
         messages: [{ role: "system", content: systemPrompt }, ...enrichedContext],
+        apiKey,
         skills: trace.skills,
         webEnabled: trace.webEnabled,
         knowledge: knowledgeTools(ctx, trace, args.messageId),
@@ -1638,6 +1640,7 @@ export const synthesizeThreadTitle = internalAction({
     const transcript = data.interactions.map((i) => `${i.role}: ${i.text}`).join("\n");
     let synthesized = "";
     try {
+      const apiKey = await resolveOpenAiKey(ctx);
       for await (const chunk of streamChat(MODEL_IDS.lite, [
         {
           role: "system",
@@ -1645,7 +1648,7 @@ export const synthesizeThreadTitle = internalAction({
             "Create a concise 3 to 6 word chat title summarizing the topic of these early conversation messages. Return ONLY the plain title—no quotes, no 'Title:' prefix, no @mentions, no trailing punctuation. Match the user's language.",
         },
         { role: "user", content: transcript },
-      ])) {
+      ], undefined, apiKey)) {
         const delta = chunk.choices?.[0]?.delta?.content;
         if (delta) synthesized += delta;
       }

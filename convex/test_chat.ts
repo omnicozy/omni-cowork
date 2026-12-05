@@ -8,7 +8,7 @@ import { cleanConfig, pickConfig, resolveEffectiveSettings } from "./lib/agent_c
 import { loadWorkspaceSettings } from "./lib/workspace_settings";
 import { buildPageContextBlock, cleanPageContext } from "./lib/page_context";
 import { cleanText } from "./lib/validation";
-import { MODEL_IDS, type ChatMessage } from "./lib/gateway";
+import { MODEL_IDS, resolveOpenAiKey, type ChatMessage } from "./lib/gateway";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { buildSystemPrompt } from "./lib/prompt";
 import { loadCompanyContextForRun } from "./lib/company_context";
@@ -319,10 +319,12 @@ export const run = internalAction({
       });
 
     try {
+      const apiKey = await resolveOpenAiKey(ctx);
       const completed = await streamReply({
         state,
         model: trace.model,
         messages: [{ role: "system", content: trace.systemPrompt }, ...enrichedContext],
+        apiKey,
         skills: trace.skills,
         webEnabled: trace.webEnabled,
         knowledge: knowledgeTools(ctx, trace),
