@@ -5,9 +5,11 @@ import {
   ArrowUp,
   BellRing,
   Bot,
+  FileText,
   Kanban,
   Megaphone,
   Plus,
+  RefreshCw,
   Save,
   Send,
   ShieldAlert,
@@ -40,6 +42,7 @@ import {
 } from "@/components/ui/select.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import { Switch } from "@/components/ui/switch.tsx";
+import { Textarea } from "@/components/ui/textarea.tsx";
 import { getErrorMessage } from "@/lib/errors.ts";
 
 const WA_GATEWAY_URL = (
@@ -132,6 +135,17 @@ export default function SettingsTab({
   // Test Send quick-check widget
   const [testPhone, setTestPhone] = useState("");
   const [testSending, setTestSending] = useState(false);
+
+  // WhatsApp Message Templates
+  const templates = useQuery(api.crm.listTemplates, { workspaceId });
+  const upsertTemplate = useMutation(api.crm.upsertTemplate);
+  const deleteTemplate = useMutation(api.crm.deleteTemplate);
+  const syncTemplates = useMutation(api.crm.syncTemplates);
+  const [tplName, setTplName] = useState("");
+  const [tplCategory, setTplCategory] = useState<"marketing" | "utility" | "service">("utility");
+  const [tplBody, setTplBody] = useState("");
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [syncingTemplates, setSyncingTemplates] = useState(false);
 
   if (settings) {
     const key = [
@@ -1075,6 +1089,171 @@ export default function SettingsTab({
               <Save className="size-3.5" />
               <span>{savingStages ? "Saving..." : "Save Stages"}</span>
             </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* WhatsApp Message Templates */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <FileText className="size-4 text-primary" />
+                <span>WhatsApp Message Templates</span>
+              </CardTitle>
+              <CardDescription>
+                Reusable, approved message templates with variables like{" "}
+                <code>{"{{name}}"}</code> and <code>{"{{company}}"}</code>.
+              </CardDescription>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={syncingTemplates}
+              onClick={async () => {
+                setSyncingTemplates(true);
+                try {
+                  const res = await syncTemplates({
+                    workspaceId,
+                    ...(primaryChannel ? { channelId: primaryChannel._id } : {}),
+                  });
+                  toast.success(
+                    res.seeded > 0
+                      ? `Synced ${res.seeded} starter templates`
+                      : `Synced ${res.synced} templates`,
+                  );
+                } catch (err) {
+                  toast.error(getErrorMessage(err, "Could not sync templates"));
+                } finally {
+                  setSyncingTemplates(false);
+                }
+              }}
+              className="cursor-pointer gap-1.5"
+            >
+              <RefreshCw
+                className={`size-3.5 ${syncingTemplates ? "animate-spin" : ""}`}
+              />
+              <span>{syncingTemplates ? "Syncing..." : "Sync Templates"}</span>
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="tpl-name">Template Name</Label>
+              <Input
+                id="tpl-name"
+                value={tplName}
+                onChange={(e) => setTplName(e.target.value)}
+                placeholder="e.g. promo_weekend"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Category</Label>
+              <Select
+                value={tplCategory}
+                onValueChange={(v) =>
+                  setTplCategory(v as "marketing" | "utility" | "service")
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="utility">Utility</SelectItem>
+                  <SelectItem value="marketing">Marketing</SelectItem>
+                  <SelectItem value="service">Service</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="tpl-body">Template Body</Label>
+              <Textarea
+                id="tpl-body"
+                rows={3}
+                value={tplBody}
+                onChange={(e) => setTplBody(e.target.value)}
+                placeholder="Hi {{name}}, thanks for reaching out to {{company}}..."
+              />
+            </div>
+            <div className="flex justify-end sm:col-span-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={savingTemplate || !tplName.trim() || !tplBody.trim()}
+                onClick={async () => {
+                  setSavingTemplate(true);
+                  try {
+                    await upsertTemplate({
+                      workspaceId,
+                      ...(primaryChannel ? { channelId: primaryChannel._id } : {}),
+                      name: tplName.trim(),
+                      category: tplCategory,
+                      body: tplBody.trim(),
+                      status: "approved",
+                    });
+                    setTplName("");
+                    setTplBody("");
+                    toast.success("Template saved");
+                  } catch (err) {
+                    toast.error(getErrorMessage(err, "Could not save template"));
+                  } finally {
+                    setSavingTemplate(false);
+                  }
+                }}
+                className="cursor-pointer gap-1.5"
+              >
+                <Plus className="size-3.5" />
+                <span>{savingTemplate ? "Saving..." : "Save Template"}</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {(templates ?? []).length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No templates yet. Create one above or click &ldquo;Sync Templates&rdquo; to load starter templates.
+              </p>
+            ) : (
+              (templates ?? []).map((tpl) => (
+                <div
+                  key={tpl._id}
+                  className="flex items-start justify-between gap-3 rounded-lg border p-3"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-medium">{tpl.name}</span>
+                      <Badge variant="outline" className="text-[10px]">
+                        {tpl.category}
+                      </Badge>
+                      <Badge
+                        variant={tpl.status === "synced" ? "default" : "secondary"}
+                        className="text-[10px]"
+                      >
+                        {tpl.status}
+                      </Badge>
+                      {tpl.variables.map((v) => (
+                        <Badge key={v} variant="secondary" className="text-[10px]">
+                          {`{{${v}}}`}
+                        </Badge>
+                      ))}
+                    </div>
+                    <p className="whitespace-pre-wrap text-xs text-muted-foreground">
+                      {tpl.body}
+                    </p>
+                  </div>
+                  <ConfirmDeleteButton
+                    itemName={tpl.name}
+                    onConfirm={async () => {
+                      await deleteTemplate({ templateId: tpl._id, workspaceId });
+                      toast.success("Template deleted");
+                    }}
+                  />
+                </div>
+              ))
+            )}
           </div>
         </CardContent>
       </Card>

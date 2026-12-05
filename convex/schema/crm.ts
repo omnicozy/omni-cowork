@@ -238,6 +238,20 @@ export const crmTables = {
     assignedOperatorName: v.optional(v.string()),
     assignedOperatorPhone: v.optional(v.string()),
     source: crmContactSource,
+    sourceFormId: v.optional(v.id("crmLeadForms")),
+    sourceFormName: v.optional(v.string()),
+    sourceRotatorId: v.optional(v.id("crmRotatorLinks")),
+    sourceRotatorName: v.optional(v.string()),
+    lastBroadcastId: v.optional(v.id("crmBroadcasts")),
+    lastBroadcastName: v.optional(v.string()),
+    utmSource: v.optional(v.string()),
+    utmMedium: v.optional(v.string()),
+    utmCampaign: v.optional(v.string()),
+    wonAt: v.optional(v.string()),
+    attributedToBrainAt: v.optional(v.string()),
+    optedOut: v.optional(v.boolean()),
+    optedOutAt: v.optional(v.string()),
+    optOutReason: v.optional(v.string()),
     isDemo: v.optional(v.boolean()),
     lastContactedAt: v.optional(v.string()),
     createdAt: v.string(),
@@ -277,11 +291,25 @@ export const crmTables = {
     senderAgentId: v.optional(v.id("agents")),
     senderName: v.optional(v.string()),
     content: v.string(),
+    externalMessageId: v.optional(v.string()),
+    deliveryStatus: v.optional(
+      v.union(
+        v.literal("queued"),
+        v.literal("sent"),
+        v.literal("delivered"),
+        v.literal("read"),
+        v.literal("failed"),
+      ),
+    ),
+    deliveryError: v.optional(v.string()),
+    deliveredAt: v.optional(v.string()),
+    readAt: v.optional(v.string()),
     isDemo: v.optional(v.boolean()),
     createdAt: v.string(),
   })
     .index("by_conversation", ["conversationId"])
-    .index("by_workspace", ["workspaceId"]),
+    .index("by_workspace", ["workspaceId"])
+    .index("by_external_id", ["externalMessageId"]),
 
   crmTasks: defineTable({
     workspaceId: v.id("workspaces"),
@@ -341,21 +369,59 @@ export const crmTables = {
     workspaceId: v.id("workspaces"),
     name: v.string(),
     channelId: v.optional(v.id("whatsappChannels")),
+    templateId: v.optional(v.id("crmTemplates")),
     messageTemplate: v.string(),
     targetStageId: v.optional(v.string()),
     targetTag: v.optional(v.string()),
     recipientCount: v.number(),
+    excludedOptOutCount: v.optional(v.number()),
     sentCount: v.number(),
     failedCount: v.number(),
     status: crmBroadcastStatus,
     intervalSeconds: v.optional(v.number()),
     randomJitter: v.optional(v.boolean()),
+    followUpSteps: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          delayHours: v.number(),
+          messageTemplate: v.string(),
+        }),
+      ),
+    ),
     createdBy: v.id("users"),
     isDemo: v.optional(v.boolean()),
     createdAt: v.string(),
     updatedAt: v.string(),
     completedAt: v.optional(v.string()),
   }).index("by_workspace", ["workspaceId"]),
+
+  crmTemplates: defineTable({
+    workspaceId: v.id("workspaces"),
+    channelId: v.optional(v.id("whatsappChannels")),
+    name: v.string(),
+    category: v.union(
+      v.literal("marketing"),
+      v.literal("utility"),
+      v.literal("service"),
+    ),
+    language: v.string(),
+    body: v.string(),
+    variables: v.array(v.string()),
+    status: v.union(
+      v.literal("draft"),
+      v.literal("approved"),
+      v.literal("synced"),
+    ),
+    externalTemplateId: v.optional(v.string()),
+    lastSyncedAt: v.optional(v.string()),
+    isDemo: v.optional(v.boolean()),
+    createdBy: v.optional(v.id("users")),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index("by_workspace", ["workspaceId"])
+    .index("by_workspace_and_name", ["workspaceId", "name"]),
 
   crmRotatorLinks: defineTable({
     workspaceId: v.id("workspaces"),
@@ -507,7 +573,11 @@ export const crmTables = {
     channelId: v.optional(v.id("whatsappChannels")),
     phone: v.string(),
     text: v.string(),
-    kind: v.union(v.literal("team_digest"), v.literal("automation_reply")),
+    kind: v.union(
+      v.literal("team_digest"),
+      v.literal("automation_reply"),
+      v.literal("sequence_followup"),
+    ),
     status: v.union(v.literal("pending"), v.literal("sent"), v.literal("failed")),
     error: v.optional(v.string()),
     createdAt: v.string(),
@@ -515,4 +585,27 @@ export const crmTables = {
   })
     .index("by_status", ["status"])
     .index("by_workspace", ["workspaceId"]),
+
+  crmSequenceEnrollments: defineTable({
+    workspaceId: v.id("workspaces"),
+    broadcastId: v.id("crmBroadcasts"),
+    contactId: v.id("crmContacts"),
+    channelId: v.optional(v.id("whatsappChannels")),
+    phone: v.string(),
+    nextStepIndex: v.number(),
+    nextRunAt: v.string(),
+    status: v.union(
+      v.literal("active"),
+      v.literal("completed"),
+      v.literal("replied"),
+      v.literal("opted_out"),
+      v.literal("cancelled"),
+    ),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index("by_workspace", ["workspaceId"])
+    .index("by_status_and_next_run", ["status", "nextRunAt"])
+    .index("by_contact_and_status", ["contactId", "status"])
+    .index("by_broadcast", ["broadcastId"]),
 };

@@ -15,4 +15,10 @@ crons.interval(
   internal.crm_automations.tickDueAutomations,
 );
 
+crons.interval(
+  "process-crm-sequences",
+  { minutes: 5 },
+  internal.crm.processDueSequenceSteps,
+);
+
 export default crons;

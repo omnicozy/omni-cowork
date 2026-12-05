@@ -5,10 +5,14 @@ import {
   CheckCircle2,
   Clock,
   Megaphone,
+  Plus,
   Save,
   Send,
   ShieldCheck,
+  Sparkles,
   Square,
+  Trash2,
+  TrendingUp,
   Users,
   XCircle,
 } from "lucide-react";
@@ -121,8 +125,8 @@ function renderBroadcastMessage(
   recipient: { name: string; company?: string },
 ): string {
   return template
-    .replace(/\[name\]/gi, recipient.name || "there")
-    .replace(/\[company\]/gi, recipient.company || "your team");
+    .replace(/\[name\]|\{\{\s*name\s*\}\}/gi, recipient.name || "there")
+    .replace(/\[company\]|\{\{\s*company\s*\}\}/gi, recipient.company || "your team");
 }
 
 function formatBroadcastTime(iso?: string): string {
@@ -137,12 +141,19 @@ function formatBroadcastTime(iso?: string): string {
   });
 }
 
+export type BroadcastFollowUpStep = {
+  id: string;
+  delayHours: number;
+  messageTemplate: string;
+};
+
 export type BroadcastCopilotDraft = {
   id: string;
   name?: string;
   targetStageId?: string;
   targetTag?: string;
   messageTemplate?: string;
+  followUpSteps?: Array<{ delayHours: number; messageTemplate: string }>;
 };
 
 export default function BroadcastsTab({
@@ -159,8 +170,14 @@ export default function BroadcastsTab({
   const pipelines = useQuery(api.crm.listPipelines, { workspaceId });
   const channelsData = useQuery(api.channels.listWorkspaceChannels, { workspaceId });
   const settings = useQuery(api.crm.getSettings, { workspaceId });
+  const templates = useQuery(api.crm.listTemplates, { workspaceId });
+  const enrollments = useQuery(api.crm.listSequenceEnrollments, { workspaceId });
+  const attribution = useQuery(api.crm.getRevenueAttributionSummary, {
+    workspaceId,
+  });
 
   const createBroadcast = useMutation(api.crm.createBroadcast);
+  const syncTemplates = useMutation(api.crm.syncTemplates);
   const reserveBroadcastMessageSlot = useMutation(
     api.crm.reserveBroadcastMessageSlot,
   );
@@ -177,9 +194,13 @@ export default function BroadcastsTab({
   const [audienceFilter, setAudienceFilter] = useState<AudienceFilter>("all");
   const [targetStageId, setTargetStageId] = useState("");
   const [targetTag, setTargetTag] = useState("");
+  const [selectedTemplateId, setSelectedTemplateId] =
+    useState<Id<"crmTemplates"> | null>(null);
+  const [syncingTemplates, setSyncingTemplates] = useState(false);
   const [messageTemplate, setMessageTemplate] = useState(
     "Hi [name], quick update from our team!",
   );
+  const [followUpSteps, setFollowUpSteps] = useState<BroadcastFollowUpStep[]>([]);
   const [intervalSecondsText, setIntervalSecondsText] = useState("8");
   const [randomJitter, setRandomJitter] = useState(true);
   const [dailyLimitEnabled, setDailyLimitEnabled] = useState(true);
@@ -221,6 +242,15 @@ export default function BroadcastsTab({
     if (copilotDraft.name !== undefined) setCampaignName(copilotDraft.name);
     if (copilotDraft.messageTemplate !== undefined) {
       setMessageTemplate(copilotDraft.messageTemplate);
+    }
+    if (Array.isArray(copilotDraft.followUpSteps)) {
+      setFollowUpSteps(
+        copilotDraft.followUpSteps.slice(0, 5).map((s, idx) => ({
+          id: `copilot_step_${idx + 1}`,
+          delayHours: Math.max(1, Math.min(720, Math.round(s.delayHours || 24))),
+          messageTemplate: s.messageTemplate,
+        })),
+      );
     }
     if (copilotDraft.targetStageId) {
       setAudienceFilter("stage");
@@ -265,9 +295,9 @@ export default function BroadcastsTab({
       : "";
   const effectiveTag = audienceFilter === "tag" ? targetTag.trim() : "";
 
-  const recipients = useMemo(() => {
+  const { recipients, excludedOptOutCount } = useMemo(() => {
     const list = contacts ?? [];
-    return list.filter((c) => {
+    const matched = list.filter((c) => {
       if (!c.phone?.trim()) return false;
       if (audienceFilter === "stage" && effectiveStageId) {
         if (c.stageId !== effectiveStageId) return false;
@@ -278,6 +308,11 @@ export default function BroadcastsTab({
       }
       return true;
     });
+    const active = matched.filter((c) => !c.optedOut);
+    return {
+      recipients: active,
+      excludedOptOutCount: matched.length - active.length,
+    };
   }, [contacts, audienceFilter, effectiveStageId, effectiveTag]);
 
   const previewText = useMemo(() => {
@@ -418,6 +453,7 @@ export default function BroadcastsTab({
         workspaceId,
         name: campaignName.trim(),
         channelId: activeChannel._id,
+        ...(selectedTemplateId ? { templateId: selectedTemplateId } : {}),
         messageTemplate: messageTemplate.trim(),
         targetStageId:
           audienceFilter === "stage" && effectiveStageId
@@ -427,6 +463,17 @@ export default function BroadcastsTab({
           audienceFilter === "tag" && effectiveTag ? effectiveTag : undefined,
         intervalSeconds: parsedIntervalSeconds,
         randomJitter,
+        ...(followUpSteps.some((s) => s.messageTemplate.trim())
+          ? {
+              followUpSteps: followUpSteps
+                .filter((s) => s.messageTemplate.trim().length > 0)
+                .map((s) => ({
+                  id: s.id,
+                  delayHours: s.delayHours,
+                  messageTemplate: s.messageTemplate.trim(),
+                })),
+            }
+          : {}),
       });
 
       const basePath =
@@ -483,6 +530,7 @@ export default function BroadcastsTab({
           broadcastId,
           workspaceId,
           delivered,
+          contactId: recipient._id,
         });
 
         if (stopRequestedRef.current) {
@@ -645,12 +693,22 @@ export default function BroadcastsTab({
             <div className="space-y-3 rounded-lg border bg-muted/20 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label className="text-sm">Audience Filter</Label>
-                <Badge variant="secondary" className="gap-1.5 text-xs">
-                  <Users className="size-3.5" />
-                  <span>
-                    {recipients.length} recipient{recipients.length === 1 ? "" : "s"}
-                  </span>
-                </Badge>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {excludedOptOutCount > 0 && (
+                    <Badge
+                      variant="outline"
+                      className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-300"
+                    >
+                      {excludedOptOutCount} opted-out excluded
+                    </Badge>
+                  )}
+                  <Badge variant="secondary" className="gap-1.5 text-xs">
+                    <Users className="size-3.5" />
+                    <span>
+                      {recipients.length} recipient{recipients.length === 1 ? "" : "s"}
+                    </span>
+                  </Badge>
+                </div>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
@@ -738,58 +796,286 @@ export default function BroadcastsTab({
               </div>
             </div>
 
-            {/* Message Template + Preview */}
+            {/* Template Picker */}
+            <div className="flex flex-wrap items-end justify-between gap-2 rounded-lg border bg-muted/10 p-3">
+              <div className="min-w-[220px] flex-1 space-y-1.5">
+                <Label className="text-xs text-muted-foreground">
+                  Use Approved / Synced Template (optional)
+                </Label>
+                <Select
+                  value={selectedTemplateId ?? "custom"}
+                  onValueChange={(val) => {
+                    if (val === "custom") {
+                      setSelectedTemplateId(null);
+                      return;
+                    }
+                    const tpl = (templates ?? []).find((t) => t._id === val);
+                    if (tpl) {
+                      setSelectedTemplateId(tpl._id);
+                      setMessageTemplate(tpl.body);
+                      if (!campaignName.trim()) {
+                        setCampaignName(tpl.name.replace(/_/g, " "));
+                      }
+                    }
+                  }}
+                  disabled={isSending}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue placeholder="Custom message" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="custom">Custom message</SelectItem>
+                    {(templates ?? []).map((tpl) => (
+                      <SelectItem key={tpl._id} value={tpl._id}>
+                        {tpl.name} ({tpl.status})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isSending || syncingTemplates}
+                onClick={async () => {
+                  setSyncingTemplates(true);
+                  try {
+                    const res = await syncTemplates({
+                      workspaceId,
+                      ...(activeChannel ? { channelId: activeChannel._id } : {}),
+                    });
+                    toast.success(
+                      res.seeded > 0
+                        ? `Synced ${res.seeded} starter templates`
+                        : `Synced ${res.synced} templates`,
+                    );
+                  } catch (err) {
+                    toast.error(getErrorMessage(err, "Could not sync templates"));
+                  } finally {
+                    setSyncingTemplates(false);
+                  }
+                }}
+                className="h-8 cursor-pointer text-xs"
+              >
+                {syncingTemplates ? "Syncing..." : "Sync Templates"}
+              </Button>
+            </div>
+
+            {/* Message Template + Talk-to-Design Mobile WhatsApp Preview */}
             <div className="grid gap-4 lg:grid-cols-2">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="broadcast-message">Message</Label>
-                  <div className="flex items-center gap-1.5">
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="broadcast-message">Step 1 — Initial Message</Label>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isSending}
+                        onClick={() => handleInsertVariable("[name]")}
+                        className="h-6 cursor-pointer px-2 text-[11px]"
+                      >
+                        + [name]
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isSending}
+                        onClick={() => handleInsertVariable("[company]")}
+                        className="h-6 cursor-pointer px-2 text-[11px]"
+                      >
+                        + [company]
+                      </Button>
+                    </div>
+                  </div>
+                  <Textarea
+                    ref={textareaRef}
+                    id="broadcast-message"
+                    rows={5}
+                    value={messageTemplate}
+                    onChange={(e) => setMessageTemplate(e.target.value)}
+                    placeholder="Write your WhatsApp message..."
+                    disabled={isSending}
+                  />
+                </div>
+
+                {/* Timed Follow-Up Sequence Builder */}
+                <div className="space-y-2.5 rounded-lg border bg-muted/15 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <Label className="text-xs font-semibold">
+                        Timed Follow-Up Sequence
+                      </Label>
+                      <p className="text-[11px] text-muted-foreground">
+                        Auto-sends if the lead hasn&apos;t replied. Stops immediately on reply or STOP.
+                      </p>
+                    </div>
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={isSending}
-                      onClick={() => handleInsertVariable("[name]")}
-                      className="h-6 cursor-pointer px-2 text-[11px]"
+                      disabled={isSending || followUpSteps.length >= 5}
+                      onClick={() =>
+                        setFollowUpSteps((prev) => [
+                          ...prev,
+                          {
+                            id: `step_${Date.now()}_${prev.length + 1}`,
+                            delayHours: prev.length === 0 ? 24 : 48,
+                            messageTemplate:
+                              "Hi [name], just checking in—did you get a chance to see our message?",
+                          },
+                        ])
+                      }
+                      className="h-7 cursor-pointer gap-1 px-2 text-[11px]"
                     >
-                      + [name]
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={isSending}
-                      onClick={() => handleInsertVariable("[company]")}
-                      className="h-6 cursor-pointer px-2 text-[11px]"
-                    >
-                      + [company]
+                      <Plus className="size-3" />
+                      <span>Add Follow-Up</span>
                     </Button>
                   </div>
+
+                  {followUpSteps.length > 0 && (
+                    <div className="space-y-2">
+                      {followUpSteps.map((step, idx) => (
+                        <div
+                          key={step.id}
+                          className="space-y-1.5 rounded-md border bg-background p-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Badge variant="secondary" className="text-[10px]">
+                                Step {idx + 2}
+                              </Badge>
+                              <Select
+                                value={String(step.delayHours)}
+                                onValueChange={(val) =>
+                                  setFollowUpSteps((prev) =>
+                                    prev.map((s) =>
+                                      s.id === step.id
+                                        ? { ...s, delayHours: Number(val) }
+                                        : s,
+                                    ),
+                                  )
+                                }
+                                disabled={isSending}
+                              >
+                                <SelectTrigger className="h-7 w-[140px] text-[11px]">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="12">Wait 12 hours</SelectItem>
+                                  <SelectItem value="24">Wait 24 hours</SelectItem>
+                                  <SelectItem value="48">Wait 48 hours</SelectItem>
+                                  <SelectItem value="72">Wait 3 days</SelectItem>
+                                  <SelectItem value="168">Wait 7 days</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              disabled={isSending}
+                              onClick={() =>
+                                setFollowUpSteps((prev) =>
+                                  prev.filter((s) => s.id !== step.id),
+                                )
+                              }
+                              className="size-6 cursor-pointer text-muted-foreground hover:text-destructive"
+                              aria-label="Remove follow-up step"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          </div>
+                          <Textarea
+                            rows={2}
+                            value={step.messageTemplate}
+                            onChange={(e) =>
+                              setFollowUpSteps((prev) =>
+                                prev.map((s) =>
+                                  s.id === step.id
+                                    ? { ...s, messageTemplate: e.target.value }
+                                    : s,
+                                ),
+                              )
+                            }
+                            placeholder="Write follow-up message..."
+                            disabled={isSending}
+                            className="text-xs"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <Textarea
-                  ref={textareaRef}
-                  id="broadcast-message"
-                  rows={5}
-                  value={messageTemplate}
-                  onChange={(e) => setMessageTemplate(e.target.value)}
-                  placeholder="Write your WhatsApp message..."
-                  disabled={isSending}
-                />
               </div>
 
+              {/* Mobile WhatsApp Phone Preview */}
               <div className="space-y-2">
-                <Label>
-                  Live Preview{" "}
-                  <span className="font-normal text-muted-foreground">
-                    ({recipients[0]?.name ?? "Sample: Alex"})
-                  </span>
-                </Label>
-                <div className="min-h-[120px] whitespace-pre-wrap rounded-lg border bg-muted/30 p-3 text-sm">
-                  {previewText || (
-                    <span className="text-muted-foreground">
-                      Message preview will appear here...
+                <div className="flex items-center justify-between">
+                  <Label>
+                    Live WhatsApp Preview{" "}
+                    <span className="font-normal text-muted-foreground">
+                      ({recipients[0]?.name ?? "Sample: Alex"})
                     </span>
-                  )}
+                  </Label>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                    <Sparkles className="size-3 text-primary" />
+                    Talk-to-Design via Right Pane
+                  </span>
+                </div>
+                <div className="mx-auto max-w-[340px] overflow-hidden rounded-2xl border bg-zinc-950 text-zinc-100 shadow-sm">
+                  <div className="flex items-center gap-2 border-b border-zinc-800 bg-emerald-950/80 px-3.5 py-2.5">
+                    <div className="flex size-7 items-center justify-center rounded-full bg-emerald-600 text-xs font-semibold text-white">
+                      {(activeChannel?.label ?? "WA").slice(0, 2).toUpperCase()}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-semibold">
+                        {activeChannel?.displayName ??
+                          activeChannel?.label ??
+                          "Business WhatsApp"}
+                      </div>
+                      <div className="text-[10px] text-emerald-300/80">
+                        To: {recipients[0]?.name ?? "Alex"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="space-y-2.5 bg-zinc-900/70 p-3">
+                    <div className="ml-auto max-w-[88%] rounded-xl rounded-tr-xs bg-emerald-800/80 px-3 py-2 text-xs leading-relaxed text-zinc-50 shadow-xs">
+                      <p className="whitespace-pre-wrap break-words">
+                        {previewText || (
+                          <span className="text-zinc-300/70">
+                            Preview will appear here...
+                          </span>
+                        )}
+                      </p>
+                      <div className="mt-1 text-right text-[9px] text-emerald-200/70">
+                        Now ✓✓
+                      </div>
+                    </div>
+
+                    {followUpSteps.map((step, idx) => (
+                      <div
+                        key={step.id}
+                        className="ml-auto max-w-[88%] rounded-xl rounded-tr-xs border border-emerald-500/30 bg-emerald-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-100"
+                      >
+                        <div className="mb-1 flex items-center gap-1 text-[10px] font-medium text-emerald-300">
+                          <Clock className="size-2.5" />
+                          <span>
+                            Follow-up #{idx + 1} · +{step.delayHours}h (if no reply)
+                          </span>
+                        </div>
+                        <p className="whitespace-pre-wrap break-words">
+                          {renderBroadcastMessage(
+                            step.messageTemplate,
+                            recipients[0] ?? { name: "Alex", company: "Acme Co" },
+                          )}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1063,6 +1349,29 @@ export default function BroadcastsTab({
                           Tag: {b.targetTag}
                         </Badge>
                       )}
+                      {b.followUpSteps && b.followUpSteps.length > 0 && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          +{b.followUpSteps.length} follow-up
+                          {b.followUpSteps.length === 1 ? "" : "s"}
+                        </Badge>
+                      )}
+                      {(() => {
+                        const bEnr = (enrollments ?? []).filter(
+                          (e) => e.broadcastId === b._id,
+                        );
+                        if (bEnr.length === 0) return null;
+                        const activeCount = bEnr.filter(
+                          (e) => e.status === "active",
+                        ).length;
+                        const repliedCount = bEnr.filter(
+                          (e) => e.status === "replied",
+                        ).length;
+                        return (
+                          <Badge variant="outline" className="text-[10px]">
+                            Seq: {activeCount} active · {repliedCount} replied
+                          </Badge>
+                        );
+                      })()}
                     </div>
                     <p className="line-clamp-1 text-xs text-muted-foreground">
                       {b.messageTemplate}
@@ -1095,6 +1404,60 @@ export default function BroadcastsTab({
                 </div>
                 );
               })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Closed-Loop Revenue Attribution */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <TrendingUp className="size-4 text-emerald-500" />
+                <span>Top Performing Sources (Won Revenue)</span>
+              </CardTitle>
+              <CardDescription>
+                Tracks which Forms, WhatsApp Rotators, and Broadcasts convert into Won deals—automatically feeding winners into Company Brain.
+              </CardDescription>
+            </div>
+            {attribution && (
+              <Badge variant="secondary" className="text-xs">
+                {attribution.totalWonDeals} Won · {attribution.currency}{" "}
+                {attribution.totalWonValue.toLocaleString()}
+              </Badge>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent>
+          {!attribution || attribution.bySource.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No attributed deals yet. Leads from Forms, Rotator Links, and Broadcasts will appear here as they move to Won.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {attribution.bySource.map((row) => (
+                <div
+                  key={`${row.sourceType}:${row.sourceName}`}
+                  className="flex items-center justify-between gap-3 rounded-lg border p-2.5 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="text-[10px] capitalize">
+                      {row.sourceType}
+                    </Badge>
+                    <span className="font-medium">{row.sourceName}</span>
+                  </div>
+                  <div className="flex items-center gap-3 text-muted-foreground">
+                    <span>
+                      {row.wonDeals} / {row.totalDeals} won
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      {attribution.currency} {row.wonValue.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </CardContent>

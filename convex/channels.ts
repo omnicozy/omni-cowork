@@ -1113,6 +1113,8 @@ export const handleInboundMessage = internalAction({
       contactId: Id<"crmContacts">;
       shouldAiReply: boolean;
       escalated: boolean;
+      optedOut?: boolean;
+      optOutReply?: string;
       operatorNotifications: Array<{ phone: string; text: string }>;
     } | null = null;
 
@@ -1127,9 +1129,12 @@ export const handleInboundMessage = internalAction({
       });
       if (!crmState.shouldAiReply) {
         return {
-          skipped: crmState.escalated
-            ? "Escalated to human"
-            : "Manual takeover active",
+          skipped: crmState.optedOut
+            ? "Contact opted out"
+            : crmState.escalated
+              ? "Escalated to human"
+              : "Manual takeover active",
+          ...(crmState.optOutReply ? { reply: crmState.optOutReply } : {}),
           ...(crmState.operatorNotifications.length > 0
             ? { operatorNotifications: crmState.operatorNotifications }
             : {}),
@@ -1181,14 +1186,19 @@ export const handleInboundMessage = internalAction({
         overrideId: prepared.overrideId,
         overrideHasDailyLimit: prepared.overrideHasDailyLimit,
       });
+      let crmMessageId: Id<"crmMessages"> | undefined;
       if (crmState) {
-        await ctx.runMutation(internal.crm.recordOutboundAiFromWhatsApp, {
-          workspaceId: prepared.workspaceId,
-          conversationId: crmState.conversationId,
-          agentId: prepared.agentId,
-          agentName: prepared.agentName,
-          content: reply,
-        });
+        crmMessageId = await ctx.runMutation(
+          internal.crm.recordOutboundAiFromWhatsApp,
+          {
+            workspaceId: prepared.workspaceId,
+            conversationId: crmState.conversationId,
+            agentId: prepared.agentId,
+            agentName: prepared.agentName,
+            content: reply,
+            deliveryStatus: "sent",
+          },
+        );
       }
       await ctx.scheduler.runAfter(0, internal.ontology.extractAndLearnFromChat, {
         workspaceId: prepared.workspaceId,
@@ -1200,6 +1210,7 @@ export const handleInboundMessage = internalAction({
       });
       return {
         reply,
+        ...(crmMessageId ? { crmMessageId } : {}),
         ...(crmState?.operatorNotifications.length
           ? { operatorNotifications: crmState.operatorNotifications }
           : {}),

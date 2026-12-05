@@ -45,6 +45,73 @@ export const DEFAULT_BROADCAST_DAILY_LIMIT_ENABLED = true;
 export const DEFAULT_BROADCAST_DAILY_LIMIT = 50;
 const DEFAULT_BROADCAST_TIMEZONE_OFFSET_MINUTES = 420;
 
+export const OPT_OUT_KEYWORDS = [
+  "stop",
+  "unsubscribe",
+  "berhenti",
+  "opt out",
+  "optout",
+  "batal",
+  "quit",
+] as const;
+
+export const OPT_IN_KEYWORDS = [
+  "start",
+  "subscribe",
+  "lanjut",
+  "resubscribe",
+  "opt in",
+  "optin",
+] as const;
+
+export function detectOptOutKeyword(text: string): string | null {
+  const normalized = text
+    .trim()
+    .toLowerCase()
+    .replace(/[!.,?]+$/g, "")
+    .replace(/\s+/g, " ");
+  if (!normalized) return null;
+  for (const kw of OPT_OUT_KEYWORDS) {
+    if (normalized === kw) return kw;
+  }
+  return null;
+}
+
+export function detectOptInKeyword(text: string): string | null {
+  const normalized = text
+    .trim()
+    .toLowerCase()
+    .replace(/[!.,?]+$/g, "")
+    .replace(/\s+/g, " ");
+  if (!normalized) return null;
+  for (const kw of OPT_IN_KEYWORDS) {
+    if (normalized === kw) return kw;
+  }
+  return null;
+}
+
+export function extractTemplateVariables(body: string): string[] {
+  const vars = new Set<string>();
+  const curlyRe = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+  const bracketRe = /\[\s*([a-zA-Z0-9_]+)\s*\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = curlyRe.exec(body)) !== null) {
+    if (m[1]) vars.add(m[1].toLowerCase());
+  }
+  while ((m = bracketRe.exec(body)) !== null) {
+    if (m[1]) vars.add(m[1].toLowerCase());
+  }
+  return Array.from(vars);
+}
+
+const DELIVERY_RANK: Record<string, number> = {
+  queued: 0,
+  sent: 1,
+  delivered: 2,
+  read: 3,
+  failed: 1,
+};
+
 const DEFAULT_STAGES = [
   { id: "new_lead", name: "New Lead", color: "#6366f1", order: 0 },
   { id: "contacted", name: "Contacted", color: "#0ea5e9", order: 1 },
@@ -756,11 +823,51 @@ export const moveContactStage = mutation({
       });
     }
 
-    await ctx.db.patch("crmContacts", contact._id, {
+    const nowIso = new Date().toISOString();
+    const targetStage = pipeline.stages.find((s) => s.id === args.stageId);
+    const isWonStage =
+      args.stageId.toLowerCase() === "won" ||
+      targetStage?.name.trim().toLowerCase() === "won";
+
+    const contactPatch: Partial<Doc<"crmContacts">> = {
       pipelineId: pipeline._id,
       stageId: args.stageId,
-      updatedAt: new Date().toISOString(),
-    });
+      updatedAt: nowIso,
+    };
+
+    if (isWonStage && !contact.wonAt) {
+      contactPatch.wonAt = nowIso;
+    }
+
+    if (isWonStage && !contact.attributedToBrainAt) {
+      const sourceParts = [
+        contact.sourceFormName ? `Form "${contact.sourceFormName}"` : "",
+        contact.sourceRotatorName
+          ? `Rotator "${contact.sourceRotatorName}"`
+          : "",
+        contact.lastBroadcastName
+          ? `Broadcast "${contact.lastBroadcastName}"`
+          : "",
+        contact.utmCampaign ? `Campaign "${contact.utmCampaign}"` : "",
+      ].filter(Boolean);
+      const sourceSummary =
+        sourceParts.length > 0 ? sourceParts.join(" + ") : `Source: ${contact.source}`;
+      const valueSummary =
+        typeof contact.dealValue === "number" && contact.dealValue > 0
+          ? ` (${contact.currency ?? "USD"} ${contact.dealValue.toLocaleString()})`
+          : "";
+
+      await ctx.db.insert("companyMemories", {
+        workspaceId: contact.workspaceId,
+        text: `Won deal: ${contact.name}${valueSummary} via ${sourceSummary}.`,
+        kind: "decision",
+        sourceRoomName: "Omni-Growth CRM",
+        createdAt: nowIso,
+      });
+      contactPatch.attributedToBrainAt = nowIso;
+    }
+
+    await ctx.db.patch("crmContacts", contact._id, contactPatch);
     if (contact.stageId !== args.stageId) {
       await ctx.scheduler.runAfter(0, internal.crm_automations.fireEventAutomations, {
         workspaceId: contact.workspaceId,
@@ -989,6 +1096,17 @@ export const sendHumanReply = mutation({
     conversationId: v.id("crmConversations"),
     content: v.string(),
     workspaceId: v.optional(v.id("workspaces")),
+    externalMessageId: v.optional(v.string()),
+    deliveryStatus: v.optional(
+      v.union(
+        v.literal("queued"),
+        v.literal("sent"),
+        v.literal("delivered"),
+        v.literal("read"),
+        v.literal("failed"),
+      ),
+    ),
+    deliveryError: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const conversation = assertSameWorkspace(
@@ -1009,6 +1127,13 @@ export const sendHumanReply = mutation({
       senderUserId: user._id,
       senderName: user.name ?? user.email ?? "Teammate",
       content,
+      ...(args.externalMessageId
+        ? { externalMessageId: args.externalMessageId.slice(0, 200) }
+        : {}),
+      ...(args.deliveryStatus ? { deliveryStatus: args.deliveryStatus } : {}),
+      ...(args.deliveryError
+        ? { deliveryError: args.deliveryError.slice(0, 300) }
+        : {}),
       createdAt: nowIso,
     });
 
@@ -1520,10 +1645,14 @@ export const recordInboundFromWhatsApp = internalMutation({
     // Match rotator lead ownership for new or unassigned inbound WhatsApp conversations.
     type MatchedAttribution = {
       clickId?: Id<"crmRotatorClicks">;
+      rotatorId: Id<"crmRotatorLinks">;
       rotatorName: string;
       operatorName: string;
       operatorPhone: string;
       operatorUserId?: Id<"users">;
+      utmSource?: string;
+      utmMedium?: string;
+      utmCampaign?: string;
       utmSummary?: string;
     };
     let matchedAttribution: MatchedAttribution | null = null;
@@ -1559,10 +1688,14 @@ export const recordInboundFromWhatsApp = internalMutation({
         ].filter(Boolean);
         matchedAttribution = {
           clickId: pickedClick._id,
+          rotatorId: pickedClick.rotatorId,
           rotatorName: rotatorDoc?.name ?? "Rotator Link",
           operatorName: pickedClick.operatorName,
           operatorPhone: pickedClick.operatorPhone,
           operatorUserId: pickedClick.operatorUserId,
+          ...(pickedClick.utmSource ? { utmSource: pickedClick.utmSource } : {}),
+          ...(pickedClick.utmMedium ? { utmMedium: pickedClick.utmMedium } : {}),
+          ...(pickedClick.utmCampaign ? { utmCampaign: pickedClick.utmCampaign } : {}),
           ...(utmParts.length > 0 ? { utmSummary: `Rotator (${utmParts.join(", ")})` } : {}),
         };
       } else {
@@ -1584,6 +1717,7 @@ export const recordInboundFromWhatsApp = internalMutation({
           );
           if (op) {
             matchedAttribution = {
+              rotatorId: r._id,
               rotatorName: r.name,
               operatorName: op.name,
               operatorPhone: op.phone,
@@ -1612,6 +1746,21 @@ export const recordInboundFromWhatsApp = internalMutation({
             : {}),
           assignedOperatorName: matchedAttribution.operatorName,
           assignedOperatorPhone: matchedAttribution.operatorPhone,
+          ...(!contact.sourceRotatorId
+            ? {
+                sourceRotatorId: matchedAttribution.rotatorId,
+                sourceRotatorName: matchedAttribution.rotatorName,
+              }
+            : {}),
+          ...(!contact.utmSource && matchedAttribution.utmSource
+            ? { utmSource: matchedAttribution.utmSource }
+            : {}),
+          ...(!contact.utmMedium && matchedAttribution.utmMedium
+            ? { utmMedium: matchedAttribution.utmMedium }
+            : {}),
+          ...(!contact.utmCampaign && matchedAttribution.utmCampaign
+            ? { utmCampaign: matchedAttribution.utmCampaign }
+            : {}),
           ...(nextNotes !== contact.notes ? { notes: nextNotes } : {}),
           updatedAt: nowIso,
         });
@@ -1723,10 +1872,52 @@ export const recordInboundFromWhatsApp = internalMutation({
       }
     }
 
+    const optOutMatch = detectOptOutKeyword(content);
+    const optInMatch = !optOutMatch ? detectOptInKeyword(content) : null;
+    let isOptedOut = Boolean(contact.optedOut);
+    let optOutReply: string | undefined;
+
+    if (optOutMatch) {
+      isOptedOut = true;
+      await ctx.db.patch("crmContacts", contact._id, {
+        optedOut: true,
+        optedOutAt: nowIso,
+        optOutReason: `Keyword: ${optOutMatch}`,
+        updatedAt: nowIso,
+      });
+      contact = (await ctx.db.get("crmContacts", contact._id))!;
+      optOutReply =
+        "You have been unsubscribed and won't receive further automated messages. Reply START anytime to opt back in.";
+    } else if (isOptedOut && optInMatch) {
+      isOptedOut = false;
+      await ctx.db.patch("crmContacts", contact._id, {
+        optedOut: false,
+        optedOutAt: undefined,
+        optOutReason: undefined,
+        updatedAt: nowIso,
+      });
+      contact = (await ctx.db.get("crmContacts", contact._id))!;
+    }
+
     const shouldAiReply =
+      !isOptedOut &&
       conversation.mode === "ai" &&
       conversation.status !== "needs_human" &&
       conversation.status !== "closed";
+
+    // Stop any active timed follow-up sequences for this contact on reply or opt-out.
+    const activeEnrollments = await ctx.db
+      .query("crmSequenceEnrollments")
+      .withIndex("by_contact_and_status", (q) =>
+        q.eq("contactId", contact._id).eq("status", "active"),
+      )
+      .take(25);
+    for (const enr of activeEnrollments) {
+      await ctx.db.patch("crmSequenceEnrollments", enr._id, {
+        status: isOptedOut ? "opted_out" : "replied",
+        updatedAt: nowIso,
+      });
+    }
 
     await ctx.scheduler.runAfter(0, internal.crm_automations.fireEventAutomations, {
       workspaceId: args.workspaceId,
@@ -1748,6 +1939,8 @@ export const recordInboundFromWhatsApp = internalMutation({
       contactId: contact._id,
       shouldAiReply,
       escalated,
+      optedOut: isOptedOut,
+      ...(optOutReply ? { optOutReply } : {}),
       operatorNotifications,
     };
   },
@@ -1760,6 +1953,17 @@ export const recordOutboundAiFromWhatsApp = internalMutation({
     agentId: v.optional(v.id("agents")),
     agentName: v.optional(v.string()),
     content: v.string(),
+    externalMessageId: v.optional(v.string()),
+    deliveryStatus: v.optional(
+      v.union(
+        v.literal("queued"),
+        v.literal("sent"),
+        v.literal("delivered"),
+        v.literal("read"),
+        v.literal("failed"),
+      ),
+    ),
+    deliveryError: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const conversation = assertSameWorkspace(
@@ -1777,6 +1981,13 @@ export const recordOutboundAiFromWhatsApp = internalMutation({
       senderAgentId: args.agentId,
       senderName: args.agentName?.trim().slice(0, 120),
       content,
+      ...(args.externalMessageId
+        ? { externalMessageId: args.externalMessageId.slice(0, 200) }
+        : {}),
+      ...(args.deliveryStatus ? { deliveryStatus: args.deliveryStatus } : {}),
+      ...(args.deliveryError
+        ? { deliveryError: args.deliveryError.slice(0, 300) }
+        : {}),
       createdAt: nowIso,
     });
 
@@ -2868,11 +3079,21 @@ export const createBroadcast = mutation({
     workspaceId: v.id("workspaces"),
     name: v.string(),
     channelId: v.optional(v.id("whatsappChannels")),
+    templateId: v.optional(v.id("crmTemplates")),
     messageTemplate: v.string(),
     targetStageId: v.optional(v.string()),
     targetTag: v.optional(v.string()),
     intervalSeconds: v.optional(v.number()),
     randomJitter: v.optional(v.boolean()),
+    followUpSteps: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          delayHours: v.number(),
+          messageTemplate: v.string(),
+        }),
+      ),
+    ),
   },
   handler: async (ctx, args) => {
     const { user } = await requireEditorRole(ctx, args.workspaceId);
@@ -2890,6 +3111,13 @@ export const createBroadcast = mutation({
         await ctx.db.get("whatsappChannels", args.channelId),
         args.workspaceId,
         "WhatsApp channel",
+      );
+    }
+    if (args.templateId) {
+      assertSameWorkspace(
+        await ctx.db.get("crmTemplates", args.templateId),
+        args.workspaceId,
+        "Template",
       );
     }
 
@@ -2916,7 +3144,7 @@ export const createBroadcast = mutation({
       80,
     );
 
-    const recipients = contacts.filter((c) => {
+    const matchedContacts = contacts.filter((c) => {
       if (!c.phone) return false;
       if (targetStageId && c.stageId !== targetStageId) return false;
       if (
@@ -2927,6 +3155,8 @@ export const createBroadcast = mutation({
       }
       return true;
     });
+    const recipients = matchedContacts.filter((c) => !c.optedOut);
+    const excludedOptOutCount = matchedContacts.length - recipients.length;
 
     if (
       recipients.length > 0 &&
@@ -2952,21 +3182,34 @@ export const createBroadcast = mutation({
       quota.broadcastIntervalSeconds,
     );
     const randomJitter = args.randomJitter ?? quota.broadcastJitterEnabled;
+    const followUpSteps = (args.followUpSteps ?? [])
+      .slice(0, 5)
+      .map((s, idx) => ({
+        id: cleanOptionalText(s.id, "Step ID", 60) ?? `step_${idx + 1}`,
+        delayHours: clampInt(s.delayHours, 1, 720, 24),
+        messageTemplate: cleanText(s.messageTemplate, "Follow-up message", {
+          min: 1,
+          max: 2000,
+        }),
+      }));
 
     const nowIso = new Date().toISOString();
     return await ctx.db.insert("crmBroadcasts", {
       workspaceId: args.workspaceId,
       name,
       channelId: args.channelId,
+      ...(args.templateId ? { templateId: args.templateId } : {}),
       messageTemplate,
       targetStageId,
       targetTag: normalizedTag,
       recipientCount: effectiveRecipientCount,
+      ...(excludedOptOutCount > 0 ? { excludedOptOutCount } : {}),
       sentCount: 0,
       failedCount: 0,
       status: "draft",
       intervalSeconds,
       randomJitter,
+      ...(followUpSteps.length > 0 ? { followUpSteps } : {}),
       createdBy: user._id,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -3057,6 +3300,7 @@ export const recordBroadcastStepResult = mutation({
     broadcastId: v.id("crmBroadcasts"),
     workspaceId: v.optional(v.id("workspaces")),
     delivered: v.boolean(),
+    contactId: v.optional(v.id("crmContacts")),
   },
   handler: async (ctx, args) => {
     const broadcast = assertSameWorkspace(
@@ -3073,6 +3317,40 @@ export const recordBroadcastStepResult = mutation({
         sentCount: broadcast.sentCount + 1,
         updatedAt: nowIso,
       });
+
+      if (args.contactId) {
+        const contact = await ctx.db.get("crmContacts", args.contactId);
+        if (
+          contact &&
+          contact.workspaceId === broadcast.workspaceId &&
+          !contact.optedOut
+        ) {
+          await ctx.db.patch("crmContacts", contact._id, {
+            lastBroadcastId: broadcast._id,
+            lastBroadcastName: broadcast.name,
+            updatedAt: nowIso,
+          });
+
+          const firstStep = broadcast.followUpSteps?.[0];
+          if (firstStep && contact.phone) {
+            const nextRunAt = new Date(
+              Date.now() + firstStep.delayHours * 3600_000,
+            ).toISOString();
+            await ctx.db.insert("crmSequenceEnrollments", {
+              workspaceId: broadcast.workspaceId,
+              broadcastId: broadcast._id,
+              contactId: contact._id,
+              ...(broadcast.channelId ? { channelId: broadcast.channelId } : {}),
+              phone: contact.phone,
+              nextStepIndex: 0,
+              nextRunAt,
+              status: "active",
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+        }
+      }
       return null;
     }
 
@@ -3215,5 +3493,456 @@ export const repairLidContactPhone = internalMutation({
       }
     }
     return { repaired };
+  },
+});
+
+export const setContactOptOut = mutation({
+  args: {
+    contactId: v.id("crmContacts"),
+    optedOut: v.boolean(),
+    reason: v.optional(v.string()),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const contact = assertSameWorkspace(
+      await ctx.db.get("crmContacts", args.contactId),
+      args.workspaceId,
+      "Contact",
+    );
+    await requireEditorRole(ctx, contact.workspaceId);
+    await assertNotSuspended(ctx, contact.workspaceId);
+
+    const nowIso = new Date().toISOString();
+    const reason = cleanOptionalText(args.reason, "Opt-out reason", 120);
+    await ctx.db.patch("crmContacts", contact._id, {
+      optedOut: args.optedOut,
+      optedOutAt: args.optedOut ? nowIso : undefined,
+      optOutReason: args.optedOut ? reason ?? "Marked manually" : undefined,
+      updatedAt: nowIso,
+    });
+    return contact._id;
+  },
+});
+
+export const updateMessageDeliveryStatus = internalMutation({
+  args: {
+    crmMessageId: v.optional(v.id("crmMessages")),
+    externalMessageId: v.optional(v.string()),
+    status: v.union(
+      v.literal("queued"),
+      v.literal("sent"),
+      v.literal("delivered"),
+      v.literal("read"),
+      v.literal("failed"),
+    ),
+    error: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    let msg: Doc<"crmMessages"> | null = null;
+    if (args.crmMessageId) {
+      msg = await ctx.db.get("crmMessages", args.crmMessageId);
+    } else if (args.externalMessageId) {
+      msg = await ctx.db
+        .query("crmMessages")
+        .withIndex("by_external_id", (q) =>
+          q.eq("externalMessageId", args.externalMessageId),
+        )
+        .first();
+    }
+    if (!msg) return { updated: false };
+
+    const nowIso = new Date().toISOString();
+    const currentRank = DELIVERY_RANK[msg.deliveryStatus ?? "queued"] ?? 0;
+    const nextRank = DELIVERY_RANK[args.status] ?? 0;
+
+    if (args.status === "failed") {
+      if (msg.deliveryStatus === "delivered" || msg.deliveryStatus === "read") {
+        return { updated: false };
+      }
+      await ctx.db.patch("crmMessages", msg._id, {
+        ...(args.externalMessageId && !msg.externalMessageId
+          ? { externalMessageId: args.externalMessageId.slice(0, 200) }
+          : {}),
+        deliveryStatus: "failed",
+        ...(args.error ? { deliveryError: args.error.slice(0, 300) } : {}),
+      });
+      return { updated: true };
+    }
+
+    const shouldAdvance = nextRank > currentRank || !msg.deliveryStatus;
+    const patch: Partial<Doc<"crmMessages">> = {};
+    if (args.externalMessageId && !msg.externalMessageId) {
+      patch.externalMessageId = args.externalMessageId.slice(0, 200);
+    }
+    if (shouldAdvance) {
+      patch.deliveryStatus = args.status;
+      if (args.status === "delivered" && !msg.deliveredAt) {
+        patch.deliveredAt = nowIso;
+      }
+      if (args.status === "read") {
+        if (!msg.deliveredAt) patch.deliveredAt = nowIso;
+        if (!msg.readAt) patch.readAt = nowIso;
+      }
+    }
+
+    if (Object.keys(patch).length > 0) {
+      await ctx.db.patch("crmMessages", msg._id, patch);
+      return { updated: true };
+    }
+    return { updated: false };
+  },
+});
+
+export const listTemplates = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const items = await ctx.db
+      .query("crmTemplates")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(200);
+    return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  },
+});
+
+export const upsertTemplate = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    templateId: v.optional(v.id("crmTemplates")),
+    channelId: v.optional(v.id("whatsappChannels")),
+    name: v.string(),
+    category: v.union(
+      v.literal("marketing"),
+      v.literal("utility"),
+      v.literal("service"),
+    ),
+    language: v.optional(v.string()),
+    body: v.string(),
+    status: v.optional(
+      v.union(v.literal("draft"), v.literal("approved"), v.literal("synced")),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    const name = cleanText(args.name, "Template name", { min: 1, max: 80 });
+    const body = cleanText(args.body, "Template body", { min: 1, max: 2000 });
+    const language =
+      cleanOptionalText(args.language, "Language", 16)?.toLowerCase() ?? "en";
+    const variables = extractTemplateVariables(body);
+    const nowIso = new Date().toISOString();
+
+    if (args.channelId) {
+      assertSameWorkspace(
+        await ctx.db.get("whatsappChannels", args.channelId),
+        args.workspaceId,
+        "WhatsApp channel",
+      );
+    }
+
+    if (args.templateId) {
+      const existing = assertSameWorkspace(
+        await ctx.db.get("crmTemplates", args.templateId),
+        args.workspaceId,
+        "Template",
+      );
+      await ctx.db.patch("crmTemplates", existing._id, {
+        channelId: args.channelId,
+        name,
+        category: args.category,
+        language,
+        body,
+        variables,
+        status: args.status ?? existing.status,
+        updatedAt: nowIso,
+      });
+      return existing._id;
+    }
+
+    return await ctx.db.insert("crmTemplates", {
+      workspaceId: args.workspaceId,
+      ...(args.channelId ? { channelId: args.channelId } : {}),
+      name,
+      category: args.category,
+      language,
+      body,
+      variables,
+      status: args.status ?? "approved",
+      createdBy: user._id,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  },
+});
+
+export const deleteTemplate = mutation({
+  args: {
+    templateId: v.id("crmTemplates"),
+    workspaceId: v.optional(v.id("workspaces")),
+  },
+  handler: async (ctx, args) => {
+    const existing = assertSameWorkspace(
+      await ctx.db.get("crmTemplates", args.templateId),
+      args.workspaceId,
+      "Template",
+    );
+    await requireEditorRole(ctx, existing.workspaceId);
+    await assertNotSuspended(ctx, existing.workspaceId);
+    await ctx.db.delete("crmTemplates", existing._id);
+    return null;
+  },
+});
+
+const STARTER_TEMPLATES = [
+  {
+    name: "welcome_lead",
+    category: "utility" as const,
+    language: "en",
+    body: "Hi {{name}}, thanks for reaching out! How can our team help you today? Reply STOP anytime to opt out.",
+  },
+  {
+    name: "quote_followup",
+    category: "utility" as const,
+    language: "en",
+    body: "Hi {{name}}, just checking in on the quote we shared for {{company}}. Let us know if you have any questions!",
+  },
+  {
+    name: "promo_announcement",
+    category: "marketing" as const,
+    language: "en",
+    body: "Hi {{name}}, we have a special offer this week for {{company}}. Reply YES for details or STOP to unsubscribe.",
+  },
+];
+
+export const syncTemplates = mutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    channelId: v.optional(v.id("whatsappChannels")),
+  },
+  handler: async (ctx, args) => {
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
+    await assertNotSuspended(ctx, args.workspaceId);
+
+    const nowIso = new Date().toISOString();
+    const existing = await ctx.db
+      .query("crmTemplates")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(200);
+
+    let seeded = 0;
+    let synced = 0;
+
+    if (existing.length === 0) {
+      for (const tpl of STARTER_TEMPLATES) {
+        await ctx.db.insert("crmTemplates", {
+          workspaceId: args.workspaceId,
+          ...(args.channelId ? { channelId: args.channelId } : {}),
+          name: tpl.name,
+          category: tpl.category,
+          language: tpl.language,
+          body: tpl.body,
+          variables: extractTemplateVariables(tpl.body),
+          status: "synced",
+          externalTemplateId: `wa_tpl_${tpl.name}`,
+          lastSyncedAt: nowIso,
+          createdBy: user._id,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        seeded += 1;
+      }
+    } else {
+      for (const tpl of existing) {
+        if (tpl.status === "approved" || tpl.status === "synced") {
+          await ctx.db.patch("crmTemplates", tpl._id, {
+            status: "synced",
+            externalTemplateId:
+              tpl.externalTemplateId ?? `wa_tpl_${tpl._id.slice(-8)}`,
+            lastSyncedAt: nowIso,
+            updatedAt: nowIso,
+          });
+          synced += 1;
+        }
+      }
+    }
+
+    return { seeded, synced, syncedAt: nowIso };
+  },
+});
+
+export const listSequenceEnrollments = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    return await ctx.db
+      .query("crmSequenceEnrollments")
+      .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+      .take(500);
+  },
+});
+
+export const processDueSequenceSteps = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const due = await ctx.db
+      .query("crmSequenceEnrollments")
+      .withIndex("by_status_and_next_run", (q) =>
+        q.eq("status", "active").lte("nextRunAt", nowIso),
+      )
+      .take(50);
+
+    let processed = 0;
+    let queued = 0;
+
+    for (const enr of due) {
+      processed += 1;
+      const contact = await ctx.db.get("crmContacts", enr.contactId);
+      if (!contact || contact.optedOut || !contact.phone) {
+        await ctx.db.patch("crmSequenceEnrollments", enr._id, {
+          status: contact?.optedOut ? "opted_out" : "cancelled",
+          updatedAt: nowIso,
+        });
+        continue;
+      }
+
+      const broadcast = await ctx.db.get("crmBroadcasts", enr.broadcastId);
+      const step = broadcast?.followUpSteps?.[enr.nextStepIndex];
+      if (!broadcast || !step) {
+        await ctx.db.patch("crmSequenceEnrollments", enr._id, {
+          status: "completed",
+          updatedAt: nowIso,
+        });
+        continue;
+      }
+
+      const rendered = step.messageTemplate
+        .replace(/\[name\]|\{\{\s*name\s*\}\}/gi, contact.name || "there")
+        .replace(
+          /\[company\]|\{\{\s*company\s*\}\}/gi,
+          contact.company || "your team",
+        );
+
+      await ctx.db.insert("crmWhatsappOutbox", {
+        workspaceId: enr.workspaceId,
+        ...(enr.channelId ?? broadcast.channelId
+          ? { channelId: enr.channelId ?? broadcast.channelId }
+          : {}),
+        phone: contact.phone,
+        text: rendered,
+        kind: "sequence_followup",
+        status: "pending",
+        createdAt: nowIso,
+      });
+      queued += 1;
+
+      const nextIndex = enr.nextStepIndex + 1;
+      const nextStep = broadcast.followUpSteps?.[nextIndex];
+      if (nextStep) {
+        await ctx.db.patch("crmSequenceEnrollments", enr._id, {
+          nextStepIndex: nextIndex,
+          nextRunAt: new Date(nowMs + nextStep.delayHours * 3600_000).toISOString(),
+          updatedAt: nowIso,
+        });
+      } else {
+        await ctx.db.patch("crmSequenceEnrollments", enr._id, {
+          nextStepIndex: nextIndex,
+          status: "completed",
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    return { processed, queued };
+  },
+});
+
+export const getRevenueAttributionSummary = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const [contacts, pipelines, settings] = await Promise.all([
+      ctx.db
+        .query("crmContacts")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .take(500),
+      ctx.db
+        .query("crmPipelines")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .take(20),
+      ctx.db
+        .query("crmSettings")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .unique(),
+    ]);
+
+    const wonStageIds = new Set<string>(["won"]);
+    for (const p of pipelines) {
+      for (const s of p.stages) {
+        if (s.id.toLowerCase() === "won" || s.name.trim().toLowerCase() === "won") {
+          wonStageIds.add(s.id);
+        }
+      }
+    }
+
+    type Bucket = {
+      sourceType: "form" | "rotator" | "broadcast" | "channel";
+      sourceName: string;
+      totalDeals: number;
+      wonDeals: number;
+      wonValue: number;
+    };
+    const buckets = new Map<string, Bucket>();
+    let totalWonDeals = 0;
+    let totalWonValue = 0;
+
+    for (const c of contacts) {
+      const isWon = wonStageIds.has(c.stageId) || Boolean(c.wonAt);
+      const value = typeof c.dealValue === "number" && c.dealValue > 0 ? c.dealValue : 0;
+
+      let sourceType: Bucket["sourceType"] = "channel";
+      let sourceName = c.source === "whatsapp" ? "Direct WhatsApp" : c.source;
+      if (c.sourceFormName) {
+        sourceType = "form";
+        sourceName = c.sourceFormName;
+      } else if (c.sourceRotatorName) {
+        sourceType = "rotator";
+        sourceName = c.sourceRotatorName;
+      } else if (c.lastBroadcastName) {
+        sourceType = "broadcast";
+        sourceName = c.lastBroadcastName;
+      }
+
+      const key = `${sourceType}:${sourceName}`;
+      const existing = buckets.get(key) ?? {
+        sourceType,
+        sourceName,
+        totalDeals: 0,
+        wonDeals: 0,
+        wonValue: 0,
+      };
+      existing.totalDeals += 1;
+      if (isWon) {
+        existing.wonDeals += 1;
+        existing.wonValue += value;
+        totalWonDeals += 1;
+        totalWonValue += value;
+      }
+      buckets.set(key, existing);
+    }
+
+    const bySource = Array.from(buckets.values())
+      .filter((b) => b.wonDeals > 0 || b.sourceType !== "channel")
+      .sort((a, b) => b.wonValue - a.wonValue || b.wonDeals - a.wonDeals)
+      .slice(0, 10);
+
+    return {
+      currency: settings?.defaultCurrency ?? DEFAULT_CURRENCY,
+      totalWonDeals,
+      totalWonValue,
+      bySource,
+    };
   },
 });

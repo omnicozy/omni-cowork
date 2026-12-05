@@ -281,7 +281,14 @@ async function startSession(entityId, kind = "agent") {
           text,
         });
         if (res?.reply) {
-          await sock.sendMessage(remoteJid, { text: res.reply });
+          const sent = await sock.sendMessage(remoteJid, { text: res.reply });
+          if (res.crmMessageId && sent?.key?.id) {
+            await postConvex("/webhooks/whatsapp/message-status", {
+              crmMessageId: res.crmMessageId,
+              externalMessageId: sent.key.id,
+              status: "sent",
+            }).catch(() => {});
+          }
         }
         if (Array.isArray(res?.operatorNotifications)) {
           for (const notif of res.operatorNotifications) {
@@ -299,6 +306,42 @@ async function startSession(entityId, kind = "agent") {
       } catch (err) {
         console.error(`[wa-gateway] inbound error for ${sessionKey}:`, err.message);
       }
+    }
+  });
+
+  sock.ev.on("messages.update", async (updates) => {
+    for (const upd of updates) {
+      const msgId = upd?.key?.id;
+      if (!msgId || !upd?.key?.fromMe) continue;
+      const rawStatus = upd?.update?.status;
+      let status = null;
+      if (rawStatus === 0) status = "failed";
+      else if (rawStatus === 2) status = "sent";
+      else if (rawStatus === 3) status = "delivered";
+      else if (rawStatus === 4 || rawStatus === 5) status = "read";
+      if (!status) continue;
+      await postConvex("/webhooks/whatsapp/message-status", {
+        externalMessageId: msgId,
+        status,
+      }).catch(() => {});
+    }
+  });
+
+  sock.ev.on("message-receipt.update", async (receipts) => {
+    for (const r of receipts) {
+      const msgId = r?.key?.id;
+      if (!msgId || !r?.key?.fromMe) continue;
+      const rec = r?.receipt;
+      const status = rec?.readTimestamp
+        ? "read"
+        : rec?.receiptTimestamp
+          ? "delivered"
+          : null;
+      if (!status) continue;
+      await postConvex("/webhooks/whatsapp/message-status", {
+        externalMessageId: msgId,
+        status,
+      }).catch(() => {});
     }
   });
 
@@ -442,8 +485,8 @@ const server = http.createServer(async (req, res) => {
       if (!jid || !text) {
         return sendJson(res, 400, { error: "Phone number and message text are required." }, req);
       }
-      await entry.sock.sendMessage(jid, { text });
-      return sendJson(res, 200, { ok: true }, req);
+      const sent = await entry.sock.sendMessage(jid, { text });
+      return sendJson(res, 200, { ok: true, messageId: sent?.key?.id ?? null }, req);
     }
 
     return sendJson(res, 404, { error: "Not found" }, req);

@@ -1219,6 +1219,9 @@ export const submitPublicLeadForm = mutation({
         ...(mappedEmail ? { email: mappedEmail } : {}),
         ...(mappedCompany ? { company: mappedCompany } : {}),
         ...(mergedNotes ? { notes: mergedNotes } : {}),
+        ...(!existingContact.sourceFormId
+          ? { sourceFormId: form._id, sourceFormName: form.name }
+          : {}),
         ...dealFields,
         pipelineId: form.pipelineId,
         stageId: resolvedStageId,
@@ -1238,6 +1241,8 @@ export const submitPublicLeadForm = mutation({
         tags: form.tags && form.tags.length > 0 ? form.tags : ["lead-form"],
         notes: combinedNotes,
         source: "form",
+        sourceFormId: form._id,
+        sourceFormName: form.name,
         createdAt: nowIso,
         updatedAt: nowIso,
       });

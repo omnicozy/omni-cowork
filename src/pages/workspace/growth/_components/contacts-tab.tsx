@@ -327,6 +327,15 @@ export default function ContactsTab({
                               Demo
                             </Badge>
                           )}
+                          {contact.optedOut && (
+                            <Badge
+                              variant="outline"
+                              className="border-red-500/40 bg-red-500/10 px-1.5 py-0 text-[10px] text-red-600 dark:text-red-400"
+                              title={contact.optOutReason ?? "Opted out"}
+                            >
+                              Opted Out
+                            </Badge>
+                          )}
                         </div>
                         {contact.company && (
                           <div className="text-xs text-muted-foreground">

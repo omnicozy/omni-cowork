@@ -124,6 +124,18 @@ export const CRM_COPILOT_TOOL_DEFINITIONS: ToolDefinition[] = [
               targetStageId: { type: "string" },
               targetTag: { type: "string" },
               messageTemplate: { type: "string" },
+              followUpSteps: {
+                type: "array",
+                description: "Optional timed follow-up sequence steps if customer does not reply.",
+                items: {
+                  type: "object",
+                  properties: {
+                    delayHours: { type: "number" },
+                    messageTemplate: { type: "string" },
+                  },
+                  required: ["delayHours", "messageTemplate"],
+                },
+              },
             },
           },
           stepSummary: {

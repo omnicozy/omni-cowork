@@ -122,6 +122,37 @@ http.route({
 });
 
 http.route({
+  path: "/webhooks/whatsapp/message-status",
+  method: "POST",
+  handler: httpAction(async (ctx, req) => {
+    if (!isAuthorizedGateway(req)) return json({ error: "Unauthorized" }, 401);
+    const body = (await req.json()) as {
+      crmMessageId?: string;
+      externalMessageId?: string;
+      status?: "queued" | "sent" | "delivered" | "read" | "failed";
+      error?: string;
+    };
+    if ((!body.crmMessageId && !body.externalMessageId) || !body.status) {
+      return json({ error: "Missing fields" }, 400);
+    }
+    const result = await ctx.runMutation(
+      internal.crm.updateMessageDeliveryStatus,
+      {
+        ...(body.crmMessageId
+          ? { crmMessageId: body.crmMessageId as Id<"crmMessages"> }
+          : {}),
+        ...(body.externalMessageId
+          ? { externalMessageId: body.externalMessageId }
+          : {}),
+        status: body.status,
+        ...(typeof body.error === "string" ? { error: body.error } : {}),
+      },
+    );
+    return json({ ok: true, ...result });
+  }),
+});
+
+http.route({
   path: "/oauth/google/callback",
   method: "GET",
   handler: httpAction(async (ctx, req) => {

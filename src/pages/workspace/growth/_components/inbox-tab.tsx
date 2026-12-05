@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import {
+  AlertCircle,
   AlertTriangle,
+  Ban,
   Bot,
+  Check,
+  CheckCheck,
   CheckCircle2,
   Lock,
   MessageSquare,
@@ -293,6 +297,7 @@ export default function InboxTab({
   const setMode = useMutation(api.crm.setConversationMode);
   const setStatus = useMutation(api.crm.setConversationStatus);
   const sendHumanReply = useMutation(api.crm.sendHumanReply);
+  const setContactOptOut = useMutation(api.crm.setContactOptOut);
   const addWhisperNote = useMutation(api.crm.addWhisperNote);
   const moveContactStage = useMutation(api.crm.moveContactStage);
   const updateContact = useMutation(api.crm.updateContact);
@@ -560,6 +565,8 @@ export default function InboxTab({
 
       // Attempt WhatsApp Gateway delivery when a channel is linked.
       let gatewayNotice: string | null = null;
+      let externalMessageId: string | undefined;
+      let deliveryStatus: "sent" | "failed" | undefined;
       const linkedChannel = channelMap.get(activeConversation.channelId);
       const targetPhone =
         activeContact?.phone || activeConversation.externalJid || "";
@@ -580,10 +587,20 @@ export default function InboxTab({
             gatewayNotice =
               err.error ||
               "WhatsApp Gateway returned an error — saved in CRM only.";
+            deliveryStatus = "failed";
+          } else {
+            const data = (await res.json().catch(() => ({}))) as {
+              messageId?: string | null;
+            };
+            if (typeof data.messageId === "string" && data.messageId) {
+              externalMessageId = data.messageId;
+            }
+            deliveryStatus = "sent";
           }
         } catch {
           gatewayNotice =
             "WhatsApp Gateway is offline — reply saved in CRM, but not sent to WhatsApp.";
+          deliveryStatus = "failed";
         }
       }
 
@@ -591,6 +608,9 @@ export default function InboxTab({
         conversationId: activeConversation._id,
         content: text,
         workspaceId,
+        ...(externalMessageId ? { externalMessageId } : {}),
+        ...(deliveryStatus ? { deliveryStatus } : {}),
+        ...(gatewayNotice ? { deliveryError: gatewayNotice } : {}),
       });
       setDraftText("");
       if (gatewayNotice) {
@@ -918,6 +938,16 @@ export default function InboxTab({
                       +{activeContact.phone}
                     </span>
                   )}
+                  {activeContact?.optedOut && (
+                    <Badge
+                      variant="outline"
+                      className="gap-1 border-red-500/40 bg-red-500/10 text-[10px] text-red-600 dark:text-red-400"
+                      title={activeContact.optOutReason ?? "Contact opted out"}
+                    >
+                      <Ban className="size-2.5" />
+                      Opted Out
+                    </Badge>
+                  )}
                 </div>
                 {activeConversation?.status === "needs_human" &&
                   activeConversation.escalationReason && (
@@ -929,6 +959,38 @@ export default function InboxTab({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {activeContact && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeContact.optedOut ? "destructive" : "outline"}
+                    onClick={async () => {
+                      try {
+                        await setContactOptOut({
+                          contactId: activeContact._id,
+                          optedOut: !activeContact.optedOut,
+                          workspaceId,
+                        });
+                        toast.success(
+                          activeContact.optedOut
+                            ? "Contact opted back in"
+                            : "Contact marked as opted out",
+                        );
+                      } catch (err) {
+                        toast.error(getErrorMessage(err, "Could not update opt-out status"));
+                      }
+                    }}
+                    className="cursor-pointer gap-1.5"
+                    title={
+                      activeContact.optedOut
+                        ? "Opted out — click to opt back in"
+                        : "Mark contact as opted out of broadcasts & AI replies"
+                    }
+                  >
+                    <Ban className="size-3.5" />
+                    <span>{activeContact.optedOut ? "Opt Back In" : "Opt Out"}</span>
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
@@ -1104,6 +1166,26 @@ export default function InboxTab({
                           </span>
                           <span>·</span>
                           <span>{formatMessageTime(msg.createdAt)}</span>
+                          {!isInbound && msg.deliveryStatus && (
+                            <span
+                              className="inline-flex items-center gap-0.5"
+                              title={
+                                msg.deliveryStatus === "failed"
+                                  ? msg.deliveryError ?? "Delivery failed"
+                                  : `Status: ${msg.deliveryStatus}`
+                              }
+                            >
+                              {msg.deliveryStatus === "failed" ? (
+                                <AlertCircle className="size-3 text-red-400" />
+                              ) : msg.deliveryStatus === "read" ? (
+                                <CheckCheck className="size-3 text-sky-400" />
+                              ) : msg.deliveryStatus === "delivered" ? (
+                                <CheckCheck className="size-3 opacity-80" />
+                              ) : (
+                                <Check className="size-3 opacity-70" />
+                              )}
+                            </span>
+                          )}
                         </div>
                         <p className="whitespace-pre-wrap break-words">{msg.content}</p>
                       </div>

@@ -943,4 +943,254 @@ describe("Omni-Growth CRM backend", () => {
       expect(preparedTeam.trace.audience).toBe("internal");
     }
   });
+
+  it("Phase 5A: tracks delivery statuses monotonically, enforces STOP/START opt-out, and manages templates", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({
+      subject: "owner-5a",
+      tokenIdentifier: "test|owner-5a",
+      name: "Owner 5A",
+      email: "owner5a@example.com",
+    });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    const workspaceId = await owner.mutation(api.workspaces.create, {
+      name: "Phase 5A Workspace",
+    });
+    const channelId = await owner.mutation(
+      api.channels.createWorkspaceWhatsAppChannel,
+      { workspaceId, label: "Sales WA" },
+    );
+
+    // 1. Inbound message + outbound human reply with delivery status tracking
+    const inbound = await t.mutation(internal.crm.recordInboundFromWhatsApp, {
+      workspaceId,
+      channelId,
+      externalJid: "6281234567890@s.whatsapp.net",
+      senderName: "Budi",
+      content: "Hi, interested in pricing",
+    });
+    expect(inbound.shouldAiReply).toBe(true);
+
+    await owner.mutation(api.crm.sendHumanReply, {
+      conversationId: inbound.conversationId,
+      workspaceId,
+      content: "Sure Budi, sending details!",
+      externalMessageId: "wamid.123",
+      deliveryStatus: "sent",
+    });
+
+    await t.mutation(internal.crm.updateMessageDeliveryStatus, {
+      externalMessageId: "wamid.123",
+      status: "delivered",
+    });
+    await t.mutation(internal.crm.updateMessageDeliveryStatus, {
+      externalMessageId: "wamid.123",
+      status: "read",
+    });
+    // Out-of-order older "sent" status must NOT downgrade "read"
+    await t.mutation(internal.crm.updateMessageDeliveryStatus, {
+      externalMessageId: "wamid.123",
+      status: "sent",
+    });
+
+    const conv = await owner.query(api.crm.getConversation, {
+      conversationId: inbound.conversationId,
+      workspaceId,
+    });
+    const outboundMsg = conv.messages.find((m) => m.externalMessageId === "wamid.123");
+    expect(outboundMsg?.deliveryStatus).toBe("read");
+    expect(outboundMsg?.deliveredAt).toBeDefined();
+    expect(outboundMsg?.readAt).toBeDefined();
+
+    // 2. Opt-out via BERHENTI blocks AI replies and excludes from broadcasts
+    const optOutRes = await t.mutation(internal.crm.recordInboundFromWhatsApp, {
+      workspaceId,
+      channelId,
+      externalJid: "6281234567890@s.whatsapp.net",
+      senderName: "Budi",
+      content: "BERHENTI!",
+    });
+    expect(optOutRes.optedOut).toBe(true);
+    expect(optOutRes.shouldAiReply).toBe(false);
+    expect(optOutRes.optOutReply).toContain("START");
+
+    const broadcastId = await owner.mutation(api.crm.createBroadcast, {
+      workspaceId,
+      name: "Promo Blast",
+      channelId,
+      messageTemplate: "Hi {{name}}, promo!",
+    });
+    const broadcasts = await owner.query(api.crm.listBroadcasts, { workspaceId });
+    const createdBroadcast = broadcasts.find((b) => b._id === broadcastId);
+    expect(createdBroadcast?.recipientCount).toBe(0);
+    expect(createdBroadcast?.excludedOptOutCount).toBe(1);
+
+    // Re-subscribe via START
+    const optInRes = await t.mutation(internal.crm.recordInboundFromWhatsApp, {
+      workspaceId,
+      channelId,
+      externalJid: "6281234567890@s.whatsapp.net",
+      senderName: "Budi",
+      content: "START",
+    });
+    expect(optInRes.optedOut).toBe(false);
+
+    // 3. Templates CRUD & Sync
+    const syncRes = await owner.mutation(api.crm.syncTemplates, {
+      workspaceId,
+      channelId,
+    });
+    expect(syncRes.seeded).toBeGreaterThanOrEqual(3);
+
+    const tplId = await owner.mutation(api.crm.upsertTemplate, {
+      workspaceId,
+      name: "custom_followup",
+      category: "utility",
+      body: "Hi {{name}} from {{company}}, checking in!",
+    });
+    const templates = await owner.query(api.crm.listTemplates, { workspaceId });
+    const customTpl = templates.find((tpl) => tpl._id === tplId);
+    expect(customTpl?.variables).toEqual(["name", "company"]);
+
+    await owner.mutation(api.crm.deleteTemplate, {
+      templateId: tplId,
+      workspaceId,
+    });
+    const afterDelete = await owner.query(api.crm.listTemplates, { workspaceId });
+    expect(afterDelete.some((tpl) => tpl._id === tplId)).toBe(false);
+  });
+
+  it("Phase 5B: enrolls timed follow-up sequences, stops on reply, and attributes Won revenue to Company Brain", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({
+      subject: "owner-5b",
+      tokenIdentifier: "test|owner-5b",
+      name: "Owner 5B",
+      email: "owner5b@example.com",
+    });
+    await owner.mutation(api.users.updateCurrentUser, {});
+    const workspaceId = await owner.mutation(api.workspaces.create, {
+      name: "Phase 5B Workspace",
+    });
+    const channelId = await owner.mutation(
+      api.channels.createWorkspaceWhatsAppChannel,
+      { workspaceId, label: "Growth WA" },
+    );
+
+    await owner.mutation(api.crm.ensureDefaults, { workspaceId });
+    const pipelines = await owner.query(api.crm.listPipelines, { workspaceId });
+    const pipeline = pipelines[0]!;
+
+    // 1. Create Lead Form & submit a lead
+    const formId = await owner.mutation(api.crm_intake.upsertLeadForm, {
+      workspaceId,
+      name: "Solar Quote Form",
+      slug: "solar-quote-5b",
+      pipelineId: pipeline._id,
+      stageId: "new_lead",
+      fields: [
+        { id: "name", label: "Name", type: "text", required: true, mapTo: "name" },
+        { id: "phone", label: "Phone", type: "phone", required: true, mapTo: "phone" },
+      ],
+      afterSubmitAction: "message",
+      status: "active",
+    });
+
+    await t.mutation(api.crm_intake.submitPublicLeadForm, {
+      slug: "solar-quote-5b",
+      values: { name: "Sari", phone: "6281199887766" },
+    });
+
+    const contacts = await owner.query(api.crm.listContacts, { workspaceId });
+    const sari = contacts.find((c) => c.name === "Sari")!;
+    expect(sari.sourceFormId).toBe(formId);
+    expect(sari.sourceFormName).toBe("Solar Quote Form");
+
+    // Set deal value and move to Won -> attributes to Company Brain
+    await owner.mutation(api.crm.updateContact, {
+      contactId: sari._id,
+      workspaceId,
+      dealValue: 2500,
+      currency: "USD",
+    });
+    await owner.mutation(api.crm.moveContactStage, {
+      contactId: sari._id,
+      stageId: "won",
+      workspaceId,
+    });
+
+    const attribution = await owner.query(api.crm.getRevenueAttributionSummary, {
+      workspaceId,
+    });
+    expect(attribution.totalWonDeals).toBe(1);
+    expect(attribution.totalWonValue).toBe(2500);
+    expect(attribution.bySource[0]?.sourceName).toBe("Solar Quote Form");
+
+    const brainMemories = await t.run(async (ctx) =>
+      ctx.db
+        .query("companyMemories")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+        .collect(),
+    );
+    expect(
+      brainMemories.some(
+        (m) => m.text.includes("Won deal: Sari") && m.text.includes("Solar Quote Form"),
+      ),
+    ).toBe(true);
+
+    // 2. Broadcast with timed follow-up sequence
+    const broadcastId = await owner.mutation(api.crm.createBroadcast, {
+      workspaceId,
+      name: "Follow-up Blast",
+      channelId,
+      messageTemplate: "Hi [name], special offer!",
+      followUpSteps: [
+        { id: "step1", delayHours: 24, messageTemplate: "Checking in [name]!" },
+        { id: "step2", delayHours: 48, messageTemplate: "Last call [name]!" },
+      ],
+    });
+
+    await owner.mutation(api.crm.recordBroadcastStepResult, {
+      broadcastId,
+      workspaceId,
+      delivered: true,
+      contactId: sari._id,
+    });
+
+    let enrollments = await owner.query(api.crm.listSequenceEnrollments, {
+      workspaceId,
+    });
+    expect(enrollments).toHaveLength(1);
+    expect(enrollments[0]?.status).toBe("active");
+
+    // Force enrollment due now and run cron processor
+    await t.run(async (ctx) => {
+      await ctx.db.patch("crmSequenceEnrollments", enrollments[0]!._id, {
+        nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+    });
+    const seqRes = await t.mutation(internal.crm.processDueSequenceSteps, {});
+    expect(seqRes.queued).toBe(1);
+
+    const outbox = await t.run(async (ctx) =>
+      ctx.db
+        .query("crmWhatsappOutbox")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+        .collect(),
+    );
+    expect(outbox.some((o) => o.kind === "sequence_followup" && o.text === "Checking in Sari!")).toBe(true);
+
+    // Inbound reply stops remaining sequence steps
+    await t.mutation(internal.crm.recordInboundFromWhatsApp, {
+      workspaceId,
+      channelId,
+      externalJid: "6281199887766@s.whatsapp.net",
+      senderName: "Sari",
+      content: "Yes, send invoice please!",
+    });
+    enrollments = await owner.query(api.crm.listSequenceEnrollments, {
+      workspaceId,
+    });
+    expect(enrollments[0]?.status).toBe("replied");
+  });
 });
