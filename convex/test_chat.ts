@@ -8,7 +8,7 @@ import { cleanConfig, pickConfig, resolveEffectiveSettings } from "./lib/agent_c
 import { loadWorkspaceSettings } from "./lib/workspace_settings";
 import { buildPageContextBlock, cleanPageContext } from "./lib/page_context";
 import { cleanText } from "./lib/validation";
-import { MODEL_IDS, resolveOpenAiKey, type ChatMessage } from "./lib/gateway";
+import { formatAiRunError, MODEL_IDS, resolveOpenAiKey, type ChatMessage } from "./lib/gateway";
 import { newStreamState, streamReply } from "./lib/stream_run";
 import { buildSystemPrompt } from "./lib/prompt";
 import { loadCompanyContextForRun } from "./lib/company_context";
@@ -341,11 +341,7 @@ export const run = internalAction({
       if (completed) await flush("done");
     } catch (error) {
       console.error("Test chat run failed", error);
-      const raw = error instanceof Error ? error.message : "";
-      const friendly = /api key|not configured|401|unauthorized/i.test(raw)
-        ? "No AI provider API key is configured yet, so the model could not respond. Add an OpenAI or OpenRouter key in Platform Config or environment settings."
-        : "The model could not respond. Please try again.";
-      await flush("error", friendly);
+      await flush("error", formatAiRunError(error));
     }
     return null;
   },

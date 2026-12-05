@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { ensureChiefOfStaffForWorkspace } from "./agents";
+import { ensureMarketingStrategist } from "./marketing";
 import { cleanConfig, DEFAULT_CONFIG } from "./lib/agent_config";
 import { requireAdminRole, requireMember } from "./lib/auth";
 import { assertWithinLimit } from "./lib/billing";
@@ -122,6 +123,7 @@ export const startInMeetingRoom = mutation({
       : "member_personal";
 
     const cosAgentId = await ensureChiefOfStaffForWorkspace(ctx, args.workspaceId, user._id);
+    await ensureMarketingStrategist(ctx, args.workspaceId);
     const cosAgent = await ctx.db.get("agents", cosAgentId);
 
     const rooms = await ctx.db

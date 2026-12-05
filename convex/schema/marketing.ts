@@ -26,6 +26,7 @@ export const marketingTables = {
     goal: v.optional(v.string()),
     offerSummary: v.optional(v.string()),
     status: marketingCampaignStatus,
+    roomId: v.optional(v.id("rooms")),
     proposedDeliverables: v.array(
       v.object({
         id: v.string(),

@@ -54,7 +54,7 @@ import AutomationsTab from "./_components/automations-tab.tsx";
 import BookingsTab from "./_components/bookings-tab.tsx";
 import CatalogTab from "./_components/catalog-tab.tsx";
 import MarketingOverviewTab from "./_components/marketing-overview-tab.tsx";
-import MarketingSuiteTab, { type MarketingFolder } from "./_components/marketing-suite-tab.tsx";
+import MarketingProjectsTab from "./_components/marketing-projects-tab.tsx";
 import {
   applyAutomationPatchToDraft,
   createBlankAutomationDraft,
@@ -96,7 +96,7 @@ const VALID_TABS = new Set<GrowthTab>([
 
 const TAB_LABELS: Record<GrowthTab, string> = {
   overview: "Overview",
-  suite: "Marketing Suite",
+  suite: "Marketing Projects",
   inbox: "Inbox",
   pipeline: "Pipeline",
   contacts: "Contacts",
@@ -151,9 +151,9 @@ export default function GrowthCrmPage({
     api.crm_copilot.markFollowDirectiveApplied,
   );
 
-  const [suiteSelection, setSuiteSelection] = useState<{
+  const [, setSuiteSelection] = useState<{
     seq: number;
-    folder?: MarketingFolder;
+    folder?: string;
     title?: string;
     campaignId?: Id<"marketingCampaigns">;
   } | null>(null);
@@ -564,6 +564,7 @@ export default function GrowthCrmPage({
         archiving={false}
         onToggleArchive={() => {}}
         isApp
+        facilitatorMode={Boolean(room.facilitatorMode)}
         onPendingCrmDirective={handlePendingCrmDirective}
         onJumpToCrmDirective={applyCrmDirective}
         onExternalBuildPatch={handleExternalBuildPatch}
@@ -660,7 +661,7 @@ export default function GrowthCrmPage({
               {allowedTabs.has("suite") && (
                 <TabsTrigger value="suite" className="cursor-pointer gap-1.5">
                   <FolderKanban className="size-3.5" />
-                  <span>Marketing Suite</span>
+                  <span>Marketing Projects</span>
                 </TabsTrigger>
               )}
               {allowedTabs.has("inbox") && (
@@ -756,16 +757,15 @@ export default function GrowthCrmPage({
             />
           </TabsContent>
 
-          <TabsContent value="suite" className="mt-0 min-h-0 flex-1 overflow-hidden">
-            <MarketingSuiteTab
+          <TabsContent value="suite" className="mt-0 min-h-0 flex-1 overflow-auto">
+            <MarketingProjectsTab
               workspaceId={wsId}
-              initialSelection={suiteSelection}
-              onQuoteToStrategist={(quoteText) => {
+              onAskCopilot={(prompt) => {
                 if (isMobileOrTablet) setMobileChatOpen(true);
                 else rightPane?.setOpen(true);
                 setQueuedChatPrompt({
-                  id: `quote-${Date.now()}`,
-                  text: quoteText,
+                  id: `mkt-proj-${Date.now()}`,
+                  text: prompt,
                 });
                 setFocusComposerSignal((n) => n + 1);
               }}

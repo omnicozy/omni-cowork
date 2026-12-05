@@ -11,14 +11,17 @@ import {
   CHIEF_OF_STAFF_DESCRIPTION,
   CHIEF_OF_STAFF_ROLE,
   CHIEF_OF_STAFF_STARTER_PROMPTS,
+  GROWTH_ASSISTANT_CORE_INSTRUCTIONS,
   isChiefOfStaff,
   isLoungeBartender,
+  isMarketingStrategist,
   isSystemAgent,
 } from "./lib/chief_of_staff";
 import { agentConfig } from "./schema/agents";
 import { removeAgentFromRooms } from "./rooms";
 import { assertWithinLimit } from "./lib/billing";
 import { loadWorkspaceSettings } from "./lib/workspace_settings";
+import { ensureMarketingStrategist } from "./marketing";
 
 const AGENT_COLORS = ["vermilion", "teal", "indigo", "amber", "rose", "olive"];
 const MAX_AGENTS_LISTED = 200;
@@ -78,7 +81,9 @@ export const ensureChiefOfStaff = mutation({
   args: { workspaceId: v.id("workspaces") },
   handler: async (ctx, args) => {
     const { user } = await requireMember(ctx, args.workspaceId);
-    return await ensureChiefOfStaffForWorkspace(ctx, args.workspaceId, user._id);
+    const cosId = await ensureChiefOfStaffForWorkspace(ctx, args.workspaceId, user._id);
+    await ensureMarketingStrategist(ctx, args.workspaceId);
+    return cosId;
   },
 });
 
@@ -94,9 +99,8 @@ export const list = query({
       (a) => a.scope !== "project" && !isLoungeBartender(a),
     );
     const sorted = [...workforceAgents].sort((a, b) => {
-      const aCos = isChiefOfStaff(a) ? 0 : 1;
-      const bCos = isChiefOfStaff(b) ? 0 : 1;
-      return aCos - bCos;
+      const rank = (x: typeof a) => (isChiefOfStaff(x) ? 0 : isMarketingStrategist(x) ? 1 : 2);
+      return rank(a) - rank(b);
     });
     return sorted.map((a) => ({
       _id: a._id,
@@ -287,6 +291,14 @@ export const saveDraft = mutation({
           ? `${CHIEF_OF_STAFF_CORE_INSTRUCTIONS}\n\n${extra}`
           : CHIEF_OF_STAFF_CORE_INSTRUCTIONS;
       }
+    } else if (isMarketingStrategist(agent)) {
+      cleaned.enabled = true;
+      if (!cleaned.instructions.includes(GROWTH_ASSISTANT_CORE_INSTRUCTIONS)) {
+        const extra = cleaned.instructions.trim();
+        cleaned.instructions = extra
+          ? `${GROWTH_ASSISTANT_CORE_INSTRUCTIONS}\n\n${extra}`
+          : GROWTH_ASSISTANT_CORE_INSTRUCTIONS;
+      }
     }
     await ctx.db.patch("agents", args.agentId, cleaned);
     return null;
@@ -352,7 +364,7 @@ export const rename = mutation({
   args: { agentId: v.id("agents"), name: v.string() },
   handler: async (ctx, args) => {
     const agent = await requireAgentAccess(ctx, args.agentId);
-    if (isChiefOfStaff(agent)) {
+    if (isChiefOfStaff(agent) || isMarketingStrategist(agent)) {
       await requireAdminRole(ctx, agent.workspaceId);
     } else {
       await requireEditorRole(ctx, agent.workspaceId);
@@ -506,6 +518,12 @@ export const remove = mutation({
       throw new ConvexError({
         code: "BAD_REQUEST",
         message: "Your Chief of Staff is built into the workspace and cannot be deleted.",
+      });
+    }
+    if (isMarketingStrategist(agent)) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Your Growth Assistant is built into the workspace and cannot be deleted.",
       });
     }
     await deleteAgentCascade(ctx, agent);

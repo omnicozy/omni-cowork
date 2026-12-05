@@ -106,7 +106,9 @@ export default function MoreSection() {
         hint={
           agent.systemRole === "chief_of_staff"
             ? "Your Chief of Staff stays active across the workspace so it is always ready to help."
-            : "Deactivated agents ignore rooms, triggers and hand-offs. Save your changes to apply."
+            : agent.systemRole === "marketing_strategist"
+              ? "Your Growth Assistant stays active across Marketing and Sales & Operations so it is always ready to help."
+              : "Deactivated agents ignore rooms, triggers and hand-offs. Save your changes to apply."
         }
       >
         <div className="flex items-center justify-between">
@@ -115,7 +117,10 @@ export default function MoreSection() {
           </Label>
           <Switch
             id="agent-enabled"
-            disabled={agent.systemRole === "chief_of_staff"}
+            disabled={
+              agent.systemRole === "chief_of_staff" ||
+              agent.systemRole === "marketing_strategist"
+            }
             checked={draft.enabled}
             onCheckedChange={(c) => setField("enabled", c)}
           />

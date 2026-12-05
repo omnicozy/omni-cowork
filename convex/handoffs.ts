@@ -4,7 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { requireAgentAccess, requireEditorRole, requireUser } from "./lib/auth";
 import { cleanConfig, pickConfig } from "./lib/agent_config";
 import { assertWithinLimit } from "./lib/billing";
-import { isChiefOfStaff } from "./lib/chief_of_staff";
+import { isSystemAgent } from "./lib/chief_of_staff";
 import { chunkText } from "./lib/knowledge";
 import { cleanText } from "./lib/validation";
 import type { AgentConfig } from "./schema/agents";
@@ -207,7 +207,7 @@ async function deployToTargetWorkspace(
   }
 
   const customCount = existingInTarget.filter(
-    (a) => !isChiefOfStaff(a) && a.scope !== "project",
+    (a) => !isSystemAgent(a) && a.scope !== "project",
   ).length;
   await assertWithinLimit(ctx, args.targetWorkspaceId, "agents", customCount);
 

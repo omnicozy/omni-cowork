@@ -278,6 +278,7 @@ describe("shared rooms", () => {
       "Research Analyst": "Coffee is life!",
       "Client Success": "Matcha wins!",
       "Chief of Staff": "Both are great!",
+      "Growth Assistant": "Espresso keeps campaigns moving!",
       Jaxx: "Bartender's got a joke for you!",
     });
 

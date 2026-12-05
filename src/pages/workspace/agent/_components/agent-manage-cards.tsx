@@ -45,18 +45,30 @@ export function AgentNameCard() {
   };
 
   const isCos = agent.systemRole === "chief_of_staff";
-  const setup = useQuery(api.assistant.getSetupStatus, isCos ? { workspaceId: agent.workspaceId } : "skip");
-  const cosLocked = isCos && setup !== undefined && !setup.isAdmin;
+  const isGrowthAssistant = agent.systemRole === "marketing_strategist";
+  const isBuiltIn = isCos || isGrowthAssistant;
+  const setup = useQuery(api.assistant.getSetupStatus, isBuiltIn ? { workspaceId: agent.workspaceId } : "skip");
+  const cosLocked = isBuiltIn && setup !== undefined && !setup.isAdmin;
 
   return (
     <SectionCard
-      title={isCos ? "Chief of Staff name" : "Agent name"}
+      title={
+        isCos
+          ? "Chief of Staff name"
+          : isGrowthAssistant
+            ? "Growth Assistant name"
+            : "Agent name"
+      }
       hint={
         isCos
           ? cosLocked
             ? "Only workspace admins can rename the Chief of Staff."
             : "Set the workspace-wide name for your Chief of Staff (for example: Agy, Mira, or Atlas). Admins only."
-          : undefined
+          : isGrowthAssistant
+            ? cosLocked
+              ? "Only workspace admins can rename the Growth Assistant."
+              : "Set the workspace-wide name for your Growth Assistant. Admins only."
+            : undefined
       }
     >
       <div className="space-y-2">
@@ -90,6 +102,16 @@ export function DeleteAgentCard() {
       <SectionCard title="Built-in Chief of Staff">
         <p className="text-sm text-muted-foreground">
           Your Chief of Staff is built into this workspace to guide onboarding, Projects, and the Chrome Side Panel, so it cannot be deleted.
+        </p>
+      </SectionCard>
+    );
+  }
+
+  if (agent.systemRole === "marketing_strategist") {
+    return (
+      <SectionCard title="Built-in Growth Assistant">
+        <p className="text-sm text-muted-foreground">
+          Your Growth Assistant is built into this workspace to guide Marketing and Sales &amp; Operations, so it cannot be deleted.
         </p>
       </SectionCard>
     );

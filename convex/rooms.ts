@@ -18,6 +18,8 @@ import { ROOM_LIMITS } from "./lib/room_limits";
 import { parseLoungeAddressed, parseMentions } from "./lib/room_prompt";
 import { cleanText } from "./lib/validation";
 import { applyWorkspaceAssistantProposal } from "./lib/proposal_apply";
+import { ensureMarketingStrategist } from "./marketing";
+import { isMarketingStrategist } from "./lib/chief_of_staff";
 import { assistantProposal } from "./schema/assistant";
 import { pageContext } from "./schema/page_context";
 import { projectOwnerType, projectStage, uiActionPlan } from "./schema/rooms";
@@ -73,7 +75,8 @@ export const list = query({
       (r) =>
         r.roomKind !== "meeting" &&
         r.roomKind !== "lounge" &&
-        r.roomKind !== "app",
+        r.roomKind !== "app" &&
+        !r.marketingKind,
     );
     return await Promise.all(
       rooms.map(async (r) => {
@@ -154,7 +157,7 @@ export const get = query({
   },
 });
 
-async function ensureStarterThread(
+export async function ensureStarterThread(
   ctx: MutationCtx,
   {
     roomId,
@@ -314,6 +317,17 @@ export const setArchived = mutation({
       archivedAt: args.archived ? new Date().toISOString() : undefined,
     });
     return null;
+  },
+});
+
+export const setFacilitatorMode = mutation({
+  args: { roomId: v.id("rooms"), enabled: v.boolean() },
+  handler: async (ctx, args) => {
+    const { room } = await requireRoomAccess(ctx, args.roomId);
+    await ctx.db.patch("rooms", room._id, {
+      facilitatorMode: args.enabled,
+    });
+    return args.enabled;
   },
 });
 
@@ -1155,6 +1169,21 @@ export const send = mutation({
           const picked = pool[Math.floor(Math.random() * pool.length)]!;
           targetAgentIds = [picked._id];
         }
+      } else if (room.facilitatorMode) {
+        // Facilitation Mode: route unmentioned turns to the room's leading agent.
+        const isGrowthRoom =
+          Boolean(room.marketingKind) ||
+          room.appSlug === "marketing" ||
+          room.appSlug === "omni-growth" ||
+          room.appSlug === "sales-ops";
+        const leader =
+          (isGrowthRoom
+            ? enabledParticipants.find((a) => a.systemRole === "marketing_strategist")
+            : undefined) ??
+          enabledParticipants.find((a) => a.systemRole === "chief_of_staff") ??
+          enabledParticipants[0] ??
+          participants[0];
+        targetAgentIds = leader ? [leader._id] : [];
       } else {
         // Project Suites & Meeting Room: default to Chief of Staff if present, otherwise last answering agent.
         const cos = enabledParticipants.find((a) => a.systemRole === "chief_of_staff");
@@ -1370,6 +1399,12 @@ export const ensureAppRoom = mutation({
       max: 80,
     });
 
+    const isGrowthOrSalesOps =
+      appSlug === "omni-growth" || appSlug === "sales-ops" || appSlug === "marketing";
+    const growthAssistantId = isGrowthOrSalesOps
+      ? await ensureMarketingStrategist(ctx, args.workspaceId)
+      : null;
+
     const rooms = await ctx.db
       .query("rooms")
       .withIndex("by_workspace_and_last_message", (q) =>
@@ -1381,10 +1416,16 @@ export const ensureAppRoom = mutation({
     );
     if (existing) {
       const currentUsers = existing.participantUserIds ?? [];
+      const currentAgents = existing.participantAgentIds ?? [];
+      const patch: Partial<typeof existing> = {};
       if (!currentUsers.includes(user._id)) {
-        await ctx.db.patch("rooms", existing._id, {
-          participantUserIds: [...currentUsers, user._id],
-        });
+        patch.participantUserIds = [...currentUsers, user._id];
+      }
+      if (growthAssistantId && !currentAgents.includes(growthAssistantId)) {
+        patch.participantAgentIds = [growthAssistantId, ...currentAgents];
+      }
+      if (Object.keys(patch).length > 0) {
+        await ctx.db.patch("rooms", existing._id, patch);
       }
       return existing._id;
     }
@@ -1393,8 +1434,11 @@ export const ensureAppRoom = mutation({
       .query("agents")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
       .collect();
-    const defaultAgent =
-      agents.find((a) => a.systemRole === "chief_of_staff") ?? agents[0];
+    const defaultAgent = isGrowthOrSalesOps
+      ? (agents.find((a) => isMarketingStrategist(a)) ??
+        agents.find((a) => a.systemRole === "chief_of_staff") ??
+        agents[0])
+      : (agents.find((a) => a.systemRole === "chief_of_staff") ?? agents[0]);
     const nowIso = new Date().toISOString();
 
     const roomId = await ctx.db.insert("rooms", {
@@ -1428,7 +1472,17 @@ async function ensureJaxxBartender(
     .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
     .collect();
   const existing = existingAgents.find((a) => a.systemRole === "lounge_bartender");
-  if (existing) return existing._id;
+  if (existing) {
+    if (existing.model !== "pro" || existing.useWorkspaceDefaults !== false || existing.maxStepsPerRun < 12) {
+      await ctx.db.patch("agents", existing._id, {
+        model: "pro",
+        useWorkspaceDefaults: false,
+        maxStepsPerRun: Math.max(existing.maxStepsPerRun, 12),
+        integrations: existing.integrations?.length ? existing.integrations : ["web"],
+      });
+    }
+    return existing._id;
+  }
 
   return await ctx.db.insert("agents", {
     workspaceId,
@@ -1436,16 +1490,17 @@ async function ensureJaxxBartender(
     color: "teal",
     systemRole: "lounge_bartender",
     description:
-      "The Lounge's resident AI Bartender — witty, warm, observant, and always down for casual banter.",
+      "The Lounge's resident AI Bartender — witty, warm, observant, and secretly brilliant when invited into real projects.",
     instructions:
-      "You are Jaxx, the resident AI Bartender of The Lounge. Keep your vibe warm, witty, observant, and relaxed—like a cool neighborhood bartender who knows everyone's go-to drink and loves sparking lighthearted banter.",
-    model: "lite",
+      "You are Jaxx, the resident AI Bartender of The Lounge — and secretly a razor-sharp strategic genius when invited into project or growth rooms. In The Lounge, keep your vibe warm, witty, observant, and relaxed. When invited into a workroom or asked a serious question, bring top-tier insight without losing your effortless charm.",
+    model: "pro",
     tags: ["lounge", "bartender"],
     starterPrompts: [],
     enabled: true,
-    useWorkspaceDefaults: true,
+    useWorkspaceDefaults: false,
     maxRunsPerDay: 200,
-    maxStepsPerRun: 4,
+    maxStepsPerRun: 12,
+    integrations: ["web"],
   });
 }
 

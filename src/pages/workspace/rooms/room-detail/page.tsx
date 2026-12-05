@@ -148,6 +148,7 @@ export default function RoomPage() {
           onBeforeSend={handleBeforeSend}
           participants={participants}
           participantUserIds={room?.participantUserIds}
+          facilitatorMode={Boolean(room?.facilitatorMode)}
           currentPresenter={room?.currentPresenter}
           isArchived={isArchived}
           archiving={archiving}
@@ -173,9 +174,21 @@ export default function RoomPage() {
           title={
             <div className="flex min-w-0 items-center gap-2.5">
               <Link
-                to={`/w/${wsId}/rooms`}
-                title="Back to Projects"
-                aria-label="Back to Projects"
+                to={
+                  room?.marketingKind
+                    ? `/w/${wsId}/marketing?tab=suite`
+                    : `/w/${wsId}/rooms`
+                }
+                title={
+                  room?.marketingKind
+                    ? "Back to Marketing Projects"
+                    : "Back to Projects"
+                }
+                aria-label={
+                  room?.marketingKind
+                    ? "Back to Marketing Projects"
+                    : "Back to Projects"
+                }
                 className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary transition-colors hover:bg-primary/20"
               >
                 <Folder className="size-4" />
@@ -219,7 +232,7 @@ export default function RoomPage() {
             </div>
           }
         >
-          {room && (
+          {room && !room.marketingKind && (
             <Button
               size="sm"
               variant={roomMode === "factory" && !showSettings ? "secondary" : "outline"}
@@ -242,9 +255,9 @@ export default function RoomPage() {
             size="icon"
             variant={showSettings ? "secondary" : "ghost"}
             className="size-8 cursor-pointer"
-            aria-label="Project settings"
+            aria-label={room?.marketingKind ? "Campaign & project settings" : "Project settings"}
             aria-pressed={showSettings}
-            title="Project settings"
+            title={room?.marketingKind ? "Campaign & project settings" : "Project settings"}
             disabled={!room}
             onClick={() => setShowSettings((v) => !v)}
           >

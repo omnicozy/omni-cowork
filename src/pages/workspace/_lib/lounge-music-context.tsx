@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -13,6 +14,7 @@ import {
 
 const LOUNGE_PLAYLIST_ID = "PLKil_dFG_87Sqm1tGYQ0gmOZOdDSYbgSw";
 const KEEP_PLAYING_KEY = "lounge:keep-playing";
+const SHUFFLE_KEY = "lounge:shuffle";
 
 export function LoungeMusicProvider({
   children,
@@ -31,7 +33,16 @@ export function LoungeMusicProvider({
       return false;
     }
   });
+  const [shuffle, setShuffle] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(SHUFFLE_KEY);
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
   const [trackTitle, setTrackTitle] = useState<string | null>(null);
+  const controlsRef = useRef<{ next: () => void; prev: () => void } | null>(null);
 
   useEffect(() => {
     try {
@@ -40,6 +51,14 @@ export function LoungeMusicProvider({
       // ignore storage errors
     }
   }, [keepPlaying]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SHUFFLE_KEY, String(shuffle));
+    } catch {
+      // ignore storage errors
+    }
+  }, [shuffle]);
 
   // If the user navigates away from The Lounge without "Keep Playing" enabled, pause music.
   useEffect(() => {
@@ -50,15 +69,27 @@ export function LoungeMusicProvider({
     }
   }, [isLoungeRoute, keepPlaying]);
 
+  const nextTrack = useCallback(() => {
+    controlsRef.current?.next();
+  }, []);
+
+  const prevTrack = useCallback(() => {
+    controlsRef.current?.prev();
+  }, []);
+
   const value = useMemo<LoungeMusicContextValue>(
     () => ({
       lofiOn,
       setLofiOn,
       keepPlaying,
       setKeepPlaying,
+      shuffle,
+      setShuffle,
+      nextTrack,
+      prevTrack,
       trackTitle,
     }),
-    [lofiOn, keepPlaying, trackTitle],
+    [lofiOn, keepPlaying, shuffle, nextTrack, prevTrack, trackTitle],
   );
 
   return (
@@ -67,7 +98,11 @@ export function LoungeMusicProvider({
       <LoungeYoutubePlayer
         playlistId={LOUNGE_PLAYLIST_ID}
         playing={lofiOn}
+        shuffle={shuffle}
         onTrackChange={setTrackTitle}
+        onControlsReady={(c) => {
+          controlsRef.current = c;
+        }}
       />
     </LoungeMusicContext.Provider>
   );

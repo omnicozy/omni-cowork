@@ -5,6 +5,10 @@ export type LoungeMusicContextValue = {
   setLofiOn: (next: boolean | ((prev: boolean) => boolean)) => void;
   keepPlaying: boolean;
   setKeepPlaying: (next: boolean | ((prev: boolean) => boolean)) => void;
+  shuffle: boolean;
+  setShuffle: (next: boolean | ((prev: boolean) => boolean)) => void;
+  nextTrack: () => void;
+  prevTrack: () => void;
   trackTitle: string | null;
 };
 

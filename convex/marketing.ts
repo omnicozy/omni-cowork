@@ -3,26 +3,19 @@ import { internalMutation, mutation, query, type MutationCtx } from "./_generate
 import type { Id } from "./_generated/dataModel";
 import { assertSameWorkspace, requireEditorRole, requireMember } from "./lib/auth";
 import { assertNotSuspended } from "./lib/billing";
-import { MARKETING_STRATEGIST_ROLE } from "./lib/chief_of_staff";
+import {
+  GROWTH_ASSISTANT_COLOR,
+  GROWTH_ASSISTANT_CORE_INSTRUCTIONS,
+  GROWTH_ASSISTANT_DEFAULT_NAME,
+  GROWTH_ASSISTANT_DESCRIPTION,
+  GROWTH_ASSISTANT_STARTER_PROMPTS,
+  MARKETING_STRATEGIST_ROLE,
+} from "./lib/chief_of_staff";
 import { cleanText } from "./lib/validation";
 import { marketingCampaignStatus, marketingDocFolder } from "./schema/marketing";
 
-const MARKETING_STRATEGIST_INSTRUCTIONS = [
-  "You are the Marketing Strategist in OMNI-COWORK — a senior, practical growth & digital marketing partner.",
-  "",
-  "Your built-in expertise covers the full end-to-end B2B & B2C growth engine:",
-  "1. Groundworks: Discovery & diagnostics, Market & Competitive Positioning, Category Design, Brand Voice, Ideal Customer Profile (ICP) & Jobs-To-Be-Done, Core Offer & Monetization Design (B2B buying committees vs B2C triggers/loyalty).",
-  "2. Reach: Inbound SEO & topic clusters, content & short-form video calendars, lead magnets, paid search (PPC) & paid social creative matrices, ABM (B2B), influencer/creator partnerships (B2C), and webinars/events.",
-  "3. Acquisition: Lead form optimization, automated lead scoring, round-robin WhatsApp routing, outbound email/WhatsApp cadences, and qualification.",
-  "4. Conversion & Retention: Solution pitching, proposals/ROI cases, onboarding/time-to-value, QBRs/replenishment, churn interception, and review/referral growth loops.",
-  "5. Expansion & Analytics: Tag/pixel tracking (Meta, GA4, TikTok), UTM attribution, CRO/A-B testing, and webhook/data hygiene.",
-  "",
-  "How you work with the user:",
-  "- Always check Company Brain and Marketing Brain first (using knowledge search) so you never ask for details the user already provided during onboarding.",
-  "- Adapt all advice and deliverables to the workspace's Business Type / Industry and Customer Focus (B2C vs B2B).",
-  "- When the user asks to run a Marketing Diagnostic or start a campaign (e.g. 'Let\\'s start the Q4 year-end discount campaign'), propose concrete, high-impact deliverables and use `marketing_create_campaign` / `marketing_save_doc` to create the campaign folder and draft documents directly into Marketing Suite.",
-  "- Keep recommendations crisp, jargon-light, and immediately actionable.",
-].join("\n");
+const LEGACY_MARKETING_STRATEGIST_PREFIX =
+  "You are the Marketing Strategist in OMNI-COWORK";
 
 function slugifyCampaign(raw: string): string {
   const slug = raw
@@ -85,29 +78,57 @@ export async function ensureMarketingStrategist(
     .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
     .collect();
   const found = existing.find((a) => a.systemRole === MARKETING_STRATEGIST_ROLE);
-  if (found) return found._id;
+  if (found) {
+    const patch: Partial<typeof found> = {};
+    if (found.name === "Marketing Strategist") {
+      patch.name = GROWTH_ASSISTANT_DEFAULT_NAME;
+    }
+    if (!found.enabled) {
+      patch.enabled = true;
+    }
+    if (found.model === "lite") {
+      patch.model = "pro";
+    }
+    if (!found.tags.includes("built-in")) {
+      patch.tags = [...found.tags.filter((t) => t !== "built-in"), "built-in"].slice(0, 10);
+    }
+    if (!found.instructions.includes(GROWTH_ASSISTANT_CORE_INSTRUCTIONS)) {
+      const trimmed = found.instructions.trim();
+      const isLegacyOnly =
+        trimmed.startsWith(LEGACY_MARKETING_STRATEGIST_PREFIX) &&
+        !trimmed.includes("---");
+      patch.instructions =
+        !trimmed || isLegacyOnly
+          ? GROWTH_ASSISTANT_CORE_INSTRUCTIONS
+          : `${GROWTH_ASSISTANT_CORE_INSTRUCTIONS}\n\n${trimmed}`;
+    }
+    if (found.integrations?.includes("web_search")) {
+      patch.integrations = found.integrations.map((s) =>
+        s === "web_search" ? "web" : s,
+      );
+    }
+    if (Object.keys(patch).length > 0) {
+      await ctx.db.patch("agents", found._id, patch);
+    }
+    return found._id;
+  }
 
   return await ctx.db.insert("agents", {
     workspaceId,
-    name: "Marketing Strategist",
-    color: "vermilion",
+    name: GROWTH_ASSISTANT_DEFAULT_NAME,
+    color: GROWTH_ASSISTANT_COLOR,
     systemRole: MARKETING_STRATEGIST_ROLE,
     scope: "workspace",
-    description:
-      "Your dedicated digital marketing partner preloaded with end-to-end B2B & B2C positioning, campaign planning, copywriting, and CRO expertise.",
-    instructions: MARKETING_STRATEGIST_INSTRUCTIONS,
-    model: "lite",
-    tags: ["marketing", "strategy", "campaigns"],
-    starterPrompts: [
-      "Run a Marketing Diagnostic and propose our priority deliverables.",
-      "Let's start the Q4 year-end discount campaign and suggest deliverables.",
-      "Draft our Ideal Customer Profile (ICP) and Core Offer positioning.",
-    ],
+    description: GROWTH_ASSISTANT_DESCRIPTION,
+    instructions: GROWTH_ASSISTANT_CORE_INSTRUCTIONS,
+    model: "pro",
+    tags: ["growth-assistant", "marketing", "built-in"],
+    starterPrompts: GROWTH_ASSISTANT_STARTER_PROMPTS,
     enabled: true,
     maxRunsPerDay: 200,
     maxStepsPerRun: 6,
     useWorkspaceDefaults: true,
-    integrations: ["web_search"],
+    integrations: ["web"],
   });
 }
 
@@ -163,6 +184,253 @@ export const ensureMarketingRoom = mutation({
       lastMessageAt: nowIso,
     });
     return roomId;
+  },
+});
+
+async function provisionMarketingProjectRoom(
+  ctx: MutationCtx,
+  {
+    workspaceId,
+    userId,
+    name,
+    description,
+    marketingKind,
+    marketingCampaignId,
+    utmCampaign,
+    starterDocs,
+  }: {
+    workspaceId: Id<"workspaces">;
+    userId: Id<"users">;
+    name: string;
+    description?: string;
+    marketingKind: "evergreen" | "campaign";
+    marketingCampaignId?: Id<"marketingCampaigns">;
+    utmCampaign?: string;
+    starterDocs?: Array<{ title: string; content: string }>;
+  },
+): Promise<Id<"rooms">> {
+  const growthAssistantId = await ensureMarketingStrategist(ctx, workspaceId);
+  const nowIso = new Date().toISOString();
+  const roomId = await ctx.db.insert("rooms", {
+    workspaceId,
+    roomKind: "project",
+    marketingKind,
+    marketingCampaignId,
+    utmCampaign,
+    name,
+    description,
+    ownerType: "internal",
+    department: "Marketing",
+    status: "active",
+    participantAgentIds: [growthAssistantId],
+    participantUserIds: [userId],
+    createdBy: userId,
+    lastMessageAt: nowIso,
+  });
+
+  await ctx.db.insert("projectThreads", {
+    roomId,
+    workspaceId,
+    title: "New chat",
+    titleSource: "default",
+    status: "active",
+    pinned: false,
+    createdBy: userId,
+    lastMessageAt: nowIso,
+  });
+
+  let firstCanvasId: Id<"projectCanvasItems"> | undefined;
+  if (starterDocs && starterDocs.length > 0) {
+    for (let i = 0; i < starterDocs.length; i++) {
+      const doc = starterDocs[i]!;
+      const id = await ctx.db.insert("projectCanvasItems", {
+        roomId,
+        workspaceId,
+        kind: "doc",
+        title: doc.title.slice(0, 120),
+        content: doc.content.slice(0, 50_000),
+        updatedBy: "user",
+        updatedAt: nowIso,
+      });
+      if (!firstCanvasId) firstCanvasId = id;
+    }
+    if (firstCanvasId) {
+      await ctx.db.patch("rooms", roomId, { lastActiveCanvasItemId: firstCanvasId });
+    }
+  }
+
+  return roomId;
+}
+
+function buildCampaignBriefMarkdown(
+  name: string,
+  slug: string,
+  goal: string | undefined,
+  offerSummary: string | undefined,
+  deliverables: Array<{ title: string; description: string }>,
+): string {
+  return [
+    `# ${name}`,
+    "",
+    `- **UTM Campaign Tag:** \`utm_campaign=${slug}\``,
+    goal ? `- **Primary Goal:** ${goal}` : null,
+    offerSummary ? `- **Core Offer / Hook:** ${offerSummary}` : null,
+    "",
+    "## Suggested Deliverables",
+    ...deliverables.map((d) => `- [ ] **${d.title}** — ${d.description}`),
+    "",
+    "---",
+    "*Ask Growth Assistant in the chat on the right to draft any of these deliverables directly into this Campaign window.*",
+  ]
+    .filter((line): line is string => line !== null)
+    .join("\n");
+}
+
+export const ensureMarketingProjects = mutation({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    const { user } = await requireMember(ctx, args.workspaceId);
+    const [rooms, campaigns, docs] = await Promise.all([
+      ctx.db
+        .query("rooms")
+        .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
+        .collect(),
+      ctx.db
+        .query("marketingCampaigns")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .collect(),
+      ctx.db
+        .query("marketingDocs")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .collect(),
+    ]);
+
+    let evergreenRoom = rooms.find((r) => r.marketingKind === "evergreen");
+    if (!evergreenRoom) {
+      const foundationDocs = docs
+        .filter((d) => !d.campaignId && d.status !== "archived")
+        .map((d) => ({ title: d.title, content: d.content }));
+      const evergreenId = await provisionMarketingProjectRoom(ctx, {
+        workspaceId: args.workspaceId,
+        userId: user._id,
+        name: "General (Evergreen)",
+        description:
+          "Always-on brand positioning, ICP, core offer, messaging voice, and evergreen assets shared across Marketing & Sales.",
+        marketingKind: "evergreen",
+        starterDocs:
+          foundationDocs.length > 0
+            ? foundationDocs
+            : [
+                {
+                  title: "Brand & Growth Foundations",
+                  content:
+                    "# Brand & Growth Foundations\n\nKeep your evergreen Positioning, Ideal Customer Profile (ICP), Core Offer, and Brand Voice here so every campaign and Sales & Operations agent stays aligned.\n",
+                },
+              ],
+      });
+      evergreenRoom = (await ctx.db.get("rooms", evergreenId)) ?? undefined;
+    }
+
+    for (const c of campaigns) {
+      if (c.roomId) continue;
+      const existingByCampaign = rooms.find((r) => r.marketingCampaignId === c._id);
+      if (existingByCampaign) {
+        await ctx.db.patch("marketingCampaigns", c._id, { roomId: existingByCampaign._id });
+        continue;
+      }
+      const campaignDocs = docs
+        .filter((d) => d.campaignId === c._id && d.status !== "archived")
+        .map((d) => ({ title: d.title, content: d.content }));
+      const briefContent = buildCampaignBriefMarkdown(
+        c.name,
+        c.slug,
+        c.goal,
+        c.offerSummary,
+        c.proposedDeliverables,
+      );
+      const roomId = await provisionMarketingProjectRoom(ctx, {
+        workspaceId: args.workspaceId,
+        userId: user._id,
+        name: c.name,
+        description: c.offerSummary || c.goal || `Marketing campaign (${c.slug})`,
+        marketingKind: "campaign",
+        marketingCampaignId: c._id,
+        utmCampaign: c.slug,
+        starterDocs:
+          campaignDocs.length > 0
+            ? [{ title: "Campaign Brief & Deliverables", content: briefContent }, ...campaignDocs]
+            : [{ title: "Campaign Brief & Deliverables", content: briefContent }],
+      });
+      await ctx.db.patch("marketingCampaigns", c._id, { roomId });
+    }
+
+    return { evergreenRoomId: evergreenRoom?._id ?? null };
+  },
+});
+
+export const listMarketingProjects = query({
+  args: { workspaceId: v.id("workspaces") },
+  handler: async (ctx, args) => {
+    await requireMember(ctx, args.workspaceId);
+    const [allRooms, allCampaigns] = await Promise.all([
+      ctx.db
+        .query("rooms")
+        .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
+        .order("desc")
+        .take(150),
+      ctx.db
+        .query("marketingCampaigns")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", args.workspaceId))
+        .take(150),
+    ]);
+
+    const campaignMap = new Map(allCampaigns.map((c) => [c._id, c]));
+    const marketingRooms = allRooms.filter(
+      (r) => r.marketingKind === "evergreen" || r.marketingKind === "campaign",
+    );
+
+    const enriched = await Promise.all(
+      marketingRooms.map(async (r) => {
+        const [sourceDocs, canvasItems, memories] = await Promise.all([
+          ctx.db
+            .query("projectDocs")
+            .withIndex("by_room", (q) => q.eq("roomId", r._id))
+            .take(100),
+          ctx.db
+            .query("projectCanvasItems")
+            .withIndex("by_room", (q) => q.eq("roomId", r._id))
+            .take(100),
+          ctx.db
+            .query("projectMemories")
+            .withIndex("by_room", (q) => q.eq("roomId", r._id))
+            .take(100),
+        ]);
+        const linkedCampaign = r.marketingCampaignId
+          ? campaignMap.get(r.marketingCampaignId)
+          : undefined;
+        return {
+          _id: r._id,
+          name: r.name,
+          description: r.description ?? "",
+          marketingKind: r.marketingKind!,
+          marketingCampaignId: r.marketingCampaignId ?? null,
+          utmCampaign: r.utmCampaign ?? linkedCampaign?.slug ?? null,
+          campaignStatus: linkedCampaign?.status ?? null,
+          status: r.status ?? ("active" as const),
+          participantAgentIds: r.participantAgentIds,
+          docCount: sourceDocs.length + canvasItems.length,
+          sourceDocCount: sourceDocs.length,
+          canvasCount: canvasItems.length,
+          memoryCount: memories.filter((m) => !m.supersededAt).length,
+          lastMessageAt: r.lastMessageAt,
+        };
+      }),
+    );
+
+    return {
+      evergreen: enriched.find((r) => r.marketingKind === "evergreen") ?? null,
+      campaigns: enriched.filter((r) => r.marketingKind === "campaign"),
+    };
   },
 });
 
@@ -302,27 +570,54 @@ export const createCampaign = mutation({
     status: v.optional(marketingCampaignStatus),
   },
   handler: async (ctx, args) => {
-    await requireEditorRole(ctx, args.workspaceId);
+    const { user } = await requireEditorRole(ctx, args.workspaceId);
     await assertNotSuspended(ctx, args.workspaceId);
     const ws = await ctx.db.get("workspaces", args.workspaceId);
     const name = cleanText(args.name, "Campaign name", { min: 1, max: 120 });
     const slug = slugifyCampaign(name);
+    const goal = args.goal?.trim().slice(0, 300) || undefined;
+    const offerSummary = args.offerSummary?.trim().slice(0, 400) || undefined;
     const nowIso = new Date().toISOString();
+    const deliverables = buildDefaultCampaignDeliverables(
+      name,
+      ws?.customerType ?? "both",
+    );
 
-    return await ctx.db.insert("marketingCampaigns", {
+    const campaignId = await ctx.db.insert("marketingCampaigns", {
       workspaceId: args.workspaceId,
       name,
       slug,
-      goal: args.goal?.trim().slice(0, 300) || undefined,
-      offerSummary: args.offerSummary?.trim().slice(0, 400) || undefined,
+      goal,
+      offerSummary,
       status: args.status ?? "draft",
-      proposedDeliverables: buildDefaultCampaignDeliverables(
-        name,
-        ws?.customerType ?? "both",
-      ),
+      proposedDeliverables: deliverables,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
+
+    const roomId = await provisionMarketingProjectRoom(ctx, {
+      workspaceId: args.workspaceId,
+      userId: user._id,
+      name,
+      description: offerSummary || goal || `Marketing campaign (${slug})`,
+      marketingKind: "campaign",
+      marketingCampaignId: campaignId,
+      utmCampaign: slug,
+      starterDocs: [
+        {
+          title: "Campaign Brief & Deliverables",
+          content: buildCampaignBriefMarkdown(
+            name,
+            slug,
+            goal,
+            offerSummary,
+            deliverables,
+          ),
+        },
+      ],
+    });
+    await ctx.db.patch("marketingCampaigns", campaignId, { roomId });
+    return { campaignId, roomId };
   },
 });
 
@@ -457,6 +752,8 @@ export const createCampaignInternal = internalMutation({
     const ws = await ctx.db.get("workspaces", args.workspaceId);
     const name = cleanText(args.name, "Campaign name", { min: 1, max: 120 });
     const slug = slugifyCampaign(name);
+    const goal = args.goal?.trim().slice(0, 300) || undefined;
+    const offerSummary = args.offerSummary?.trim().slice(0, 400) || undefined;
     const nowIso = new Date().toISOString();
     const deliverables = buildDefaultCampaignDeliverables(
       name,
@@ -466,13 +763,39 @@ export const createCampaignInternal = internalMutation({
       workspaceId: args.workspaceId,
       name,
       slug,
-      goal: args.goal?.trim().slice(0, 300) || undefined,
-      offerSummary: args.offerSummary?.trim().slice(0, 400) || undefined,
+      goal,
+      offerSummary,
       status: "draft",
       proposedDeliverables: deliverables,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
+
+    if (ws?.ownerId) {
+      const roomId = await provisionMarketingProjectRoom(ctx, {
+        workspaceId: args.workspaceId,
+        userId: ws.ownerId,
+        name,
+        description: offerSummary || goal || `Marketing campaign (${slug})`,
+        marketingKind: "campaign",
+        marketingCampaignId: campaignId,
+        utmCampaign: slug,
+        starterDocs: [
+          {
+            title: "Campaign Brief & Deliverables",
+            content: buildCampaignBriefMarkdown(
+              name,
+              slug,
+              goal,
+              offerSummary,
+              deliverables,
+            ),
+          },
+        ],
+      });
+      await ctx.db.patch("marketingCampaigns", campaignId, { roomId });
+    }
+
     return { campaignId, slug, deliverables };
   },
 });
@@ -488,16 +811,51 @@ export const saveDocInternal = internalMutation({
   handler: async (ctx, args) => {
     const title = cleanText(args.title, "Document title", { min: 1, max: 140 });
     const nowIso = new Date().toISOString();
+    const content = args.content.slice(0, 50_000);
     const docId = await ctx.db.insert("marketingDocs", {
       workspaceId: args.workspaceId,
       campaignId: args.campaignId,
       folder: args.folder,
       title,
-      content: args.content.slice(0, 50_000),
+      content,
       status: "active",
       createdAt: nowIso,
       updatedAt: nowIso,
     });
+
+    // Mirror into the Campaign or General (Evergreen) Marketing Project room canvas.
+    let targetRoomId: Id<"rooms"> | undefined;
+    if (args.campaignId) {
+      const campaign = await ctx.db.get("marketingCampaigns", args.campaignId);
+      targetRoomId = campaign?.roomId;
+    } else {
+      const rooms = await ctx.db
+        .query("rooms")
+        .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", args.workspaceId))
+        .collect();
+      targetRoomId = rooms.find((r) => r.marketingKind === "evergreen")?._id;
+    }
+    if (targetRoomId) {
+      const existingItems = await ctx.db
+        .query("projectCanvasItems")
+        .withIndex("by_room", (q) => q.eq("roomId", targetRoomId))
+        .collect();
+      const ws = await ctx.db.get("workspaces", args.workspaceId);
+      if (ws?.ownerId) {
+        const canvasId = await ctx.db.insert("projectCanvasItems", {
+          roomId: targetRoomId,
+          workspaceId: args.workspaceId,
+          kind: "doc",
+          title: title.slice(0, 120),
+          content,
+          updatedBy: "agent",
+          agentName: "Growth Assistant",
+          updatedAt: nowIso,
+        });
+        await ctx.db.patch("rooms", targetRoomId, { lastActiveCanvasItemId: canvasId });
+      }
+    }
+
     return { docId, title };
   },
 });

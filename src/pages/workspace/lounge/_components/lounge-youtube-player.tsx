@@ -43,6 +43,8 @@ function writeResumeState(state: ResumeState) {
 type YTPlayerInstance = {
   playVideo: () => void;
   pauseVideo: () => void;
+  nextVideo?: () => void;
+  previousVideo?: () => void;
   setVolume: (volume: number) => void;
   setLoop: (loop: boolean) => void;
   setShuffle: (shufflePlaylist: boolean) => void;
@@ -120,28 +122,36 @@ function loadYouTubeIframeApi(): Promise<YTNamespace> {
 export default function LoungeYoutubePlayer({
   playlistId,
   playing,
+  shuffle = true,
   volume = 45,
   onTrackChange,
+  onControlsReady,
 }: {
   playlistId: string;
   playing: boolean;
+  shuffle?: boolean;
   volume?: number;
   onTrackChange?: (title: string | null) => void;
+  onControlsReady?: (controls: { next: () => void; prev: () => void } | null) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const playingRef = useRef(playing);
+  const shuffleRef = useRef(shuffle);
   const onTrackChangeRef = useRef(onTrackChange);
+  const onControlsReadyRef = useRef(onControlsReady);
   const hasActivatedRef = useRef(playing);
   const lastReportedTitleRef = useRef<string | null>(null);
 
   useEffect(() => {
     playingRef.current = playing;
+    shuffleRef.current = shuffle;
     onTrackChangeRef.current = onTrackChange;
+    onControlsReadyRef.current = onControlsReady;
     if (playing) {
       hasActivatedRef.current = true;
     }
-  }, [playing, onTrackChange]);
+  }, [playing, shuffle, onTrackChange, onControlsReady]);
 
   const syncFromTimeline = useCallback(
     (p: YTPlayerInstance) => {
@@ -197,9 +207,19 @@ export default function LoungeYoutubePlayer({
         events: {
           onReady: (e) => {
             e.target.setLoop(true);
-            e.target.setShuffle(true);
+            e.target.setShuffle(shuffleRef.current);
             e.target.unMute();
             e.target.setVolume(volume);
+            onControlsReadyRef.current?.({
+              next: () => {
+                e.target.nextVideo?.();
+                window.setTimeout(() => syncFromTimeline(e.target), 400);
+              },
+              prev: () => {
+                e.target.previousVideo?.();
+                window.setTimeout(() => syncFromTimeline(e.target), 400);
+              },
+            });
             if (saved && (saved.index > 0 || saved.seconds > 2)) {
               if (playingRef.current) {
                 e.target.loadPlaylist({
@@ -263,6 +283,12 @@ export default function LoungeYoutubePlayer({
   }, [playing, volume, syncFromTimeline]);
 
   useEffect(() => {
+    const player = playerRef.current;
+    if (!player) return;
+    player.setShuffle(shuffle);
+  }, [shuffle]);
+
+  useEffect(() => {
     const saveBeforeUnload = () => {
       if (playerRef.current) {
         syncFromTimeline(playerRef.current);
@@ -271,6 +297,7 @@ export default function LoungeYoutubePlayer({
     window.addEventListener("beforeunload", saveBeforeUnload);
     return () => {
       window.removeEventListener("beforeunload", saveBeforeUnload);
+      onControlsReadyRef.current?.(null);
       if (playerRef.current) {
         syncFromTimeline(playerRef.current);
         playerRef.current.destroy();

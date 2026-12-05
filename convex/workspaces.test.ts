@@ -23,12 +23,46 @@ describe("workspace isolation", () => {
       description: "",
     });
     const agents = await alice.query(api.agents.list, { workspaceId });
-    expect(agents.map((a) => a.name)).toEqual(["Chief of Staff", "Researcher"]);
+    expect(agents.map((a) => a.name)).toEqual([
+      "Chief of Staff",
+      "Growth Assistant",
+      "Researcher",
+    ]);
     const cos = agents.find((a) => a.systemRole === "chief_of_staff");
+    const ga = agents.find((a) => a.systemRole === "marketing_strategist");
     expect(cos).toBeDefined();
+    expect(ga).toBeDefined();
     await expect(alice.mutation(api.agents.remove, { agentId: cos!._id })).rejects.toThrow(
       /cannot be deleted/i,
     );
+    await expect(alice.mutation(api.agents.remove, { agentId: ga!._id })).rejects.toThrow(
+      /cannot be deleted/i,
+    );
+
+    // Core instructions and enabled state are protected for Growth Assistant.
+    const gaFull = await alice.query(api.agents.get, { agentId: ga!._id });
+    await alice.mutation(api.agents.saveDraft, {
+      agentId: ga!._id,
+      config: {
+        description: gaFull.description,
+        instructions: "Only do social posts.",
+        model: gaFull.model,
+        tags: gaFull.tags,
+        starterPrompts: gaFull.starterPrompts,
+        enabled: false,
+        maxRunsPerDay: gaFull.maxRunsPerDay,
+        maxStepsPerRun: gaFull.maxStepsPerRun,
+        useWorkspaceDefaults: gaFull.useWorkspaceDefaults,
+        traits: gaFull.traits,
+        skills: gaFull.skills,
+        integrations: gaFull.integrations,
+        guardrails: gaFull.guardrails,
+      },
+    });
+    const gaAfter = await alice.query(api.agents.get, { agentId: ga!._id });
+    expect(gaAfter.enabled).toBe(true);
+    expect(gaAfter.instructions).toContain("End-to-End Growth Methodology (GRACE Framework)");
+    expect(gaAfter.instructions).toContain("Only do social posts.");
   });
 
   it("blocks non-members from reading or editing agents", async () => {
@@ -84,8 +118,9 @@ describe("workspace isolation", () => {
       alice.query(api.rules.list, { workspaceId }),
     ]);
 
-    expect(agents).toHaveLength(4);
+    expect(agents).toHaveLength(5);
     expect(agents.some((a) => a.systemRole === "chief_of_staff")).toBe(true);
+    expect(agents.some((a) => a.systemRole === "marketing_strategist")).toBe(true);
     expect(sops).toHaveLength(2);
     expect(sops.every((s) => s.status === "draft")).toBe(true);
     expect(rules).toHaveLength(2);

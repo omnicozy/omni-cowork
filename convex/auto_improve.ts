@@ -12,7 +12,12 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { cleanConfig, pickConfig } from "./lib/agent_config";
 import { requireAgentAccess, requireEditorRole } from "./lib/auth";
-import { CHIEF_OF_STAFF_CORE_INSTRUCTIONS, isChiefOfStaff } from "./lib/chief_of_staff";
+import {
+  CHIEF_OF_STAFF_CORE_INSTRUCTIONS,
+  GROWTH_ASSISTANT_CORE_INSTRUCTIONS,
+  isChiefOfStaff,
+  isMarketingStrategist,
+} from "./lib/chief_of_staff";
 import { createResponse, MODEL_IDS, resolveOpenAiKey } from "./lib/gateway";
 
 export const getSettings = query({
@@ -101,6 +106,11 @@ export const resolveImprovement = mutation({
         let merged = existing ? `${existing}\n\n---\n\n${addition}` : addition;
         if (isChiefOfStaff(agent) && !merged.includes(CHIEF_OF_STAFF_CORE_INSTRUCTIONS)) {
           merged = `${CHIEF_OF_STAFF_CORE_INSTRUCTIONS}\n\n---\n\n${merged}`;
+        } else if (
+          isMarketingStrategist(agent) &&
+          !merged.includes(GROWTH_ASSISTANT_CORE_INSTRUCTIONS)
+        ) {
+          merged = `${GROWTH_ASSISTANT_CORE_INSTRUCTIONS}\n\n---\n\n${merged}`;
         }
         next = cleanConfig({ ...current, instructions: merged });
       } else if (item.targetField === "guardrail") {

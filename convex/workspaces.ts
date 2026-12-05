@@ -11,7 +11,8 @@ import { loadWorkspaceSettings } from "./lib/workspace_settings";
 import { cleanText } from "./lib/validation";
 import { agentModel } from "./schema/agents";
 import { ensureChiefOfStaffForWorkspace } from "./agents";
-import { isChiefOfStaff } from "./lib/chief_of_staff";
+import { isChiefOfStaff, isSystemAgent } from "./lib/chief_of_staff";
+import { ensureMarketingStrategist } from "./marketing";
 
 async function seedCompanyTemplate(
   ctx: MutationCtx,
@@ -70,7 +71,7 @@ async function seedCompanyTemplate(
   }
 
   let addedAgents = 0;
-  let agentCount = existingAgents.filter((a) => !isChiefOfStaff(a)).length;
+  let agentCount = existingAgents.filter((a) => !isSystemAgent(a)).length;
   for (const agentSpec of template.agents) {
     if (agentNames.has(agentSpec.name.trim().toLowerCase())) continue;
     await assertWithinLimit(ctx, workspaceId, "agents", agentCount);
@@ -156,6 +157,7 @@ export const create = mutation({
       role: "owner",
     });
     await ensureChiefOfStaffForWorkspace(ctx, workspaceId, user._id);
+    await ensureMarketingStrategist(ctx, workspaceId);
     if (args.templateId && args.templateId !== "blank") {
       await seedCompanyTemplate(ctx, { workspaceId, templateId: args.templateId });
     }

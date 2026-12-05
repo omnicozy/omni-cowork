@@ -78,8 +78,17 @@ export default function LoungePage() {
   const activeLoungeLocale =
     localeChoice === "auto" ? detectedLocale.locale : localeChoice;
 
-  const { lofiOn, setLofiOn, keepPlaying, setKeepPlaying, trackTitle } =
-    useLoungeMusic();
+  const {
+    lofiOn,
+    setLofiOn,
+    keepPlaying,
+    setKeepPlaying,
+    shuffle,
+    setShuffle,
+    nextTrack,
+    prevTrack,
+    trackTitle,
+  } = useLoungeMusic();
   const [loungeRoomId, setLoungeRoomId] = useState<Id<"rooms"> | null>(null);
   const ensuredRef = useRef<string | null>(null);
   const [activeDrinkId, setActiveDrinkId] = useState<string>("espresso");
@@ -303,10 +312,14 @@ export default function LoungePage() {
             disabled={!loungeRoomId || sending}
             lofiOn={lofiOn}
             keepPlaying={keepPlaying}
+            shuffle={shuffle}
             trackTitle={trackTitle}
             isJaksel={isJaksel}
             onToggleLofi={() => setLofiOn((v) => !v)}
             onToggleKeepPlaying={() => setKeepPlaying((v) => !v)}
+            onToggleShuffle={() => setShuffle((s) => !s)}
+            onPrevTrack={prevTrack}
+            onNextTrack={nextTrack}
             onOrderDrink={handleOrderDrink}
             onIcebreaker={handleIcebreaker}
             onSparkBanter={handleSparkBanter}

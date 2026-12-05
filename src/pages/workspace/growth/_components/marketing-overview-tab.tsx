@@ -1,4 +1,5 @@
 import { useQuery } from "convex/react";
+import { useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   Brain,
@@ -38,6 +39,7 @@ export default function MarketingOverviewTab({
   onOpenSuite: (opts?: { folder?: MarketingPillarFolder; title?: string; campaignId?: Id<"marketingCampaigns"> }) => void;
   onStartCampaignPrompt: () => void;
 }) {
+  const navigate = useNavigate();
   const overview = useQuery(api.marketing.getOverview, { workspaceId });
 
   if (overview === undefined) {
@@ -75,7 +77,7 @@ export default function MarketingOverviewTab({
                 Build &amp; Monitor Your Growth Engine
               </h2>
               <p className="max-w-2xl text-xs text-muted-foreground">
-                Run a quick diagnostic with your Marketing Strategist (pre-filled from your onboarding), or launch a campaign to generate briefs, ad copy, lead forms, and WhatsApp follow-ups inside Marketing Suite.
+                Run a quick diagnostic with your Growth Assistant (pre-filled from your onboarding), or launch a campaign to generate briefs, ad copy, lead forms, and WhatsApp follow-ups inside Marketing Projects.
               </p>
             </div>
 
@@ -106,7 +108,7 @@ export default function MarketingOverviewTab({
                 onClick={() => onOpenSuite()}
                 className="cursor-pointer gap-1 text-xs"
               >
-                <span>Open Marketing Suite</span>
+                <span>Open Marketing Projects</span>
                 <ArrowRight className="size-3.5" />
               </Button>
             </div>
@@ -256,7 +258,7 @@ export default function MarketingOverviewTab({
                 <Megaphone className="size-7 opacity-40" />
                 <p className="text-sm font-medium text-foreground">No campaigns started yet</p>
                 <p className="max-w-md text-xs">
-                  Tell your Marketing Strategist on the right: &ldquo;Let&apos;s start the Q4 year-end discount campaign&rdquo; to auto-create a folder with suggested deliverables.
+                  Tell your Growth Assistant on the right: &ldquo;Let&apos;s start the Q4 year-end discount campaign&rdquo; to auto-create a folder with suggested deliverables.
                 </p>
               </div>
             ) : (
@@ -293,10 +295,16 @@ export default function MarketingOverviewTab({
                           type="button"
                           size="sm"
                           variant="outline"
-                          onClick={() => onOpenSuite({ campaignId: c._id })}
+                          onClick={() => {
+                            if (c.roomId) {
+                              navigate(`/w/${workspaceId}/rooms/${c.roomId}`);
+                            } else {
+                              onOpenSuite({ campaignId: c._id });
+                            }
+                          }}
                           className="h-7 cursor-pointer gap-1 text-xs"
                         >
-                          <span>Open Folder</span>
+                          <span>Open Campaign</span>
                           <ArrowRight className="size-3" />
                         </Button>
                       </div>

@@ -216,7 +216,7 @@ export default function MarketingSuiteTab({
         goal: campGoal.trim() || undefined,
         offerSummary: campOffer.trim() || undefined,
       });
-      setScope(newId);
+      setScope(newId.campaignId);
       setSelectedDocId(null);
       setDraftTitle("");
       setDraftContent("");
@@ -300,7 +300,7 @@ export default function MarketingSuiteTab({
             </p>
             {campaigns.length === 0 ? (
               <p className="rounded-md border border-dashed p-2.5 text-[11px] text-muted-foreground">
-                No campaigns yet. Click &ldquo;New Campaign&rdquo; or ask Marketing Strategist in chat.
+                No campaigns yet. Click &ldquo;New Campaign&rdquo; or ask Growth Assistant in chat.
               </p>
             ) : (
               campaigns.map((c) => {

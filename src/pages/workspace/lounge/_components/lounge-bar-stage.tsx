@@ -1,5 +1,14 @@
 import { useEffect, useRef } from "react";
-import { Coffee, Dices, Music2, Pin, Sparkles } from "lucide-react";
+import {
+  Coffee,
+  Dices,
+  Music2,
+  Pin,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { cn } from "@/lib/utils.ts";
@@ -104,10 +113,14 @@ export default function LoungeBarStage({
   disabled,
   lofiOn,
   keepPlaying = false,
+  shuffle = true,
   trackTitle = null,
   isJaksel = true,
   onToggleLofi,
   onToggleKeepPlaying,
+  onToggleShuffle,
+  onPrevTrack,
+  onNextTrack,
   onOrderDrink,
   onIcebreaker,
   onSparkBanter,
@@ -116,10 +129,14 @@ export default function LoungeBarStage({
   disabled: boolean;
   lofiOn: boolean;
   keepPlaying?: boolean;
+  shuffle?: boolean;
   trackTitle?: string | null;
   isJaksel?: boolean;
   onToggleLofi: () => void;
   onToggleKeepPlaying?: () => void;
+  onToggleShuffle?: () => void;
+  onPrevTrack?: () => void;
+  onNextTrack?: () => void;
   onOrderDrink: (item: LoungeMenuItem) => void;
   onIcebreaker: () => void;
   onSparkBanter: () => void;
@@ -304,7 +321,7 @@ export default function LoungeBarStage({
           </div>
 
           {lofiOn && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
               {onToggleKeepPlaying && (
                 <button
                   type="button"
@@ -326,6 +343,47 @@ export default function LoungeBarStage({
                   <span>{keepPlaying ? "Pinned" : "Keep playing"}</span>
                 </button>
               )}
+              <div className="flex items-center gap-1 rounded-full border border-white/15 bg-black/55 px-1.5 py-0.5 backdrop-blur-md">
+                {onPrevTrack && (
+                  <button
+                    type="button"
+                    onClick={onPrevTrack}
+                    aria-label="Previous track"
+                    title="Previous track"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-zinc-300 transition hover:bg-white/10 hover:text-white"
+                  >
+                    <SkipBack className="size-3" />
+                  </button>
+                )}
+                {onNextTrack && (
+                  <button
+                    type="button"
+                    onClick={onNextTrack}
+                    aria-label="Next track"
+                    title="Next track"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-zinc-300 transition hover:bg-white/10 hover:text-white"
+                  >
+                    <SkipForward className="size-3" />
+                  </button>
+                )}
+                {onToggleShuffle && (
+                  <button
+                    type="button"
+                    onClick={onToggleShuffle}
+                    aria-label={shuffle ? "Shuffle ON" : "Shuffle OFF"}
+                    aria-pressed={shuffle}
+                    title={shuffle ? "Shuffle ON — click to play in order" : "Shuffle OFF — click to shuffle"}
+                    className={cn(
+                      "inline-flex size-6 cursor-pointer items-center justify-center rounded-full transition",
+                      shuffle
+                        ? "bg-cyan-500/25 text-cyan-300 hover:bg-cyan-500/35"
+                        : "text-zinc-400 hover:bg-white/10 hover:text-white",
+                    )}
+                  >
+                    <Shuffle className="size-3" />
+                  </button>
+                )}
+              </div>
               <div className="flex max-w-[240px] items-center gap-2 overflow-hidden rounded-full border border-cyan-400/25 bg-black/60 px-3 py-1 backdrop-blur-md sm:max-w-[320px]">
                 <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />
                 <div className="min-w-0 flex-1 overflow-hidden">

@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { requireMember } from "./lib/auth";
 import { pickConfig } from "./lib/agent_config";
-import { isChiefOfStaff } from "./lib/chief_of_staff";
+import { isChiefOfStaff, isSystemAgent } from "./lib/chief_of_staff";
 import { applyWorkspaceAssistantProposal } from "./lib/proposal_apply";
 import { parseDraftSnapshot } from "./lib/assistant_agent_patch";
 import {
@@ -77,7 +77,7 @@ export const getSetupStatus = query({
 
     const cos = agents.find((a) => isChiefOfStaff(a));
     const cosName = cos?.name ?? "Chief of Staff";
-    const customAgents = agents.filter((a) => !isChiefOfStaff(a));
+    const customAgents = agents.filter((a) => !isSystemAgent(a));
     const completedManual = new Set(progress?.completedSteps ?? []);
     const skippedManual = new Set(progress?.skippedSteps ?? []);
 
@@ -491,7 +491,7 @@ export const getRunContext = internalQuery({
       : undefined;
 
     const cosAgent = agents.find((a) => isChiefOfStaff(a));
-    const customAgents = agents.filter((a) => !isChiefOfStaff(a));
+    const customAgents = agents.filter((a) => !isSystemAgent(a));
 
     const userPreferences =
       userSettings?.adaptToPersonalStyle !== false

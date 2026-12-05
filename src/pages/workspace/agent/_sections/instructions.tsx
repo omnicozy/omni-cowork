@@ -18,6 +18,7 @@ export default function InstructionsSection() {
   const { agent, draft, setField } = useAgentDraft();
   const bridge = useOptionalWorkspaceEditorBridge();
   const isCos = agent.systemRole === "chief_of_staff";
+  const isGrowthAssistant = agent.systemRole === "marketing_strategist";
   const [blocks, setBlocks] = useState<Block[]>(() => parseBlocks(draft.instructions));
   // The text the blocks currently represent; when the draft changes elsewhere (restore, auto-improve), re-split it.
   const [synced, setSynced] = useState(draft.instructions);
@@ -124,6 +125,11 @@ export default function InstructionsSection() {
       {isCos && (
         <div className="rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">Built-in Chief of Staff:</span> Core OMNI-COWORK knowledge is protected automatically so your Chief of Staff always stays reliable. You can add personal preferences below.
+        </div>
+      )}
+      {isGrowthAssistant && (
+        <div className="rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">Built-in Growth Assistant:</span> Core growth methodology and Marketing &amp; Sales &amp; Operations knowledge is protected automatically so your Growth Assistant always stays reliable. You can add personal preferences below.
         </div>
       )}
       <p className="text-sm text-muted-foreground">

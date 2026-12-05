@@ -4,7 +4,7 @@ import type { MutationCtx } from "../_generated/server";
 import { DEFAULT_CONFIG, cleanConfig, pickConfig } from "./agent_config";
 import { applyAgentProposalToConfig } from "./assistant_agent_patch";
 import { assertWithinLimit } from "./billing";
-import { isChiefOfStaff } from "./chief_of_staff";
+import { isSystemAgent } from "./chief_of_staff";
 import { RULE_LIMITS } from "./company_rules";
 import { cleanText } from "./validation";
 import { loadWorkspaceSettings } from "./workspace_settings";
@@ -73,7 +73,7 @@ export async function applyWorkspaceAssistantProposal(
       .query("agents")
       .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
       .take(200);
-    const customCount = existing.filter((a) => !isChiefOfStaff(a)).length;
+    const customCount = existing.filter((a) => !isSystemAgent(a)).length;
     await assertWithinLimit(ctx, workspaceId, "agents", customCount);
     const settings = await loadWorkspaceSettings(ctx, workspaceId);
     const name = cleanText(target.title, "Agent name", { min: 1, max: 60 });

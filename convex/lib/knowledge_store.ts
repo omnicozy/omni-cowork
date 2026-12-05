@@ -83,11 +83,19 @@ export async function loadKnowledgeForRun(
         if (anyAgentDoc !== null) {
           search = true;
         } else if (!isProjectAgent) {
-          const anyMarketingDoc = await ctx.db
-            .query("marketingDocs")
-            .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
-            .first();
-          search = anyMarketingDoc !== null;
+          const [anyMarketingDoc, anyMarketingRoom] = await Promise.all([
+            ctx.db
+              .query("marketingDocs")
+              .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+              .first(),
+            ctx.db
+              .query("rooms")
+              .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", workspaceId))
+              .take(50),
+          ]);
+          search =
+            anyMarketingDoc !== null ||
+            anyMarketingRoom.some((r) => Boolean(r.marketingKind));
         }
       }
     }
@@ -158,12 +166,66 @@ export async function searchPassages(
 
   let marketingPassages: Array<{ title: string; text: string }> = [];
   if (audience === "internal" && !isProjectAgent) {
-    const mDocs = await ctx.db
-      .query("marketingDocs")
-      .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
-      .take(40);
     const terms = text.toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
-    marketingPassages = mDocs
+    const [mDocs, wsRooms] = await Promise.all([
+      ctx.db
+        .query("marketingDocs")
+        .withIndex("by_workspace", (q) => q.eq("workspaceId", workspaceId))
+        .take(40),
+      ctx.db
+        .query("rooms")
+        .withIndex("by_workspace_and_last_message", (q) => q.eq("workspaceId", workspaceId))
+        .take(50),
+    ]);
+    const marketingRooms = wsRooms.filter((r) => Boolean(r.marketingKind) && r.status !== "archived");
+
+    const projectPassages: Array<{ title: string; text: string }> = [];
+    for (const mr of marketingRooms.slice(0, 10)) {
+      const [canvasItems, memories, srcChunks] = await Promise.all([
+        ctx.db
+          .query("projectCanvasItems")
+          .withIndex("by_room", (q) => q.eq("roomId", mr._id))
+          .take(15),
+        ctx.db
+          .query("projectMemories")
+          .withIndex("by_room", (q) => q.eq("roomId", mr._id))
+          .take(20),
+        ctx.db
+          .query("projectDocChunks")
+          .withSearchIndex("search_text", (q) => q.search("text", text).eq("roomId", mr._id))
+          .take(2),
+      ]);
+      for (const ch of srcChunks) {
+        projectPassages.push({
+          title: `${ch.title} (${mr.name})`,
+          text: ch.text.slice(0, 900),
+        });
+      }
+      for (const item of canvasItems) {
+        const hay = `${item.title}\n${item.content}`.toLowerCase();
+        if (terms.length === 0 || terms.some((t) => hay.includes(t))) {
+          projectPassages.push({
+            title: `${item.title} (${mr.name})`,
+            text: item.content.slice(0, 900),
+          });
+        }
+      }
+      const matchingMem = memories
+        .filter((m) => !m.supersededAt)
+        .filter((m) => {
+          const hay = m.text.toLowerCase();
+          return terms.length === 0 || terms.some((t) => hay.includes(t));
+        })
+        .slice(0, 2);
+      if (matchingMem.length > 0) {
+        projectPassages.push({
+          title: `Memory (${mr.name})`,
+          text: matchingMem.map((m) => `- ${m.text}`).join("\n"),
+        });
+      }
+    }
+
+    const legacyPassages = mDocs
       .filter((d) => {
         if (d.status === "archived") return false;
         const hay = `${d.title}\n${d.content}`.toLowerCase();
@@ -171,9 +233,11 @@ export async function searchPassages(
       })
       .slice(0, 2)
       .map((d) => ({
-        title: `${d.title} (Marketing Brain)`,
+        title: `${d.title} (Marketing)`,
         text: d.content.slice(0, 900),
       }));
+
+    marketingPassages = [...projectPassages, ...legacyPassages].slice(0, 4);
   }
 
   const combined = [

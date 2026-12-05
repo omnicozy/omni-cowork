@@ -9,6 +9,7 @@ import MarkdownContent from "@/components/markdown-content.tsx";
 import { Spinner } from "@/components/ui/spinner.tsx";
 import SentMessageQuotes from "@/components/sent-message-quotes.tsx";
 import DirectPushFallback from "@/components/direct-push-fallback.tsx";
+import { parseGrillMeOptions } from "@/lib/grill-me-options.ts";
 import CrmCopilotCard, {
   type CrmFollowDirectiveItem,
   type CrmProposalItem,
@@ -135,12 +136,18 @@ export default function RoomMessage({
   onPinMemory,
   onJumpToCrmDirective,
   getPageContext,
+  onSelectOption,
+  onTypeOwnOption,
+  disableOptions = false,
 }: {
   message: RoomMessageView;
   names: string[];
   onPinMemory?: (text: string) => Promise<void>;
   onJumpToCrmDirective?: (directive: CrmFollowDirectiveItem) => void;
   getPageContext?: () => string;
+  onSelectOption?: (optionText: string) => void;
+  onTypeOwnOption?: () => void;
+  disableOptions?: boolean;
 }) {
   const bridge = useOptionalWorkspaceEditorBridge();
   if (message.senderType === "system") {
@@ -245,6 +252,52 @@ export default function RoomMessage({
           <p className="text-sm text-destructive">{message.error ?? "Something went wrong."}</p>
         )}
         {message.status === "stopped" && <p className="text-xs text-muted-foreground italic">Stopped</p>}
+        {isAgent && !isLive && renderedContent && onSelectOption && (() => {
+          const options = parseGrillMeOptions(renderedContent);
+          if (options.length === 0) return null;
+          return (
+            <div className="mt-2 space-y-1.5 rounded-lg border border-border/70 bg-background/70 p-2">
+              <p className="px-1 text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
+                Quick Reply
+              </p>
+              <div className="flex flex-col gap-1.5">
+                {options.map((opt, idx) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disableOptions}
+                    onClick={() => onSelectOption(opt.label)}
+                    className={
+                      opt.recommended
+                        ? "flex w-full cursor-pointer items-start justify-between gap-2 rounded-md border border-primary/45 bg-primary/10 px-2.5 py-2 text-left text-xs font-medium text-foreground transition hover:bg-primary/15 disabled:opacity-50"
+                        : "flex w-full cursor-pointer items-start justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-left text-xs text-foreground transition hover:border-primary/40 hover:bg-muted/60 disabled:opacity-50"
+                    }
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="mr-1.5 font-semibold text-primary">{idx + 1}.</span>
+                      {opt.label}
+                    </span>
+                    {opt.recommended && (
+                      <span className="shrink-0 rounded bg-primary/20 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                        Recommended
+                      </span>
+                    )}
+                  </button>
+                ))}
+                {onTypeOwnOption && (
+                  <button
+                    type="button"
+                    disabled={disableOptions}
+                    onClick={onTypeOwnOption}
+                    className="w-full cursor-pointer rounded-md border border-dashed border-border px-2.5 py-1.5 text-left text-[11px] text-muted-foreground transition hover:border-primary/40 hover:text-foreground disabled:opacity-50"
+                  >
+                    Other — type my own answer...
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
         {isAgent && !isLive && message.content.trim() && (
           <MessageQuickActions text={message.content} onPinMemory={onPinMemory} />
         )}

@@ -4,12 +4,13 @@ import type { FunctionReference } from "convex/server";
 import { useNavigate } from "react-router-dom";
 import {
   ArchiveRestore,
-  Crown,
+  Check,
   FolderKanban,
-  GraduationCap,
   HelpCircle,
   History,
   Navigation,
+  PanelRightClose,
+  Sparkles,
   Square,
   SquarePen,
   X,
@@ -85,6 +86,7 @@ type ProjectChatPanelProps = {
   onToggleArchive: () => void;
   isMeeting?: boolean;
   isApp?: boolean;
+  facilitatorMode?: boolean;
   onPendingCrmDirective?: (
     directive: CrmFollowDirectiveItem,
     messageId: Id<"roomMessages">,
@@ -157,6 +159,7 @@ export default function ProjectChatPanel({
   onToggleArchive,
   isMeeting = false,
   isApp = false,
+  facilitatorMode = false,
   onPendingCrmDirective,
   onJumpToCrmDirective,
   onExternalBuildPatch,
@@ -183,7 +186,7 @@ export default function ProjectChatPanel({
   const addDoc = useMutation(api.projects.addDoc);
   const markDirectPushApplied = useMutation(markRoomDirectPushAppliedRef);
   const markWorkspaceNavApplied = useMutation(api.rooms.markWorkspaceNavApplied);
-  const startInMeetingRoom = useMutation(api.onboarding.startInMeetingRoom);
+  const setFacilitatorMode = useMutation(api.rooms.setFacilitatorMode);
   const bridge = useOptionalWorkspaceEditorBridge();
   const agentCursor = useOptionalAgentCursor();
   const runCursorPlan = agentCursor?.runPlan;
@@ -506,21 +509,14 @@ export default function ProjectChatPanel({
   return (
     <div ref={panelRef} data-right-pane className="flex h-full min-h-0 flex-col bg-sidebar">
       <header className="flex h-12 shrink-0 items-center gap-1 border-b px-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1">
-          {rightPane && rightPane.open && (
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-7 shrink-0 cursor-pointer text-primary hover:bg-primary/10"
-              aria-label={`Collapse ${cosName} chat`}
-              title={`Collapse ${cosName} chat`}
-              onClick={() => rightPane.setOpen(false)}
-            >
-              <Crown className="size-3.5" />
-            </Button>
-          )}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <h2 className="min-w-0 truncate text-xs font-semibold">{chatTitle}</h2>
+          {facilitatorMode && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+              <Sparkles className="size-2.5" />
+              Facilitation
+            </span>
+          )}
         </div>
         {!isMeeting && !isArchived && (
           <DropdownMenu>
@@ -528,12 +524,21 @@ export default function ProjectChatPanel({
               <Button
                 type="button"
                 size="icon"
-                variant="ghost"
-                aria-label="Help and onboarding"
-                title="Help & Meeting Room Onboarding"
-                className="size-7 cursor-pointer text-muted-foreground hover:text-foreground"
+                variant={facilitatorMode ? "secondary" : "ghost"}
+                aria-label="Assistant menu and facilitation"
+                title={
+                  facilitatorMode
+                    ? "Assistant Menu · Facilitation ON"
+                    : "Assistant Menu & Facilitation"
+                }
+                className={cn(
+                  "size-7 cursor-pointer",
+                  facilitatorMode
+                    ? "border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
               >
-                <HelpCircle className="size-3.5" />
+                <Sparkles className="size-3.5" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
@@ -551,17 +556,27 @@ export default function ProjectChatPanel({
                 <span>Help with this page</span>
               </DropdownMenuItem>
               <DropdownMenuItem
-                className="cursor-pointer gap-2 text-xs"
+                className="cursor-pointer justify-between gap-2 text-xs"
                 onSelect={() => {
-                  void startInMeetingRoom({ workspaceId })
-                    .then(() => navigate(`/w/${workspaceId}/meeting`))
+                  const next = !facilitatorMode;
+                  void setFacilitatorMode({ roomId, enabled: next })
+                    .then(() => {
+                      toast.success(
+                        next
+                          ? "Facilitation Mode ON — send a message when you're ready to start."
+                          : "Facilitation Mode OFF",
+                      );
+                    })
                     .catch((err) =>
-                      toast.error(getErrorMessage(err, "Could not open Meeting Room onboarding")),
+                      toast.error(getErrorMessage(err, "Could not toggle facilitation")),
                     );
                 }}
               >
-                <GraduationCap className="size-3.5 text-primary" />
-                <span>Meeting Room Onboarding</span>
+                <span className="flex items-center gap-2">
+                  <Sparkles className="size-3.5 text-primary" />
+                  <span>Toggle Facilitation</span>
+                </span>
+                {facilitatorMode && <Check className="size-3.5 text-primary" />}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -628,6 +643,19 @@ export default function ProjectChatPanel({
             <SquarePen className="size-3.5" />
           </Button>
         )}
+        {rightPane && rightPane.open && (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="size-7 shrink-0 cursor-pointer text-muted-foreground hover:text-foreground"
+            aria-label={`Collapse ${cosName} chat`}
+            title={`Collapse ${cosName} chat`}
+            onClick={() => rightPane.setOpen(false)}
+          >
+            <PanelRightClose className="size-3.5" />
+          </Button>
+        )}
       </header>
 
       {showThreads && (
@@ -670,17 +698,33 @@ export default function ProjectChatPanel({
           </div>
         ) : (
           <div className="space-y-4 p-4" aria-live="polite">
-            {messages.map((m) => (
-              <div key={m._id} className="space-y-2">
-                <RoomMessage
-                  message={m}
-                  names={names}
-                  onPinMemory={isArchived ? undefined : handlePinMemory}
-                  onJumpToCrmDirective={onJumpToCrmDirective}
-                  getPageContext={getLatestPageContext}
-                />
-              </div>
-            ))}
+            {messages.map((m, idx) => {
+              const isLatestMessage = idx === messages.length - 1;
+              return (
+                <div key={m._id} className="space-y-2">
+                  <RoomMessage
+                    message={m}
+                    names={names}
+                    onPinMemory={isArchived ? undefined : handlePinMemory}
+                    onJumpToCrmDirective={onJumpToCrmDirective}
+                    getPageContext={getLatestPageContext}
+                    onSelectOption={
+                      !isArchived && isLatestMessage
+                        ? (optText) => void handleSend({ text: optText })
+                        : undefined
+                    }
+                    onTypeOwnOption={
+                      !isArchived && isLatestMessage
+                        ? () => {
+                            panelRef.current?.querySelector("textarea")?.focus();
+                          }
+                        : undefined
+                    }
+                    disableOptions={isBusy}
+                  />
+                </div>
+              );
+            })}
             <div ref={endRef} />
           </div>
         )}

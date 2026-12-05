@@ -132,6 +132,7 @@ export const getWorkspaceDirectory = query({
     return {
       humans: humans.sort((a, b) => Number(b.isOnline) - Number(a.isOnline) || a.name.localeCompare(b.name)),
       agents: agents
+        .filter((a) => a.scope !== "project" && a.enabled)
         .map((a) => ({
           _id: a._id,
           name: a.name,

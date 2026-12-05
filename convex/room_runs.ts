@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { assertSameWorkspace } from "./lib/auth";
 import { refundMessage } from "./lib/billing";
-import { MODEL_IDS, resolveOpenAiKey, streamChat, type ChatMessage, type ToolDefinition } from "./lib/gateway";
+import { formatAiRunError, MODEL_IDS, resolveOpenAiKey, streamChat, type ChatMessage, type ToolDefinition } from "./lib/gateway";
 import { dispatchRuns } from "./lib/room_orchestrator";
 import { ROOM_LIMITS } from "./lib/room_limits";
 import { extractFirstCanvasImage } from "./lib/project_context";
@@ -127,6 +127,7 @@ export const getRunContext = internalQuery({
       agentColor: selfAgent?.color ?? "vermilion",
       isChiefOfStaff: selfAgent?.systemRole === "chief_of_staff",
       isLounge: room?.roomKind === "lounge",
+      facilitatorMode: Boolean(room?.facilitatorMode),
       instructionAgentId: message.trace.project?.instructionAgentId,
       canPushToCenterPane: message.canPushToCenterPane !== false,
       buildTargetTab: message.buildTargetTab,
@@ -852,7 +853,9 @@ export const run = internalAction({
       }
       if (
         boardContext.roomKind === "app" &&
-        (boardContext.appSlug === "omni-growth" || boardContext.appSlug === "marketing") &&
+        (boardContext.appSlug === "omni-growth" ||
+          boardContext.appSlug === "marketing" ||
+          boardContext.appSlug === "sales-ops") &&
         boardContext.workspaceId
       ) {
         extraBoardTools.push(...CRM_COPILOT_TOOL_DEFINITIONS);
@@ -1631,10 +1634,25 @@ export const run = internalAction({
                 : "- Act/Follow-Me is currently paused: advise the user on CRM automation setup in chat without claiming you updated the Center Pane.",
             ].join("\n")
           : "";
+      const facilitationGuidance = boardContext.facilitatorMode
+        ? [
+            "## Facilitation Mode ACTIVE (AIFOS + /grill-me Multiple-Choice)",
+            "You are currently facilitating this session as the leading agent. Follow these rules strictly:",
+            "1. **Never Assume. Ask.** Treat every assumption as provisional until validated by the user.",
+            "2. **Understanding Before Output.** Build shared, validated understanding before drafting full deliverables or locking in plans.",
+            "3. **Value Before Questions.** Briefly synthesize what we know, highlight trade-offs, or frame the decision before asking.",
+            "4. **One Facilitation Move At A Time.** Walk down the decision tree one branch at a time — ask ONE focused question per turn, then WAIT for the user's answer.",
+            "5. **Interactive Multiple-Choice Format (`/grill-me` style):** When asking a decision question, always offer 2 to 4 concise choices as a numbered list, putting your recommended choice FIRST and prefixing it with `(Recommended)`, for example:",
+            "1. (Recommended) Choice A — brief plain-English reason",
+            "2. Choice B — brief plain-English reason",
+            "3. Choice C — brief plain-English reason",
+          ].join("\n")
+        : "";
       const systemPrompt = [
         trace.systemPrompt,
         onboarding?.promptBlock,
         crmAutomationsGuidance,
+        facilitationGuidance,
       ]
         .filter(Boolean)
         .join("\n\n");
@@ -1660,11 +1678,7 @@ export const run = internalAction({
       if (completed) await finalize("done");
     } catch (error) {
       console.error("Room run failed", error);
-      const raw = error instanceof Error ? error.message : "";
-      const friendly = /api key|not configured|401|unauthorized/i.test(raw)
-        ? "No AI provider API key is configured yet, so the model could not respond. Add an OpenAI or OpenRouter key in Platform Config or environment settings."
-        : "The model could not respond. Please try again.";
-      await finalize("error", friendly);
+      await finalize("error", formatAiRunError(error));
     }
     return null;
   },

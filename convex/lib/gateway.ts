@@ -106,6 +106,18 @@ export function requireApiKey(overrideKey?: string | null): string {
   return apiKey;
 }
 
+/** Translates raw AI provider/network errors into clear user-facing messages. */
+export function formatAiRunError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  if (/api key|not configured|401|unauthorized/i.test(raw)) {
+    return "No AI provider API key is configured yet, so the model could not respond. Add an OpenAI or OpenRouter key in Platform Config or environment settings.";
+  }
+  if (/tcp connect|os error 10013|error sending request|econnrefused|enotfound|etimedout|network/i.test(raw)) {
+    return "Could not reach the AI provider because outbound network access was blocked or unavailable. If running locally, start Convex in a standard terminal with internet access.";
+  }
+  return "The model could not respond. Please try again.";
+}
+
 /** Resolves OPENAI_API_KEY from server env first, then falls back to /admin Platform Vault. */
 export async function resolveOpenAiKey(ctx: {
   runQuery: ActionCtx["runQuery"];
